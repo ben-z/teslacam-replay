@@ -127,6 +127,12 @@ network, device, cache ages and recording mix.
    server overlaps the reads and sends seek response headers immediately
    so FFmpeg can release the initial connection while the tail arrives.
    A bounded rewind buffer covers FFmpeg reopening the start of the file.
+   A player can keep its playlist while an older server pod goes away
+   or the storage budget evicts a camera. On a missing fragment, the
+   server checks the source and profile hash before starting a shared
+   conversion. It waits for the exact fragment to appear in the playlist,
+   then reopens it once. A stale revision stays unavailable. The player
+   can refresh to load the new recording.
    When Focus starts at zero, HLS.js can append part of the first fragment
    while it is still downloading. It returns to whole fragments after
    that first load. Streaming every fragment slowed down seeks in tests

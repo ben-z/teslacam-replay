@@ -233,6 +233,45 @@ describe("HLS conversion integrity", () => {
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
+  it("recovers evicted fragments in one job as their exact names reappear", async () => {
+    // Fragment 1 starts at four seconds. Treating its number as a second
+    // would answer too soon, before the second fragment exists.
+    const next = chunkName.replace("_000.ts", "_001.ts");
+    const first = hls.ensureHlsSegments(source, ...stream, chunkName);
+    const second = hls.ensureHlsSegments(source, ...stream, next);
+    const alsoSecond = hls.ensureHlsSegments(source, ...stream, next);
+    const answered = vi.fn();
+    void second.then(answered);
+    const child = await started(0);
+    await child.writeManifest(false);
+    expect(await first).toBe(true);
+    expect(await hls.ensureHlsSegments(source, ...stream, chunkName)).toBe(true);
+    expect(answered).not.toHaveBeenCalled();
+    await writeFile(path.join(path.dirname(child.manifest), next), "second");
+    await writeFile(child.manifest, `#EXTM3U\n#EXTINF:4.0,\n${chunkName}\n#EXTINF:3.0,\n${next}\n`);
+    expect(await Promise.all([second, alsoSecond])).toEqual([true, true]);
+    expect(child.closed).toBe(false);
+    const end = hls.ensureHlsSegments(source, ...stream, 100);
+    child.finish(0);
+    expect(await end).toBe(true);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start a conversion for a fragment with a different revision or encoding", async () => {
+    const changed = { ...source, identity: "replacement" };
+    expect(await hls.ensureHlsSegments(changed, ...stream, chunkName)).toBe(false);
+    expect(await hls.ensureHlsSegments(source, ...stream, chunkName.replace(sourceHash, "0123456789abcdef"))).toBe(false);
+    expect(await hls.ensureHlsSegments(source, ...stream, chunkName + "/invalid")).toBe(false);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it("unblocks a pending fragment when a shared conversion fails", async () => {
+    const pending = hls.ensureHlsSegments(source, ...stream, chunkName);
+    const child = await started(0);
+    child.finish(1);
+    expect(await pending).toBe(false);
+  });
+
   it("publishes ordinary playback immediately but holds a seek past the live edge", async () => {
     const seek = hls.ensureHlsSegments(source, ...stream, 5);
     const beyondEnd = hls.ensureHlsSegments(source, ...stream, 60);

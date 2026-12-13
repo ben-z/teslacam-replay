@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
@@ -147,5 +147,15 @@ assert.deepEqual(info.streams[0], { width: 512, height: 288, nb_read_frames: "18
 assert.deepEqual(Buffer.from(await (await request(preview + chunk)).arrayBuffer()), reduced);
 assert.deepEqual(Buffer.from(await (await request(base + chunk)).arrayBuffer()), transportBytes);
 assert.equal(ranges.length, reads, "A cached playlist reread the movie");
+
+// Keep the browser's original playlist but take away the server's
+// cached output, as happens when a deployment replaces the pod.
+const cameraDir = hlsCacheDir("SavedClips", recording, recording, "front");
+await rename(cameraDir, cameraDir + "-removed");
+const [recovered, smaller] = await Promise.all([request(base + chunk), request(preview + chunk)]);
+assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), transportBytes);
+assert.deepEqual(Buffer.from(await smaller.arrayBuffer()), reduced);
+assert.equal(ranges.filter((range) => range === "bytes=0-").length, 2, "Recovery must share the source");
+assert.equal(await (await request(base + "stream.m3u8?start=10")).text(), manifest);
 console.log("Packaged application, archive validation, frontend encodings and real FFmpeg playback and caching passed.");
 process.exit(0);

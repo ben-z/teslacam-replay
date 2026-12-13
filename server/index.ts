@@ -402,6 +402,18 @@ const previews = new GridPreviews();
 const playlistBase = "/api/hls/:type/:eventId/:segment/:camera";
 const previewBase = `${playlistBase}/:variant{${GRID_PREVIEW_PATH}}` as const;
 
+async function prepareVideo(type: EventType, eventId: string, segment: string, camera: string, target: number | string) {
+  const source = await library.findClipSource(type, eventId, segment, camera);
+  if (!source) return null;
+  if (!source.sizeBytes || !Number.isSafeInteger(source.sizeBytes) || source.sizeBytes < 0) {
+    throw new HTTPException(502, { res: Response.json({ error: "Video size is missing or invalid" }, { status: 502 }) });
+  }
+  return ensureHlsSegments(
+    { ...drive.streamSource(source), sizeBytes: source.sizeBytes },
+    type, eventId, segment, camera, target,
+  );
+}
+
 // Manifest route: triggers lazy segmentation, then serves .m3u8
 // The identical playlist resolves relative chunk names under the selected path.
 app.on("GET", [`${playlistBase}/stream.m3u8`, `${previewBase}/stream.m3u8`], async (c) => {
@@ -411,17 +423,8 @@ app.on("GET", [`${playlistBase}/stream.m3u8`, `${previewBase}/stream.m3u8`], asy
     return c.json({ error: "Invalid params" }, 400);
   }
 
-  const source = await library.findClipSource(type, eventId, segment, camera);
-  if (!source) return c.json({ error: "Video not found" }, 404);
-  if (!source.sizeBytes || !Number.isSafeInteger(source.sizeBytes) || source.sizeBytes < 0) {
-    return c.json({ error: "Video size is missing or invalid" }, 502);
-  }
-
-  // Ensure HLS segments are ready (lazy segmentation)
-  const ready = await ensureHlsSegments(
-    { ...drive.streamSource(source), sizeBytes: source.sizeBytes },
-    type, eventId, segment, camera, startPosition,
-  );
+  const ready = await prepareVideo(type, eventId, segment, camera, startPosition);
+  if (ready === null) return c.json({ error: "Video not found" }, 404);
   if (!ready) {
     return c.json({ error: "Failed to process video" }, 500);
   }
@@ -450,7 +453,16 @@ app.on("GET", [`${playlistBase}/:chunk`, `${previewBase}/:chunk`], async (c) => 
   // converting and reclaims this file during a slow download.
   let file;
   try {
-    file = await open(path.join(dir, chunk), constants.O_RDONLY | constants.O_NOFOLLOW);
+    const openChunk = () => open(path.join(dir, chunk), constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      file = await openChunk();
+    } catch (error) {
+      // A browser may outlive the server that issued its playlist. Rebuild
+      // a missing fragment once, only for the matching source and profile.
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      if (!await prepareVideo(type, eventId, segment, camera, chunk)) throw error;
+      file = await openChunk();
+    }
     const fileStat = await file.stat();
     if (!fileStat.isFile()) throw new Error("Invalid HLS chunk");
     const headers = {
@@ -525,8 +537,10 @@ export const server = serve({ fetch: app.fetch, port, hostname: process.env.BIND
 });
 
 function shutdown() {
-  server.close();
-  process.exit(0);
+  // Stop accepting requests, then let active downloads finish while the
+  // pod's Drive sidecar is still available. Bound slow clients on shutdown.
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 10_000).unref();
 }
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);
