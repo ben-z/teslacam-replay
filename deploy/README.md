@@ -96,8 +96,16 @@ A rolling update keeps the serving pod available while a second pod
 starts, checks the Drive root and passes readiness. Allow enough capacity
 for that temporary second pod. The old app stops accepting new work five
 seconds after endpoint removal and has another ten seconds to drain
-requests while its sidecar remains available. This uses the Kubernetes
+requests. Kubernetes starts Drive as a native sidecar before the app
+and stops it after the app exits. This keeps Drive available during
+drain without a separate delay. The app still waits for the proxy's
+loopback health check to pass.
+
+Use a cluster with native sidecars (stable in Kubernetes 1.33) and the
 lifecycle Sleep action (enabled by default in Kubernetes 1.30 and newer).
+A server-side dry run checks that the API accepts the rendered manifest
+and retains the sidecar restart policy and both image digests. The job
+checks the live deployment again after rollout.
 
 The new pod also makes one read from the existing ClusterIP Service
 before readiness. `CLOCK_HANDOFF_ORIGIN=http://teslacam-replay` enables

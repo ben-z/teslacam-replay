@@ -94,11 +94,20 @@ else
   echo "No matching private Ingress address for a pre-rollout baseline."
 fi
 
-kubectl apply \
-  --server-side \
-  --force-conflicts \
-  --field-manager=teslacam-replay-cd \
-  -f "$task_rendered_manifest"
+check_pod() {
+  jq -es --arg app "$APP_IMAGE" --arg gateway "$GDRIVE_IMAGE" \
+    -f "$SCRIPT_DIR/check-pod.jq" >/dev/null
+}
+task_apply=(kubectl apply --server-side --force-conflicts
+  --field-manager=teslacam-replay-cd -f "$task_rendered_manifest")
+
+# A pruned restartPolicy would turn the proxy into an init container
+# that never finishes, preventing the application from starting.
+if ! "${task_apply[@]}" --dry-run=server -o json | check_pod; then
+  echo "Preflight needs the requested images and Kubernetes native sidecar support." >&2
+  exit 1
+fi
+"${task_apply[@]}"
 
 kubectl \
   --namespace "$APP_NAMESPACE" \
@@ -178,13 +187,8 @@ if ((task_misses > 0)); then
   echo "::warning::Rollout samples had $task_transport_failures transport failures and $task_http_failures HTTP errors."
 fi
 
-task_live_app_image="$(kubectl -n "$APP_NAMESPACE" get "deployment/$APP_NAME" \
-  -o jsonpath='{.spec.template.spec.containers[?(@.name=="teslacam-replay")].image}')"
-task_live_gdrive_image="$(kubectl -n "$APP_NAMESPACE" get "deployment/$APP_NAME" \
-  -o jsonpath='{.spec.template.spec.containers[?(@.name=="gdrive-serve-lite")].image}')"
-
-if [[ "$task_live_app_image" != "$APP_IMAGE" ]] || [[ "$task_live_gdrive_image" != "$GDRIVE_IMAGE" ]]; then
-  echo "Live image mismatch after rollout." >&2
+if ! kubectl -n "$APP_NAMESPACE" get "deployment/$APP_NAME" -o json | check_pod; then
+  echo "Live images or Drive sidecar policy mismatch after rollout." >&2
   exit 1
 fi
 
