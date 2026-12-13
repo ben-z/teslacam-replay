@@ -58,9 +58,11 @@ function observe() {
 function resources(mediaOnly) {
   const metrics = {};
   for (const entry of performance.getEntriesByType("resource")) {
-    const path = new URL(entry.name).pathname;
+    const { pathname: path, searchParams } = new URL(entry.name);
     const archive = path.match(/^\/api\/archive\/(Saved|Recent|Sentry)Clips(\/|$)/);
+    const first = path === "/api/events/page" && /^(Saved|Sentry)Clips$/.exec(searchParams.get("type"));
     const key = archive ? archive[1] + (archive[2] ? "Day" : "Catalog")
+      : first ? first[1] + "First"
       : path === "/api/archive" ? "Startup" : path.endsWith("/thumbnail") ? "Preview"
       : /^\/assets\/index-.*\.js$/.test(path) ? "LibraryJS"
       : /^\/assets\/startup-.*\.js$/.test(path) ? "StartupJS"

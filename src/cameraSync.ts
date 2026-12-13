@@ -30,6 +30,7 @@ export class CameraSync {
   rate = 1;
   private lastSeek = new WeakMap<Video, number>();
   private previous = new WeakMap<Video, VideoPlaybackQuality>();
+  private decoderStrained = false;
   private recoverAt = 0;
   private resumeBy = 0;
 
@@ -42,6 +43,7 @@ export class CameraSync {
     this.recoverAt = 0;
     this.resumeBy = 0;
     this.previous = new WeakMap();
+    this.decoderStrained = false;
     this.lastSeek = new WeakMap();
   }
 
@@ -60,7 +62,10 @@ export class CameraSync {
       return;
     }
     // A missing sample during a stall is not evidence of recovery.
-    if (videos.length < 2) return;
+    if (videos.length < 2) {
+      this.decoderStrained = false;
+      return;
+    }
     let frames = 0, dropped = 0, starved = 0, stalled = false;
     let earliest = Infinity, latest = -Infinity;
     for (const video of videos) {
@@ -75,22 +80,25 @@ export class CameraSync {
         }
         this.previous.set(video, quality);
       }
+      if (video.seeking) continue;
       earliest = Math.min(earliest, video.currentTime);
       latest = Math.max(latest, video.currentTime);
       // The last frames of a complete file do not need more data. A
       // camera just attaching or seeking has no meaningful buffer yet.
       const ending = Number.isFinite(video.duration) && video.duration - video.currentTime < 0.5;
-      if (!ending && !video.seeking && video.readyState >= 2 &&
+      if (!ending && video.readyState >= 2 &&
         (video.buffered.length || video.readyState < 3) && bufferedAhead(video) < 0.2) {
         starved++;
         stalled ||= video.readyState < 3;
       }
     }
-    const strained = frames >= 12 && dropped > frames * 0.25;
-    // Fast playback can discard many frames while remaining in sync.
-    // Only intervene in decoder pressure once synchronization suffers.
+    // A decoder catching up after Play can drop a burst of frames. Give
+    // rate correction a tick to work, unless the gap already needs a seek.
     const spread = latest - earliest;
-    if ((starved >= 2 && (stalled || spread > RATE_THRESHOLD)) || (strained && spread > SYNC_THRESHOLD)) {
+    const strained = frames >= 12 && dropped > frames * 0.25 && spread > SYNC_THRESHOLD;
+    const overloaded = strained && (this.decoderStrained || spread > SEEK_THRESHOLD);
+    this.decoderStrained = strained;
+    if ((starved >= 2 && (stalled || spread > RATE_THRESHOLD)) || overloaded) {
       if (this.rate > 1) this.resumeBy = now + BUFFER_HOLD_MS;
       this.recoverAt = now + RECOVERY_MS;
     }

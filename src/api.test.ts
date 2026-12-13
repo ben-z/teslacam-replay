@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchArchiveCatalog, fetchArchiveDay, fetchArchivePreview, fetchEvent } from "./api";
+import { fetchArchiveCatalog, fetchArchiveDay, fetchNewestEvent, fetchArchivePreview, fetchEvent } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 const key = { type: "RecentClips", date: "2026-11-01" } as const;
@@ -10,6 +10,22 @@ function reply(data: unknown, status: number) {
 }
 
 describe("archive resource API", () => {
+  it("requests at most one folder and validates its identity and clips", async () => {
+    const type = "SavedClips";
+    const id = "2026-11-01_12-00-00";
+    const event = { id, type, timestamp: id, hasThumbnail: true, totalDurationSec: 60,
+      clips: [{ timestamp: id, cameras: ["front"], durationSec: 60, captureTimeMs: Date.parse("2026-11-01T20:00:00Z") }] };
+    const fetch = reply({ type, events: [event] }, 200);
+    expect(await fetchNewestEvent(type)).toEqual(event);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/events/page?type=SavedClips&limit=1", { cache: "no-store" });
+    reply({ type, events: [] }, 200);
+    expect(await fetchNewestEvent(type)).toBeUndefined();
+    for (const events of [[event, event], [{ ...event, type: "SentryClips" }], [{ ...event, clips: [{}] }]]) {
+      reply({ type, events }, 200);
+      await expect(fetchNewestEvent(type)).rejects.toThrow();
+    }
+  });
+
   it("accepts only complete, revalidatable preview days matching their newest catalog dates", async () => {
     const catalogs = [{ type: key.type, dates: [key.date] }];
     const day = { ...key, events: [], etag: 'W/"archive-1-' + "a".repeat(43) + '"' };

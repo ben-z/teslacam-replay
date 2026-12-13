@@ -36,14 +36,33 @@ describe("multi-camera recovery", () => {
       camera.quality.droppedVideoFrames += 9;
     }
     sync.pace(cameras, 2, 400);
+    expect(sync.rate).toBe(2);
+    expect(sync.holding).toBe(false);
+    for (const camera of cameras) {
+      camera.quality.totalVideoFrames += 18;
+      camera.quality.droppedVideoFrames += 9;
+    }
+    sync.pace(cameras, 2, 600);
     expect(sync.holding).toBe(true);
     expect(sync.rate).toBe(1);
     for (const camera of cameras) camera.readyState = 4;
-    sync.pace(cameras, 2, 600);
+    sync.pace(cameras, 2, 800);
     expect(sync.holding).toBe(false);
     expect(sync.rate).toBe(1);
     sync.pace(cameras, 2, 8600);
     expect(sync.rate).toBe(2);
+  });
+
+  it("gives a single decoder hiccup time to clear without slowing the grid", () => {
+    const { sync, cameras } = grid();
+    for (const [index, gap] of [0.18, 0.03, 0.24, 0, 0.18].entries()) {
+      cameras[0].currentTime = 1 + gap;
+      cameras[0].quality.totalVideoFrames += 20;
+      cameras[0].quality.droppedVideoFrames += 10;
+      sync.pace(cameras, 2, 200 * (index + 1));
+      expect(sync.rate).toBe(2);
+      expect(sync.holding).toBe(false);
+    }
   });
 
   it("waits briefly when multiple streams run out, never on a single stalled angle", () => {
@@ -69,7 +88,7 @@ describe("multi-camera recovery", () => {
   it("ignores historical drops on a new participant and keeps a recent limit while decoders are stalled", () => {
     const { sync, cameras } = grid();
     const angle = video();
-    angle.currentTime += 0.3;
+    angle.currentTime += 0.6;
     angle.quality.totalVideoFrames = 300;
     angle.quality.droppedVideoFrames = 90;
     sync.pace([...cameras, angle], 2, 200);

@@ -26,6 +26,9 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US", timezoneId: "Asia/Tokyo" });
   page.setDefaultTimeout(15_000);
   const errors = [], requests = [];
+  const firstTiming = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/events/page" &&
+    new URL(response.url()).searchParams.get("type") === "SavedClips" && response.status() === 200);
   const dayTiming = page.waitForResponse((response) =>
     new URL(response.url()).pathname === "/api/archive/SavedClips/2026-11-15" && response.status() === 200);
   page.on("pageerror", (error) => errors.push(error.message));
@@ -44,6 +47,13 @@ try {
   // loading all catalogs, and React should reuse the very same requests.
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
+  let releaseCatalogs;
+  const listings = new Promise((resolve) => { releaseCatalogs = resolve; });
+  const dateLists = "**/api/archive/*Clips";
+  await page.route(dateLists, async (route) => {
+    await listings;
+    await route.continue();
+  });
   const mainScript = "**/assets/index-*.js";
   await page.route(mainScript, async (route) => {
     await gate;
@@ -62,9 +72,21 @@ try {
   await page.waitForLoadState();
   await page.addScriptTag({ content: axe.source });
   const card = button(/^Open Saved recording/);
-  await card.first().waitFor();
+  try {
+    await card.first().waitFor();
+    assert(!requests.some((path) => path.startsWith("/api/archive/SavedClips/")));
+    await card.first().click();
+    await page.waitForFunction(() => document.querySelector("video")?.readyState >= 3);
+    assert(!requests.some((path) => /^\/api\/events\/[^/]+\/[^/]+$/.test(path)), "A single complete folder should play immediately");
+    await button("Back to browse").click();
+    await card.first().waitFor();
+  } finally {
+    releaseCatalogs();
+  }
   for (const path of catalogs) assert.equal(requests.filter((item) => item === path).length, 1, path);
-  assert.match((await dayTiming).headers()["server-timing"], /header;dur=[\d.]+;desc="count=[1-9]/);
+  assert.match((await firstTiming).headers()["server-timing"], /header;dur=[\d.]+;desc="count=[1-9]/);
+  assert.doesNotMatch((await dayTiming).headers()["server-timing"], /header;dur=/, "Reuse the first folder's movie clocks");
+  await page.unroute(dateLists);
   await accessibility("Library");
   await button("Saved").click();
   await button(/^Archive date,/).click();

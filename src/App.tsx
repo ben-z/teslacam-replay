@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore
 import type { ReactNode } from "react";
 import { fetchEvent } from "./api";
 import { archiveEvents, RecordingArchive } from "./recordingArchive";
-import { archiveDayKey, type ArchiveDayKey, type RecordingType } from "./archive";
+import type { ArchiveDayKey, RecordingType } from "./archive";
 import { EventBrowser } from "./components/EventBrowser";
 import type { DashcamEvent, ViewMode } from "./types";
 import { compareRecordingOrder } from "./events";
@@ -118,13 +118,9 @@ export function App({ library }: { library?: RecordingArchive }) {
     setOpened(null);
     setEventError(null);
     try {
-      // Complete day snapshots have the same playback information as the
-      // detail endpoint. A direct bookmark or an explicit refresh still checks
-      // Drive and can resolve a link into the middle of a Recent recording.
-      const snapshot = recordings.getSnapshot();
-      const day = snapshot.days[archiveDayKey({ type: route.type, date: route.id.slice(0, 10) })];
-      const known = !refresh && day && archiveEvents(snapshot).find((event) =>
-        event.type === route.type && event.id === route.id);
+      // A direct bookmark or explicit refresh still checks Drive and can
+      // resolve a link into the middle of a Recent recording.
+      const known = !refresh && recordings.readyRecording(route.type, route.id);
       // Resolve the code and recording together. Suspending on a second
       // import during render delays even a fully cached first frame.
       const [canonical, { Player }] = await Promise.all([known || fetchEvent(route.type, route.id, refresh), loadPlayer()]);

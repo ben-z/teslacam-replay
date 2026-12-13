@@ -254,7 +254,8 @@ app.get("/api/archive/:type/:date", async (c) => {
   return c.json({ type, date, events: publicEvents(events) });
 });
 
-// Already-open clients from the previous release still page through this route.
+// A cold viewer asks for one event folder while large catalogs are loading.
+// Older clients also use this route to page through the entire library.
 app.get("/api/events/page", async (c) => {
   c.header("Cache-Control", "no-cache");
   const type = c.req.query("type");
