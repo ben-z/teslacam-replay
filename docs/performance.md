@@ -604,8 +604,12 @@ It compares the two complete JSON responses on the runner and reports
 only a numeric match flag, timings and status. No vehicle data is logged.
 It picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
-844 × 390. The Saved link should make zero archive requests. On a long
-enough clip the `resume` check uses the five-second forward button and
+844 × 390. The Saved link should make zero archive requests. An HLS EVENT
+can present a frame before it lists the full movie. The `resume` check
+allows up to ten seconds for the playable video to exceed eight seconds
+in duration. It reports this interval separately as `wait`. A shorter
+window reports `skipped=1` and leaves the paused and backstep checks
+unmeasured. Otherwise the check uses the five-second forward button and
 reloads again. It checks the timeline and the decoded camera independently
 and reports only their offsets from the requested position. With a Grid
 available, the `paused` check opens Data saver at that same position,

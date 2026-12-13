@@ -159,9 +159,8 @@ export async function measureJourney(page, begin, report) {
   // Seek within the first file, then verify both the playhead and media
   // after a real browser reload. Keep the link and capture clock private.
   begin("resume");
-  const longEnough = await page.evaluate(() => [...document.querySelectorAll("video")]
-    .some((video) => video.currentSrc && video.readyState >= 3 && video.duration > 8));
-  if (!longEnough) return report({ skipped: 1 });
+  const eligibility = await waitForResumeWindow(page);
+  if (eligibility.skipped) return report(eligibility);
   const link = page.url();
   await button("Forward 5 seconds").click();
   await page.waitForFunction(() => [...document.querySelectorAll("video")].some((v) =>
@@ -177,7 +176,7 @@ export async function measureJourney(page, begin, report) {
     return { ms: performance.now(), shift: Math.abs(Number(value) - position) * 1000,
       media: Math.abs(video.currentTime - position) * 1000, paused: Number(video.paused) };
   }, position);
-  report({ ...resumed, failed: Number(resumed.shift > 20 || resumed.media > 200 || !resumed.paused || page.url() !== link) });
+  report({ ...eligibility, ...resumed, failed: Number(resumed.shift > 20 || resumed.media > 200 || !resumed.paused || page.url() !== link) });
 
   if (await button("Grid").isVisible() && await button("Grid").isEnabled()) {
     begin("paused");
@@ -194,6 +193,20 @@ export async function measureJourney(page, begin, report) {
     v.currentSrc && v.paused && !v.seeking && v.readyState >= 2 && v.currentTime < 0.2));
   const atStart = Number(await slider.getAttribute("aria-valuenow")) === 0 && await button("Back 5 seconds").isDisabled();
   report({ ms: await now() - startStep, failed: Number(!atStart || page.url() !== link) });
+}
+
+// A playable HLS EVENT can initially report just one second of a minute
+// of footage. Allow playlist updates before skipping a genuinely short file.
+// Keep this wait separate from the reload and first-frame measurements.
+export async function waitForResumeWindow(page) {
+  const start = await page.evaluate(() => performance.now());
+  const result = await page.waitForFunction((start) => {
+    const enough = [...document.querySelectorAll("video")].some((v) =>
+      v.currentSrc && !v.seeking && v.readyState >= 3 && v.duration > 8);
+    const wait = performance.now() - start;
+    if (enough || wait >= 10_000) return { wait, skipped: Number(!enough) };
+  }, start, { polling: 100 });
+  return result.jsonValue();
 }
 
 // Check the actual decoders. The position slider and quality selector
