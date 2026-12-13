@@ -263,8 +263,9 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
   const attachHls = useCallback((cam: CameraAngle, url: string, timestamp: string, startPosition: number) => {
     const video = videoElsRef.current.get(cam);
     if (!video) return;
-    streams.attach(cam, video, { url, eventKey: eventKeyRef.current, timestamp, startPosition },
-      handleVideoError, recordCompletedDuration);
+    streams.attach(cam, video, {
+      url, eventKey: eventKeyRef.current, timestamp, startPosition, focused: selectionRef.current.layout === "focus",
+    }, handleVideoError, recordCompletedDuration);
   }, [handleVideoError, recordCompletedDuration, streams]);
 
   // Ended events avoid an extra sync interval at each file change. The
@@ -523,7 +524,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
         if (!sameSource) {
           attachHls(camera, hlsManifestUrl(event.type, event.id, seg.timestamp, camera, cameraTime), seg.timestamp, cameraTime);
         }
-        const cleanup = streams.whenReady(camera, sameSource, onReady);
+        const cleanup = streams.whenReady(camera, onReady);
         if (cleanup) cleanups.push(cleanup);
         if (Math.abs(video.currentTime - cameraTime) > (sameSource ? SYNC_THRESHOLD : 0)) video.currentTime = cameraTime;
         video.playbackRate = sync.rate;
