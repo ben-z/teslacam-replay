@@ -494,7 +494,9 @@
   .browse-card .browse-card-preview-retry { bottom: 70px; }
 }
 .recent-scan-status strong { font-size: 20px; letter-spacing: -.025em; color: var(--text); }
-.recent-scan-status .timeline-loading { display: block; margin: 4px 0; }
+.timeline-coverage-note .browse-progress, .timeline-empty .browse-progress { color: var(--accent); font-size: 12px; }
+.timeline-coverage-note .browse-progress { font-variant-numeric: tabular-nums; }
+.timeline .browse-busy { height: 12px; width: 12px; }
 .browse-inner:has(.recent-scan-status) .browse-scope { margin-bottom: -38px; }
 @media (max-width: 760px) {
   .browse-inner:has(.recent-scan-status) .browse-scope { min-height: 0; margin: 0; }

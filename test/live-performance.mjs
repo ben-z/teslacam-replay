@@ -536,8 +536,22 @@ async function timelineWeek(page, address) {
   await openLibrary(page, prefix, address);
   const button = (name) => page.getByRole("button", { name, exact: true });
   const now = () => page.evaluate(() => performance.now());
-  await button("All").click();
+  const weeks = Number(process.env.REPLAY_WEEKS_BACK || 0);
+  if (!Number.isInteger(weeks) || weeks < 0 || weeks > 8) throw new Error();
+  await button(weeks ? "Recent" : "All").click();
   await page.locator(".browse-progress").waitFor({ state: "hidden" });
+  if (weeks) {
+    // Move the calendar cursor without reading the intervening days.
+    // Time the historical day independently of the rest of its week.
+    await page.evaluate(() => performance.clearResourceTimings());
+    stage = prefix + "-anchor";
+    const anchor = await selectPreviousDate(page, weeks);
+    report(stage, { weeks, ...anchor });
+    if (anchor.skipped || anchor.empty) return;
+    await page.locator(".browse-progress").waitFor({ state: "hidden" });
+    if (await page.locator(".browse-error").count()) throw new Error();
+    await summarize(page, stage, false);
+  }
   await page.evaluate(() => performance.clearResourceTimings());
   stage = prefix + "-open";
   const start = await now();
@@ -574,10 +588,16 @@ async function timelineWeek(page, address) {
   const days = [...(rows.SavedDay ?? []), ...(rows.SentryDay ?? []), ...recent];
   const sum = (key) => days.reduce((total, entry) => total + (entry[key] ?? 0), 0);
   const firstRecent = recent.length ? Math.min(...recent.map((entry) => entry.start + entry.ms)) - start : 0;
+  const cold = recent.filter((entry) => entry.headerCalls > 0)
+    .map((entry) => entry.start + entry.ms - start).sort((a, b) => a - b);
   const failures = days.filter((entry) => entry.status !== 200 && entry.status !== 304).length;
   const invalid = failures || result.errors || result.overflow || !result.days || !result.sessions;
   report(stage, {
-    ...result, ms, requests: days.length, recent: recent.length, firstRecent,
+    ...result, ms, weeks, requests: days.length, recent: recent.length, firstRecent,
+    coldDays: cold.length, firstCold: cold[0] ?? 0, halfCold: cold[Math.ceil(cold.length / 2) - 1] ?? 0,
+    clocks: sum("clocks"), inherited: sum("inheritedClocks"), local: sum("localClocks"),
+    outbound: sum("upheaderCalls"), fresh: sum("upheaderFresh"),
+    connect: sum("upheaderConnect"), firstByte: sum("upheaderFirst"), upstream: sum("upheaderTotal"),
     pages: sum("listpageCalls"), headers: sum("headerCalls"), headerBytes: sum("headerBytes"),
     headerWait: sum("headerwait"), slowest: Math.max(0, ...days.map((entry) => entry.ms)),
     beforeRequestMax: Math.max(0, ...days.map((entry) => entry.beforeRequest)),

@@ -321,14 +321,31 @@ Server and sidecar caches may already be warm.
 
 The separate **timeline** option opens a full week in another mobile
 profile. A cold week can read several thousand MP4 header ranges.
-Use `REPLAY_TIMELINE=true` for the equivalent local run. It opens the
-first listed recording as soon as possible, returns to the library and
+Use `REPLAY_TIMELINE=true` for the equivalent local run. To sample
+an older week, set **weeks_back** (`REPLAY_WEEKS_BACK`) to 1–8. Each
+step uses the calendar's previous-week shortcut from the latest Recent
+date and skips gaps. The browser reads only the chosen historical date
+before opening its week. `timeline-anchor` measures time to that card.
+A skipped or empty date has no recording to open.
+
+The browser opens the first listed recording as soon as possible, returns to the library and
 checks for errors and horizontal overflow. `timeline-open` measures time
 from selecting Timeline to clicking the recording, whether scans were
 pending, and time from click to first frame. `timeline-week` measures
 completion of the week independently of the player. Requests include
 temporary results and validation. `firstRecent` is time to the first new
-Recent day response. It is zero if no such request was needed.
+Recent day response. It is zero if no such request was needed. This
+response can be a preview. `coldDays` counts Recent dates requiring MP4
+ranges. `firstCold` and `halfCold` are elapsed times to the first and
+median of these responses, or zero if no ranges were needed. `outbound`,
+`fresh`, `connect`, `firstByte` and `upstream` sum the gateway's
+header-read counters across all dates. Divide the time totals by
+`outbound` for the mean per exchange. Elapsed wall time is shorter
+because these requests run concurrently.
+
+In the app, the progress line counts distinct dates in the selected range.
+It distinguishes missing dates, checks of previously loaded dates and
+the neighboring folders used to find recordings crossing midnight.
 Compare the longest wait before sending a day request (`beforeRequestMax`)
 with `beforeRequest` on the playlist. These include connection setup.
 `multiplexed` reports whether Chrome used HTTP/2 or HTTP/3.
