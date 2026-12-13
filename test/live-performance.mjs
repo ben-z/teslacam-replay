@@ -3,7 +3,7 @@
 import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
-import { measureJourney } from "./playback-journey.mjs";
+import { measureJourney, measureRecentBookmark } from "./playback-journey.mjs";
 
 const origin = process.env.TESLACAM_URL ?? "";
 const chrome = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
@@ -83,6 +83,14 @@ function resources(mediaOnly) {
         if (range) {
           values.clocks = Number(range[1]);
           values.headerBytes = Number(range[2]);
+        }
+        continue;
+      }
+      if (metric.name === "trailers") {
+        const tails = /^checked=(\d+) strong=(\d+)$/.exec(metric.description);
+        if (tails) {
+          values.tailReads = Number(tails[1]);
+          values.tailValidators = Number(tails[2]);
         }
         continue;
       }
@@ -216,8 +224,10 @@ async function play(page, prefix, grid) {
     await button("Pause").click();
   }
   stage = prefix + "-return";
+  const bookmark = page.url();
   await button("Back to browse").click();
   await page.locator(".browse-card-open").first().waitFor();
+  return bookmark;
 }
 
 async function visit(page, visit, address) {
@@ -235,6 +245,7 @@ async function visit(page, visit, address) {
     card: window.bench.card,
   }));
   report(stage, navigation);
+  let recent;
   for (const source of sources) {
     const group = prefix + "-" + source;
     stage = group + "-card";
@@ -245,7 +256,8 @@ async function visit(page, visit, address) {
       report(stage, { empty: 1 });
       continue;
     }
-    await play(page, group, source === "Saved");
+    const bookmark = await play(page, group, source === "Saved");
+    if (source === "Recent") recent = bookmark;
   }
   stage = prefix + "-archive";
   await page.locator(".browse-progress").waitFor({ state: "hidden" });
@@ -256,6 +268,7 @@ async function visit(page, visit, address) {
   report(stage, summary);
   if (summary.errors) failed = true;
   await summarize(page, prefix, false);
+  return recent;
 }
 
 try {
@@ -275,9 +288,14 @@ try {
   page.setDefaultTimeout(150_000);
   await page.addInitScript(observe);
   try {
-    for (let run = 1; run <= 3; run++) await visit(page, run, address);
+    let recent;
+    for (let run = 1; run <= 3; run++) recent = await visit(page, run, address);
     if (process.env.REPLAY_JOURNEY === "true") {
       await measureJourney(page, (name) => { stage = "visit3-journey-" + name; }, (values) => report(stage, values));
+      if (recent) {
+        stage = "visit3-journey-bookmark";
+        report(stage, await measureRecentBookmark(page, recent, origin));
+      }
     }
   } catch (error) {
     await summarize(page, "partial", false).catch(() => {});

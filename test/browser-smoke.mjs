@@ -20,7 +20,7 @@ assert(existsSync("dist/index.html"), "Build the frontend with npm run build fir
 const cache = await mkdtemp(join(tmpdir(), "replay-browser-"));
 let drive, server, browser;
 try {
-  drive = await startDrive(cache);
+  drive = await startDrive(cache, { minutes: 3 });
   server = await startReplay(cache, drive);
   browser = await browserType.launch({ executablePath });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US", timezoneId: "Asia/Tokyo" });
@@ -183,6 +183,33 @@ try {
   await page.goto(origin + "/#/event/SavedClips/2026-07-01_10-00-00");
   await front.waitFor();
   assert(!requests.some((path) => catalogs.includes(path)), "Direct playback should skip the library");
+
+  // The previously visited Recent day should play even while Drive checks
+  // its revision. A failed check must leave playback and a retry available.
+  await page.goto("about:blank");
+  await page.setViewportSize({ width: 390, height: 844 });
+  let releaseDay;
+  const dayCheck = new Promise((resolve) => { releaseDay = resolve; });
+  const recent = origin + "/api/archive/RecentClips/2026-11-15";
+  await page.route(recent, async (route) => {
+    await dayCheck;
+    await route.fulfill({ status: 503, body: "" });
+  });
+  requests.length = 0;
+  try {
+    await page.goto(origin + "/#/event/RecentClips/2026-11-15_00-00-00");
+    await page.waitForFunction(() => document.querySelector("video")?.readyState >= 3);
+    assert(!requests.some((path) => catalogs.includes(path) || path.startsWith("/api/events/")), "Use the exact saved day");
+    assert.equal(requests.filter((path) => path === new URL(recent).pathname).length, 1);
+  } finally {
+    releaseDay();
+  }
+  await page.getByText("Couldn’t check for changes").waitFor();
+  await button("Dismiss update").click();
+  await button("Play").click();
+  await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.25);
+  await button("Pause").click();
+  await page.unroute(recent);
   assert.deepEqual(errors, []);
   console.log(`Passed ${engine} playback, date navigation, focus restoration, responsive layout and accessibility checks.`);
 } finally {

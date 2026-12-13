@@ -42,15 +42,24 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | Header bytes requested | 10,166,272 | 5,148,672 |
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
-| Lazy player JavaScript, gzip | 174.5 kB | 121.7 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 79.6 kB |
+| Lazy player JavaScript, gzip | 174.5 kB | 122.1 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 79.9 kB |
 
-The library total includes a 6.3 kB startup module. It starts IndexedDB
+The library total includes a 6.5 kB startup module. It starts IndexedDB
 and catalog requests during the main bundle download. The main entry
 imports that same module URL and reuses its archive. Keep the two module
 scripts in order. WebKit can defer an async startup module until after
-the larger script. A direct recording link skips those archive requests.
+the larger script. A direct recording link skips catalog discovery.
 The browser test holds the main bundle to verify this behavior.
+
+Opening a Recent bookmark can otherwise require listing a whole date and
+reading every clock after a server restart. A direct link checks IndexedDB
+for only the matching day and its catalog. A complete saved day with an
+exact recording ID and revision can start playback while the server
+revalidates the day. If the date changes or the check fails, the viewer
+offers a refresh. Missing data, a blocked database and bookmarks into the
+middle of a session fall back to the recording endpoint. An explicit
+refresh always uses that endpoint.
 
 If local history is empty or takes longer than 100 ms to show a day, the
 browser asks for an in-memory server preview. A cold browser and server can
@@ -147,7 +156,9 @@ interval. The chunk counters measure requests, total transfer size and
 cache hits for first fragments during this crossing. The test then checks
 the position after Refresh, picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
-844 × 390. The direct link should make zero archive requests. Stages can
+844 × 390. The Saved link should make zero archive requests. The final
+check reopens a Recent bookmark, measures the first presented frame and
+reports whether its day was revalidated without loading any catalogs. Stages can
 be skipped if there is no suitable second clip or earlier day. To repeat
 this against a local fixture set `REPLAY_JOURNEY=true` and
 `TESLACAM_URL=http://127.0.0.1:3001` when running
@@ -186,6 +197,9 @@ this against a local fixture set `REPLAY_JOURNEY=true` and
   started and the longest completed call. The range counters give the
   number of uncached movie clocks probed and total range bytes requested.
   Compare header calls with those clocks to measure extra round trips.
+  The trailer counters report how many interactive trailer reads came
+  with a strong validator. A single movie request indicates that a
+  validated trailer may have saved a second read.
   Within `list-page` and `header`, the `list-wait` and `header-wait`
   intervals end when the proxy supplies HTTP response headers. The list
   proxy fetches and decodes its upstream page before sending those headers.

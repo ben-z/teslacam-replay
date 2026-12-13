@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore
 import type { ReactNode } from "react";
 import { fetchEvent } from "./api";
 import { archiveEvents, RecordingArchive } from "./recordingArchive";
-import type { ArchiveDayKey, RecordingType } from "./archive";
+import { archiveDayKey, type ArchiveDay, type ArchiveDayKey, type RecordingType } from "./archive";
 import { EventBrowser } from "./components/EventBrowser";
 import type { DashcamEvent, ViewMode } from "./types";
 import { compareRecordingOrder } from "./events";
@@ -17,6 +17,7 @@ function preloadPlayer() {
 
 type OpenRecording = {
   event: DashcamEvent;
+  bookmark?: ArchiveDay;
   initialTime: number;
   Player: typeof import("./components/Player").Player;
 };
@@ -88,6 +89,10 @@ export function App({ library }: { library?: RecordingArchive }) {
   );
   const [opened, setOpened] = useState<OpenRecording | null>(null);
   const selectedEvent = opened?.event;
+  const bookmarkKey = opened?.bookmark && archiveDayKey(opened.bookmark);
+  const bookmarkNotice = !bookmarkKey ? undefined
+    : archive.errors[bookmarkKey] ? "Couldn’t check for changes"
+    : archive.days[bookmarkKey] !== opened?.bookmark ? "Recordings changed for this day" : undefined;
   const pendingStartTime = useRef<ReturnType<typeof recordingPosition> | null>(null);
   // The filtered list of events the user was browsing when they selected an event
   const [browseList, setBrowseList] = useState<DashcamEvent[]>([]);
@@ -118,19 +123,25 @@ export function App({ library }: { library?: RecordingArchive }) {
     setOpened(null);
     setEventError(null);
     try {
-      // A direct bookmark or explicit refresh still checks Drive and can
-      // resolve a link into the middle of a Recent recording.
-      const known = !refresh && recordings.readyRecording(route.type, route.id);
+      const resolve = async () => {
+        const bookmark = !refresh && route.type === "RecentClips"
+          ? await recordings.restoreRecentBookmark(route.id) : undefined;
+        if (request !== routeRequest.current) return;
+        const known = !refresh && recordings.readyRecording(route.type, route.id);
+        const event = known || await fetchEvent(route.type, route.id, refresh);
+        return { event, fetched: !known, bookmark: bookmark?.events.includes(event) ? bookmark : undefined };
+      };
       // Resolve the code and recording together. Suspending on a second
       // import during render delays even a fully cached first frame.
-      const [canonical, { Player }] = await Promise.all([known || fetchEvent(route.type, route.id, refresh), loadPlayer()]);
-      if (request !== routeRequest.current) return;
-      if (!known) recordings.rememberRecording(canonical);
+      const [result, { Player }] = await Promise.all([resolve(), loadPlayer()]);
+      if (!result || request !== routeRequest.current) return;
+      const { event: canonical, fetched, bookmark } = result;
+      if (fetched) recordings.rememberRecording(canonical);
       history.replaceState(null, "", `#/event/${canonical.type}/${canonical.id}`);
       const initialTime = requestedCaptureTime === undefined ? 0 : Math.max(0,
         (requestedCaptureTime - canonical.clips[0].captureTimeMs) / 1000);
       pendingStartTime.current = null;
-      setOpened({ event: canonical, initialTime, Player });
+      setOpened({ event: canonical, initialTime, Player, bookmark });
     } catch (error) {
       if (request === routeRequest.current) {
         setEventError(error instanceof Error ? error.message : String(error));
@@ -254,6 +265,7 @@ export function App({ library }: { library?: RecordingArchive }) {
           <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
             <opened.Player
               event={opened.event}
+              bookmarkNotice={bookmarkNotice}
               initialTime={opened.initialTime}
               onBack={handleBack}
               onRefresh={(position) => {

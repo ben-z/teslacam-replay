@@ -34,6 +34,13 @@ export class RequestTiming {
   private readonly operations = new Map<Operation, Activity>();
   private clocks = 0;
   private headerBytes = 0;
+  private tails = 0;
+  private validatedTails = 0;
+
+  countTail(validated: boolean) {
+    this.tails++;
+    if (validated) this.validatedTails++;
+  }
 
   countHeaderRange(bytes: number, first: boolean) {
     this.headerBytes += bytes;
@@ -70,6 +77,7 @@ export class RequestTiming {
       entries.push(`${key};dur=${activity.duration(now).toFixed(1)};desc="${description}"`);
     }
     if (this.headerBytes) entries.push(`ranges;desc="clocks=${this.clocks} bytes=${this.headerBytes}"`);
+    if (this.tails) entries.push(`trailers;desc="checked=${this.tails} strong=${this.validatedTails}"`);
     return entries.join(", ");
   }
 }
@@ -80,4 +88,8 @@ export function timeDrive(operation: Operation) {
 
 export function countHeaderRange(bytes: number, first: boolean) {
   requests.getStore()?.countHeaderRange(bytes, first);
+}
+
+export function countTrailer(validated: boolean) {
+  requests.getStore()?.countTail(validated);
 }

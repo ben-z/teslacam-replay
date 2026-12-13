@@ -1,5 +1,5 @@
 import { fetchArchiveCatalog, fetchArchiveDay, fetchArchivePreview, fetchNewestEvent } from "./api";
-import { archiveDayKey, RECORDING_TYPES, type ArchiveCatalogs, type ArchiveDay, type ArchiveDays, type ArchiveDayKey, type RecordingType, type SavedArchive } from "./archive";
+import { archiveDayKey, isDayETag, RECORDING_TYPES, type ArchiveCatalogs, type ArchiveDay, type ArchiveDays, type ArchiveDayKey, type RecordingType, type SavedArchive } from "./archive";
 import { readRecordingCache, writeArchiveCatalog, writeArchiveDay } from "./recordingCache";
 import { replaceEventSnapshot } from "./events";
 import type { DashcamEvent } from "./types";
@@ -127,6 +127,31 @@ export class RecordingArchive {
     const details = this.state.details.filter((event) => event.type === type && event.id.slice(0, 10) === date);
     const events = day ? details.reduce(replaceEventSnapshot, day.events) : details.filter((event) => this.previews.has(event));
     return events.find((event) => event.id === id);
+  }
+
+  /** A cold Recent bookmark can otherwise wait for every clock on the
+   * day. Check just its saved date, then reuse the normal revalidation
+   * path. A slow or blocked database must not strand the direct link. */
+  async restoreRecentBookmark(id: string): Promise<ArchiveDay | undefined> {
+    const key = { type: "RecentClips", date: id.slice(0, 10) } as const;
+    if (this.started) return;
+    const existing = this.state.days[archiveDayKey(key)];
+    if (existing) return existing;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fallback = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 100); });
+    try {
+      const saved = await Promise.race([readRecordingCache(undefined, key).catch(() => undefined), fallback]);
+      const day = saved?.days[0];
+      if (this.started || !saved || !day || day.type !== key.type || day.date !== key.date
+        || !isDayETag(day.etag) || !day.events.some((event) => event.id === id)) return;
+      this.mergeSaved(saved);
+      const current = this.state.days[archiveDayKey(key)];
+      if (current !== day) return current;
+      void this.loadDay(key, true);
+      return day;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async restore(): Promise<void> {

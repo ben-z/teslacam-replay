@@ -3,6 +3,7 @@ import {
   assertArchiveDay,
   type ArchiveCatalog,
   type ArchiveDay,
+  type ArchiveDayKey,
   type SavedArchive,
 } from "./archive";
 
@@ -71,14 +72,14 @@ async function transaction<T>(
 // that also let any concurrent catalog updates commit between batches.
 const RESTORE_BATCH = 4;
 
-export async function readRecordingCache(showLatest?: (saved: SavedArchive) => void): Promise<SavedArchive> {
+export async function readRecordingCache(showLatest?: (saved: SavedArchive) => void, only?: ArchiveDayKey): Promise<SavedArchive> {
   const db = await openDatabase();
   try {
     const { catalogs, keys } = await transaction<{ catalogs: ArchiveCatalog[]; keys: IDBValidKey[] }>(
       [CATALOG_STORE, DAY_STORE], "readonly", (tx, setResult) => {
         const result = { catalogs: [] as ArchiveCatalog[], keys: [] as IDBValidKey[] };
-        const catalogs = tx.objectStore(CATALOG_STORE).getAll();
-        const keys = tx.objectStore(DAY_STORE).getAllKeys();
+        const catalogs = tx.objectStore(CATALOG_STORE).getAll(only?.type);
+        const keys = tx.objectStore(DAY_STORE).getAllKeys(only && [only.type, only.date]);
         catalogs.onsuccess = () => { result.catalogs = catalogs.result; };
         keys.onsuccess = () => { result.keys = keys.result; };
         setResult(result);
