@@ -17,7 +17,9 @@ generates one H.264/AAC movie, varies the MP4 creation times, and simulates
   a viewer without a copy of the day in IndexedDB.
 - **Validated day.** Send the prior revision. Expect HTTP 304, an empty day
   body and no MP4 reads. The server still checks the Drive listings.
-- **New viewer, warm server.** Hold live catalogs and check that the first\n  card appears from the server index without a Drive read.\n- **Returning viewer.** Populate IndexedDB with 120 days, 4,800 recordings
+- **New viewer, warm server.** Hold live catalogs and check that the first
+  card appears from the server index without a Drive read.
+- **Returning viewer.** Populate IndexedDB with 120 days, 4,800 recordings
   and 144,000 clips. Hold network catalogs to isolate local restore. Measure
   the first actionable card in the DOM, all loaded recordings and two
   animation frames after switching to Timeline in a 390 × 844 viewport.
@@ -40,15 +42,25 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | Header bytes requested | 10,166,272 | 5,148,672 |
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
-| Lazy player JavaScript, gzip | 174.5 kB | 120.7 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 78.6 kB |
+| Lazy player JavaScript, gzip | 174.5 kB | 121.7 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 79.5 kB |
+
+The library total includes a 6.1 kB startup module. It starts IndexedDB
+and catalog requests during the main bundle download. The main entry
+imports that same module URL and reuses its archive. Keep the two module
+scripts in order. WebKit can defer an async startup module until after
+the larger script. A direct recording link skips those archive requests.
+The browser test holds the main bundle to verify this behavior.
 
 The original server comparison used six synthetic cameras with the same
 duration and header layout across the day. Different MP4 layouts may require
 more range reads. Large Saved and Sentry clips can use a broader first
 read of up to 48 KiB at the end of the file. This trades some bandwidth
 for a shorter chain of requests. The aggregate header budget stays at
-64 KiB per clip. Concurrent Recent scans share a small sample of actual cache\nmisses to learn the most common location. They then use a 4 KiB probe\ncentered on that cluster, falling back to a box walk as needed. The benchmark
+64 KiB per clip. Concurrent Recent scans share a small sample of actual cache
+misses to learn the most common location. They then use a 4 KiB probe
+centered on that cluster, falling back to a box walk as needed. Recent
+learns independently of the broader event-folder reads. The benchmark
 fixture can vary slightly by FFmpeg version.
 These are local measurements. Live latency depends on the Drive proxy,
 network, device, cache ages and recording mix.
@@ -74,6 +86,10 @@ network, device, cache ages and recording mix.
    recovery of a failed camera. Repeat in WebKit and Firefox using the
    [browser test instructions](../README.md#verification) when changing the
    synchronization loop. Some decoders stall on every playback rate change.
+   When multiple angles run out of data or dropped frames cause drift at
+   high speed, Grid can hold for up to 1.5 seconds to refill buffers. It
+   reports the temporary 1× rate and retries after eight seconds without
+   further pressure. Pause, Focus and speed changes cancel recovery.
 4. Monitor writable cache space. At most eight FFmpeg conversions and two
    driving data reads run concurrently. Completed HLS outputs use a
    least-recently-used budget. In-progress files, other encoding profiles
@@ -87,7 +103,9 @@ Run **Measure private playback** manually on `main` after the matching release
 passes its private health checks. This workflow uses the production
 environment's Tailscale identity. It never deploys, clears caches, changes
 Drive or uploads browser artifacts. It reads private recordings in an
-ephemeral Chrome profile. Only numeric performance summaries should appear
+ephemeral Chrome profile with a normal HTTP cache. A private window can
+evict earlier chunks of a large recording well before a repeat visit.
+Only numeric performance summaries should appear
 in the measurement log. The job needs no Azure, Kubernetes or Drive credentials.
 
 Chrome makes three visits in the same profile. Each visit opens a Saved,
@@ -112,6 +130,12 @@ Server and sidecar caches may already be warm.
   transfer bytes and longest transfer cover completed media requests since
   grid selection. A healthy buffer with a high drop rate points to local
   playback pressure. An empty buffer calls for checking segment delivery.
+  `limited` counts samples showing the recovery message. `rateMet` is
+  one if no recovery was needed and the slowest camera covered at least
+  1.8 seconds of recording per second of playback. A synchronized run can
+  still miss the selected speed. Check both. Missing alignment, median
+  drift of 150 ms or more, or less than 2.5 seconds of media progress in
+  the five-second sample fails the check.
 - **Network** rows describe the first resource of each kind and the count,
   failures and longest duration across the group. Times are in milliseconds.
   A cached hit can have a zero transfer size. A validated day has HTTP 304.
@@ -119,7 +143,10 @@ Server and sidecar caches may already be warm.
   active Drive proxy reads. It separates path resolution, listing pages,
   text metadata, MP4 header ranges, preview response headers, movie range
   response headers and streamed movie reads. Each operation reports calls
-  started and the longest completed call. The range counters give the\n  number of uncached movie clocks probed and total range bytes requested.\n  Compare header calls with those clocks to measure extra round trips.\n  The timers can overlap. A shared
+  started and the longest completed call. The range counters give the
+  number of uncached movie clocks probed and total range bytes requested.
+  Compare header calls with those clocks to measure extra round trips.
+  The timers can overlap. A shared
   request attributes the work to the initiating request. Background work
   after the response and HTTP cache hits require separate interpretation.
 

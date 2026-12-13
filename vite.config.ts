@@ -1,14 +1,26 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, gzip } from "node:zlib";
 
 const encoders = { br: promisify(brotliCompress), gz: promisify(gzip) };
+const startup = resolve("src/startup.ts");
 
 export default defineConfig({
+  build: {
+    rollupOptions: { input: { index: resolve("index.html"), startup } },
+  },
   plugins: [react(), {
+    name: "start-archive-during-download",
+    apply: "build",
+    transformIndexHtml(_html, { bundle }) {
+      const entry = Object.values(bundle ?? {}).find((asset) => asset.type === "chunk" && asset.facadeModuleId === startup);
+      if (!entry) throw new Error("Missing archive entry");
+      return [{ tag: "script", attrs: { type: "module", crossorigin: true, src: "./" + entry.fileName }, injectTo: "head-prepend" }];
+    },
+  }, {
     name: "precompress-assets",
     async writeBundle(options, bundle) {
       const outputDirectory = options.dir;

@@ -3,6 +3,7 @@ import Hls, { type FragBufferedData } from "hls.js/light";
 import { hlsManifestUrl } from "../api";
 import type { DashcamEvent, CameraAngle } from "../types";
 import { ALL_CAMERAS, CAMERA_LABELS, formatReason } from "../types";
+import { CameraSync, cameraSeekTime, SYNC_THRESHOLD } from "../cameraSync";
 import { useTelemetry } from "../useTelemetry";
 import { TelemetryOverlay } from "./TelemetryOverlay";
 import { Icon } from "./Icon";
@@ -24,15 +25,6 @@ interface Props {
 
 type Layout = "grid" | "focus";
 
-function cameraSeekTime(time: number, completedDuration: number | undefined): number {
-  const nonnegative = Math.max(0, time);
-  return completedDuration === undefined ? nonnegative : Math.min(nonnegative, completedDuration);
-}
-
-const SYNC_THRESHOLD = 0.15; // seconds - max drift before re-syncing
-const SEEK_THRESHOLD = 0.5; // larger offsets require a seek even while playing
-const RATE_THRESHOLD = 0.075; // start correcting after about two frames
-const RATE_TOLERANCE = 0.03; // finish within one frame
 const SYNC_INTERVAL = 200; // ms - how often to check sync
 const SPEED_OPTIONS = [0.5, 1, 1.5, 2];
 const NEXT_SEGMENT_PREFETCH_WINDOW = 15; // seconds before boundary
@@ -99,7 +91,8 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   const hlsInstancesRef = useRef<Map<CameraAngle, Hls>>(new Map());
   const isPlayingRef = useRef(false);
   const segmentIdxRef = useRef(0);
-  const playbackRateRef = useRef(1);
+  const [sync] = useState(() => new CameraSync());
+  const [recovery, setRecovery] = useState<"buffering" | "limited" | null>(null);
   const displayTimeRef = useRef(0);
   const segmentLoadingRef = useRef(false);
   const canplayCleanupRef = useRef<(() => void) | null>(null);
@@ -110,7 +103,6 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
 
   // Keep refs in sync with state (displayTimeRef is omitted — it's the
   // source of truth, written by the sync interval and seekTo/loadSegment)
-  playbackRateRef.current = playbackRate;
   bufferingCamerasRef.current = bufferingCameras;
   videoErrorsRef.current = videoErrors;
 
@@ -176,6 +168,11 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   const { frame: currentTelemFrame, data: telemetryData, loading: telemetryLoading, error: telemetryError, available: telemetryAvailable } =
     useTelemetry(event, showTelemetry && participantCameras.length > 0 ? segmentIdx : -1, displayTime, segmentOffsets);
 
+  useEffect(() => {
+    sync.reset(playbackRate);
+    setRecovery(null);
+  }, [sync, playbackRate, layout, eventKey, isPlaying]);
+
   const videoRefs = useMemo(() => new Map(ALL_CAMERAS.map((camera) => [
     camera,
     (el: HTMLVideoElement | null) => {
@@ -228,7 +225,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   }, [clearBuffering]);
 
   const playCamera = useCallback((camera: CameraAngle, video: HTMLVideoElement) => {
-    if (!participantCamerasRef.current.includes(camera) || videoErrorsRef.current.has(camera)) return;
+    if (sync.holding || !participantCamerasRef.current.includes(camera) || videoErrorsRef.current.has(camera)) return;
     const source = hlsSourcesRef.current.get(camera);
     const localTime = displayTimeRef.current - segmentOffsetsRef.current[segmentIdxRef.current];
     const duration = source && completedDurationsRef.current[source.timestamp]?.[camera];
@@ -243,13 +240,13 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
     }
     video.play().catch((error: unknown) => {
       // Pausing or replacing a source intentionally cancels its pending play.
-      if (!isPlayingRef.current || !participantCamerasRef.current.includes(camera) || hlsSourcesRef.current.get(camera) !== source) return;
+      if (sync.holding || !isPlayingRef.current || !participantCamerasRef.current.includes(camera) || hlsSourcesRef.current.get(camera) !== source) return;
       isPlayingRef.current = false;
       setIsPlaying(false);
       videoElsRef.current.forEach((element) => element.pause());
       setPlayerError(`Playback could not start: ${error instanceof Error ? error.message : String(error)}`);
     });
-  }, []);
+  }, [sync]);
 
   const recordCompletedDuration = useCallback((cam: CameraAngle, url: string, duration: number) => {
     const source = hlsSourcesRef.current.get(cam);
@@ -368,10 +365,10 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
     const v = videoElsRef.current.get(cam);
     if (v) {
       v.currentTime = seekTime;
-      v.playbackRate = playbackRateRef.current;
+      v.playbackRate = sync.rate;
       if (isPlayingRef.current) playCamera(cam, v);
     }
-  }, [event.clips, event.type, event.id, attachHls, playCamera, handleWaiting]);
+  }, [event.clips, event.type, event.id, attachHls, playCamera, handleWaiting, sync]);
 
   // Videos share a recording-clock position. Missing intervals retain their
   // original positions; the next segment starts at its recorded timestamp.
@@ -429,6 +426,32 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
 
       const leader = samplePlayback(segOff, boundary);
 
+      const now = performance.now();
+      if (isPlayingRef.current) {
+        const videos = playable.map((camera) => videoElsRef.current.get(camera))
+          .filter((video): video is HTMLVideoElement => Boolean(video?.currentSrc && !video.ended &&
+            (sync.holding || (!video.paused && video.readyState >= 2))));
+        const previous = sync.rate;
+        const holding = sync.holding;
+        sync.pace(videos, playbackRate, now, playable.length);
+        if (previous !== sync.rate || holding !== sync.holding) {
+          setRecovery(sync.holding ? "buffering" : sync.rate !== playbackRate ? "limited" : null);
+        }
+        if (sync.holding) {
+          if (!holding) {
+            const local = displayTimeRef.current - segOff;
+            for (const video of videos) {
+              video.pause();
+              video.playbackRate = sync.rate;
+              if (!video.seeking && Math.abs(video.currentTime - local) > 0.06) {
+                video.currentTime = Math.min(local, Number.isFinite(video.duration) ? video.duration : Infinity);
+              }
+            }
+          }
+          return;
+        }
+      }
+
       // Correct each camera independently. On a loaded grid a seek can take
       // longer than one tick, so repeated seeks never let the decoder catch up.
       const expectedLocal = displayTimeRef.current - segOff;
@@ -444,21 +467,9 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
           playCamera(cam, v);
         }
         if (finishingLastSegment || v.readyState < 2 || buffering.has(cam)) continue;
-        const drift = expectedLocal - v.currentTime;
-        const baseRate = playbackRateRef.current;
-        // Some decoders briefly stall on each rate change. Hold one small
-        // adjustment until the camera catches up. After crossing the target
-        // require a full gap before correcting in the opposite direction.
-        const correcting = drift > 0 ? v.playbackRate > baseRate : v.playbackRate < baseRate;
-        const threshold = correcting ? RATE_TOLERANCE : RATE_THRESHOLD;
-        const adjustRate = leader !== undefined && cam !== leader && !v.paused &&
-          Math.abs(drift) > threshold && Math.abs(drift) <= SEEK_THRESHOLD;
-        const rate = adjustRate ? baseRate * (drift > 0 ? 1.15 : 0.85) : baseRate;
-        if (Math.abs(v.playbackRate - rate) > 0.01) v.playbackRate = rate;
-        if (!adjustRate && Math.abs(drift) > SYNC_THRESHOLD) {
-          const source = hlsSourcesRef.current.get(cam);
-          v.currentTime = cameraSeekTime(expectedLocal, source && completedDurationsRef.current[source.timestamp]?.[cam]);
-        }
+        const source = hlsSourcesRef.current.get(cam);
+        const duration = source && completedDurationsRef.current[source.timestamp]?.[cam];
+        sync.correct(v, expectedLocal, duration, leader !== undefined && cam !== leader, now);
       }
 
       // Auto-advance at the next clip's recorded time.
@@ -469,7 +480,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
       }
     }, SYNC_INTERVAL);
     return () => clearInterval(syncInterval);
-  }, [samplePlayback, playCamera]);
+  }, [samplePlayback, playCamera, sync, playbackRate]);
 
   // A seek beyond a growing EVENT playlist is clamped to its temporary
   // live edge by the browser. Ask for a playlist covering the target instead.
@@ -550,7 +561,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
           const completedDuration = completedDurationsRef.current[seg.timestamp]?.[camera];
           const target = cameraSeekTime(localTime, completedDuration);
           if (Math.abs(video.currentTime - target) > SYNC_THRESHOLD) video.currentTime = target;
-          video.playbackRate = playbackRateRef.current;
+          video.playbackRate = sync.rate;
           if (isPlayingRef.current && video.paused) playCamera(camera, video);
         }
       };
@@ -587,7 +598,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
           cleanups.push(() => video.removeEventListener("canplay", readyHandler));
         }
         if (Math.abs(video.currentTime - cameraTime) > (sameSource ? SYNC_THRESHOLD : 0)) video.currentTime = cameraTime;
-        video.playbackRate = playbackRateRef.current;
+        video.playbackRate = sync.rate;
         if (sameSource && (!hls || hls.latestLevelDetails?.url === expectedSource?.url) && video.readyState >= 2) {
           clearBuffering(camera);
           for (let range = 0; range < video.buffered.length; range++) {
@@ -601,7 +612,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
       canplayCleanupRef.current = () => cleanups.forEach((cleanup) => cleanup());
       if (bufferedAtPosition) onReady();
     },
-    [event.clips, event.type, event.id, eventKey, allEventCameras, needsPlaylist, attachHls, playCamera, clearBuffering]
+    [event.clips, event.type, event.id, eventKey, allEventCameras, needsPlaylist, attachHls, playCamera, clearBuffering, sync]
   );
 
   // Advance to next segment
@@ -711,11 +722,11 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
       setIsPlaying(true);
       videoElsRef.current.forEach((v, cam) => {
         if (!participantCamerasRef.current.includes(cam) || videoErrorsRef.current.has(cam) || !v.currentSrc) return;
-        v.playbackRate = playbackRateRef.current;
+        v.playbackRate = sync.rate;
         playCamera(cam, v);
       });
     }
-  }, [event.clips, seekTo, playCamera, currentPosition]);
+  }, [event.clips, seekTo, playCamera, currentPosition, sync]);
 
   useEffect(() => {
     if (finalDurationKnown && displayTimeRef.current > totalDuration) {
@@ -760,11 +771,12 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   // Playback speed
   const changeRate = useCallback((rate: number) => {
     setPlaybackRate(rate);
-    playbackRateRef.current = rate;
+    sync.reset(rate);
+    setRecovery(null);
     videoElsRef.current.forEach((v) => {
       v.playbackRate = rate;
     });
-  }, []);
+  }, [sync]);
 
   // Prepare the next segment shortly before playback reaches it. The fetches
   // trigger the server's lazy HLS cache so segment transitions are less likely
@@ -1220,6 +1232,12 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
             </div>
           );
         })}
+        {layout === "grid" && recovery && !inRecordingGap && (
+          <div className="player-sync-status" role="status">
+            <span>{recovery === "buffering" ? "Buffering cameras…" : "1× to keep cameras in sync"}</span>
+            <button type="button" onClick={() => changeRate(playbackRate)}>Retry {playbackRate}×</button>
+          </div>
+        )}
         {selectedCameraMissing && (
           <div className="player-loading-overlay" role="status">{CAMERA_LABELS[focusCamera]} camera has no recorded video in this segment. Choose another camera or segment.</div>
         )}

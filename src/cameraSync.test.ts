@@ -1,0 +1,129 @@
+import { describe, expect, it } from "vitest";
+import { CameraSync } from "./cameraSync";
+
+function video() {
+  return {
+    currentTime: 1, duration: 60, playbackRate: 2, readyState: 4, paused: false, seeking: false,
+    buffered: { length: 1, start: () => 0, end: () => 8 },
+    quality: { creationTime: 0, totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0 },
+    getVideoPlaybackQuality() { return { ...this.quality }; },
+  };
+}
+
+function grid() {
+  const sync = new CameraSync();
+  sync.reset(2);
+  const cameras = [video(), video(), video()];
+  sync.pace(cameras, 2, 0);
+  return { sync, cameras };
+}
+
+describe("multi-camera recovery", () => {
+  it("keeps selected speed through frame drops while playback stays aligned", () => {
+    const { sync, cameras } = grid();
+    cameras[0].currentTime += 0.09;
+    for (const camera of cameras) {
+      camera.quality.totalVideoFrames += 20;
+      camera.quality.droppedVideoFrames += 12;
+      camera.readyState = 2; // decode delay with plenty of data
+    }
+    sync.pace(cameras, 2, 200);
+    expect(sync.rate).toBe(2);
+    expect(sync.holding).toBe(false);
+    cameras[0].currentTime += 0.25;
+    for (const camera of cameras) {
+      camera.quality.totalVideoFrames += 18;
+      camera.quality.droppedVideoFrames += 9;
+    }
+    sync.pace(cameras, 2, 400);
+    expect(sync.holding).toBe(true);
+    expect(sync.rate).toBe(1);
+    for (const camera of cameras) camera.readyState = 4;
+    sync.pace(cameras, 2, 600);
+    expect(sync.holding).toBe(false);
+    expect(sync.rate).toBe(1);
+    sync.pace(cameras, 2, 8600);
+    expect(sync.rate).toBe(2);
+  });
+
+  it("waits briefly when multiple streams run out, never on a single stalled angle", () => {
+    const { sync, cameras } = grid();
+    cameras[0].buffered.end = () => 1.03;
+    cameras[0].readyState = 2;
+    sync.pace(cameras, 2, 200);
+    expect(sync.holding).toBe(false);
+    cameras[1].buffered.end = () => 1.07;
+    sync.pace(cameras, 2, 400);
+    expect(sync.holding).toBe(true);
+    sync.pace(cameras, 2, 1300);
+    expect(sync.holding).toBe(true);
+    sync.pace(cameras, 2, 1900);
+    expect(sync.holding).toBe(false);
+    expect(sync.rate).toBe(1);
+    sync.pace(cameras, 2, 2100);
+    expect(sync.holding).toBe(false);
+    sync.reset(2);
+    expect(sync.rate).toBe(2);
+  });
+
+  it("ignores historical drops on a new participant and keeps a recent limit while decoders are stalled", () => {
+    const { sync, cameras } = grid();
+    const angle = video();
+    angle.currentTime += 0.3;
+    angle.quality.totalVideoFrames = 300;
+    angle.quality.droppedVideoFrames = 90;
+    sync.pace([...cameras, angle], 2, 200);
+    expect(sync.rate).toBe(2);
+    angle.quality.totalVideoFrames += 15;
+    angle.quality.droppedVideoFrames += 5;
+    sync.pace([...cameras, angle], 2, 400);
+    expect(sync.holding).toBe(true);
+    sync.pace(cameras, 2, 600);
+    sync.pace([cameras[0]], 2, 800, cameras.length);
+    expect(sync.rate).toBe(1);
+  });
+
+  it("distinguishes clip endings, pending seeks and slow starts from exhausted buffers", () => {
+    const { sync, cameras } = grid();
+    for (const camera of cameras) {
+      camera.buffered.end = () => 1.02;
+      camera.readyState = 2;
+      camera.duration = 1.02;
+    }
+    sync.pace(cameras, 2, 200);
+    expect(sync.holding).toBe(false);
+    for (const camera of cameras) { camera.duration = 60; camera.seeking = true; }
+    sync.pace(cameras, 2, 400);
+    expect(sync.holding).toBe(false);
+    for (const camera of cameras) { camera.seeking = false; camera.readyState = 1; }
+    sync.pace(cameras, 2, 600);
+    expect(sync.holding).toBe(false);
+  });
+
+  it("releases the grid immediately on an explicit speed change or a return to one camera", () => {
+    for (const focus of [true, false]) {
+      const { sync, cameras } = grid();
+      for (const camera of cameras) { camera.readyState = 2; camera.buffered.length = 0; }
+      sync.pace(cameras, 2, 200);
+      expect(sync.holding).toBe(true);
+      if (focus) sync.pace([cameras[0]], 2, 400);
+      else sync.reset(0.5);
+      expect(sync.holding).toBe(false);
+      expect(sync.rate).toBe(focus ? 2 : 0.5);
+    }
+  });
+
+  it("bounds repeated decoder seeks without delaying paused or explicit seeks", () => {
+    const { sync, cameras: [rear] } = grid();
+    sync.correct(rear, 2, 60, true, 200);
+    expect(rear.currentTime).toBe(2);
+    sync.correct(rear, 3, 60, true, 400);
+    expect(rear.currentTime).toBe(2);
+    expect(rear.playbackRate).toBeCloseTo(2.3);
+    sync.correct(rear, 4, 60, true, 1200);
+    expect(rear.currentTime).toBe(4);
+    rear.paused = true;
+    sync.correct(rear, 7, 6, false, 1400);
+    expect(rear.currentTime).toBe(6);
+  });
+});

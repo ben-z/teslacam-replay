@@ -43,6 +43,23 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+.app-starting {
+  padding: 32px var(--inset);
+  color: var(--text-muted);
+}
+
+.app-starting a {
+  display: block;
+  width: fit-content;
+  padding-block: 12px;
+  color: var(--accent);
+  animation: show-reload 0s 5s backwards;
+}
+
+@keyframes show-reload {
+  from { visibility: hidden; }
+}
+
 /* Focus-visible for keyboard navigation */
 :focus-visible {
   outline: 2px solid var(--accent);

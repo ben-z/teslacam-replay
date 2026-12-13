@@ -77,8 +77,8 @@ function parseHash(): RecordingRoute | null {
   return m ? { type: m[1] as RecordingType, id: m[2] } : null;
 }
 
-export function App() {
-  const [recordings] = useState(() => new RecordingArchive());
+export function App({ library }: { library?: RecordingArchive }) {
+  const [recordings] = useState(() => library ?? new RecordingArchive());
   const archive = useSyncExternalStore(recordings.subscribe, recordings.getSnapshot);
   const events = useMemo(() => archiveEvents(archive), [archive.days, archive.details]);
   const [eventError, setEventError] = useState<string | null>(null);

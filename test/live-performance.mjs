@@ -62,11 +62,15 @@ function resources(mediaOnly) {
     const archive = path.match(/^\/api\/archive\/(Saved|Recent|Sentry)Clips(\/|$)/);
     const key = archive ? archive[1] + (archive[2] ? "Day" : "Catalog")
       : path === "/api/archive" ? "Startup" : path.endsWith("/thumbnail") ? "Preview"
+      : /^\/assets\/index-.*\.js$/.test(path) ? "LibraryJS"
+      : /^\/assets\/startup-.*\.js$/.test(path) ? "StartupJS"
+      : /^\/assets\/Player-.*\.js$/.test(path) ? "PlayerJS"
+      : /^\/assets\/index-.*\.css$/.test(path) ? "LibraryCSS"
       : path.endsWith("/stream.m3u8") ? "Manifest" : path.endsWith(".ts") ? "Chunk" : null;
     if (!key || (key === "Manifest" || key === "Chunk") !== mediaOnly) continue;
     if (mediaOnly && entry.startTime < window.bench.click) continue;
     const values = {
-      ms: entry.duration, ttfb: entry.responseStart - entry.startTime, bytes: entry.encodedBodySize,
+      start: entry.startTime, ms: entry.duration, ttfb: entry.responseStart - entry.startTime, bytes: entry.encodedBodySize,
       status: entry.responseStatus, cached: Number(!entry.transferSize),
     };
     // A cached response can replay Server-Timing from an earlier request.
@@ -126,7 +130,7 @@ async function measureGrid(gridAt) {
   const initialFrames = frames("totalVideoFrames");
   const initialDropped = frames("droppedVideoFrames");
   const samples = [], buffers = [];
-  let aligned = 0, waiting = 0, seeking = 0, low = 0, synchronized = 0, seeks = 0, stalls = 0;
+  let aligned = 0, waiting = 0, seeking = 0, low = 0, synchronized = 0, seeks = 0, stalls = 0, limited = 0;
   const listeners = new AbortController();
   for (const angle of angles) {
     angle.addEventListener("seeking", () => seeks++, { signal: listeners.signal });
@@ -139,6 +143,7 @@ async function measureGrid(gridAt) {
     const ahead = Math.min(...angles.map(buffer));
     buffers.push(ahead);
     if (ahead < 250) low++;
+    if (document.querySelector(".player-sync-status")) limited++;
     if (angles.some((v) => v.seeking)) seeking++;
     if (angles.some((v) => v.paused || v.seeking || v.readyState < 3)) waiting++;
     else if (Math.min(...times) > initial + 1 && spread < 0.15) {
@@ -153,11 +158,13 @@ async function measureGrid(gridAt) {
   const requests = performance.getEntriesByType("resource").filter((entry) =>
     entry.startTime >= gridAt && new URL(entry.name).pathname.endsWith(".ts"));
   const median = (items) => items.sort((a, b) => a - b)[Math.floor(items.length / 2)];
+  const progress = (position() - initial) * 1000;
+  const rateMet = Number(!limited && progress >= 1.8 * (performance.now() - start));
   return {
     aligned, waiting, driftMedian: median(samples), driftMax: samples.at(-1),
     failed: document.querySelectorAll(".player-video-error").length,
-    cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls,
-    initialBuffer, bufferMedian: median(buffers), low, progress: (position() - initial) * 1000,
+    cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls, limited,
+    initialBuffer, bufferMedian: median(buffers), low, progress, rateMet,
     frames: frames("totalVideoFrames") - initialFrames, dropped: frames("droppedVideoFrames") - initialDropped,
     chunks: requests.length, bytes: requests.reduce((sum, entry) => sum + entry.transferSize, 0),
     slowest: Math.max(0, ...requests.map((entry) => entry.duration)),
@@ -202,7 +209,7 @@ async function play(page, prefix, grid) {
     await button("Play").click();
     const result = await page.evaluate(measureGrid, gridAt);
     report(stage, { ready: ready - gridAt, ...result });
-    if (!result.aligned || result.failed || result.failures) failed = true;
+    if (!result.aligned || result.failed || result.failures || result.driftMedian >= 150 || result.progress < 2500) failed = true;
     await button("Pause").click();
   }
   stage = prefix + "-return";
@@ -250,13 +257,17 @@ async function visit(page, visit, address) {
 
 try {
   const address = await target();
-  browser = await chromium.launch({ executablePath: chrome, args: [
-    "--no-proxy-server", "--disable-quic",
-    `--host-resolver-rules=MAP ${new URL(origin).hostname} ${address}, MAP * ~NOTFOUND`,
-  ] });
-  const page = await browser.newPage({
+  // A private context can evict the start of a recording before the
+  // viewer reopens it. Use a normal HTTP cache in a fresh temporary
+  // profile, deleted by Playwright on close and by the runner on exit.
+  browser = await chromium.launchPersistentContext("", {
+    executablePath: chrome, args: [
+      "--no-proxy-server", "--disable-quic",
+      `--host-resolver-rules=MAP ${new URL(origin).hostname} ${address}, MAP * ~NOTFOUND`,
+    ],
     viewport: { width: 1280, height: 800 }, locale: "en-US", serviceWorkers: "block", acceptDownloads: false,
   });
+  const page = browser.pages()[0] ?? await browser.newPage();
   page.on("pageerror", () => { failed = true; });
   page.setDefaultTimeout(150_000);
   await page.addInitScript(observe);

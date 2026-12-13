@@ -1,0 +1,116 @@
+// Keep timing decisions independent of the React render cycle. Playback
+// follows decoded media, even when the browser delays a timer or a decode.
+export const SYNC_THRESHOLD = 0.15;
+const SEEK_THRESHOLD = 0.5;
+const RATE_THRESHOLD = 0.075;
+const RATE_TOLERANCE = 0.03;
+const CORRECTION_COOLDOWN_MS = 1_000;
+const RECOVERY_MS = 8_000;
+const BUFFER_HOLD_MS = 1_500;
+
+type Video = Pick<HTMLVideoElement, "currentTime" | "duration" | "playbackRate" | "readyState"
+  | "seeking" | "paused" | "buffered" | "getVideoPlaybackQuality">;
+
+function bufferedAhead(video: Video) {
+  const position = video.currentTime;
+  for (let i = 0; i < video.buffered.length; i++) {
+    if (video.buffered.start(i) <= position && position <= video.buffered.end(i)) {
+      return video.buffered.end(i) - position;
+    }
+  }
+  return 0;
+}
+
+export function cameraSeekTime(time: number, completedDuration: number | undefined): number {
+  const nonnegative = Math.max(0, time);
+  return completedDuration === undefined ? nonnegative : Math.min(nonnegative, completedDuration);
+}
+
+export class CameraSync {
+  rate = 1;
+  private lastSeek = new WeakMap<Video, number>();
+  private previous = new WeakMap<Video, VideoPlaybackQuality>();
+  private recoverAt = 0;
+  private resumeBy = 0;
+
+  get holding() {
+    return this.resumeBy > 0;
+  }
+
+  reset(rate: number) {
+    this.rate = rate;
+    this.recoverAt = 0;
+    this.resumeBy = 0;
+    this.previous = new WeakMap();
+    this.lastSeek = new WeakMap();
+  }
+
+  /** When several decoders stall or drop frames and the grid drifts,
+   * let the cameras recover together. Retry the selected speed once calm.
+   * A single slow camera should not hold up the rest of a healthy grid. */
+  pace(videos: Video[], requested: number, now: number, participants = videos.length) {
+    if (requested <= 1 || participants < 2) {
+      if (this.rate !== requested || this.recoverAt) this.reset(requested);
+      return;
+    }
+    if (this.holding) {
+      if (now >= this.resumeBy || videos.every((v) => !v.seeking && v.readyState >= 3 && bufferedAhead(v) >= 1.5)) {
+        this.resumeBy = 0;
+      }
+      return;
+    }
+    // A missing sample during a stall is not evidence of recovery.
+    if (videos.length < 2) return;
+    let frames = 0, dropped = 0, starved = 0, stalled = false;
+    let earliest = Infinity, latest = -Infinity;
+    for (const video of videos) {
+      const quality = video.getVideoPlaybackQuality?.();
+      if (quality) {
+        // Compare only matching decoders. Joining or leaving the grid
+        // changes the aggregate counters even when no frames were lost.
+        const prior = this.previous.get(video);
+        if (prior && quality.totalVideoFrames >= prior.totalVideoFrames && quality.droppedVideoFrames >= prior.droppedVideoFrames) {
+          frames += quality.totalVideoFrames - prior.totalVideoFrames;
+          dropped += quality.droppedVideoFrames - prior.droppedVideoFrames;
+        }
+        this.previous.set(video, quality);
+      }
+      earliest = Math.min(earliest, video.currentTime);
+      latest = Math.max(latest, video.currentTime);
+      // The last frames of a complete file do not need more data. A
+      // camera just attaching or seeking has no meaningful buffer yet.
+      const ending = Number.isFinite(video.duration) && video.duration - video.currentTime < 0.5;
+      if (!ending && !video.seeking && video.readyState >= 2 &&
+        (video.buffered.length || video.readyState < 3) && bufferedAhead(video) < 0.2) {
+        starved++;
+        stalled ||= video.readyState < 3;
+      }
+    }
+    const strained = frames >= 12 && dropped > frames * 0.25;
+    // Fast playback can discard many frames while remaining in sync.
+    // Only intervene in decoder pressure once synchronization suffers.
+    const spread = latest - earliest;
+    if ((starved >= 2 && (stalled || spread > RATE_THRESHOLD)) || (strained && spread > SYNC_THRESHOLD)) {
+      if (this.rate > 1) this.resumeBy = now + BUFFER_HOLD_MS;
+      this.recoverAt = now + RECOVERY_MS;
+    }
+    this.rate = this.recoverAt > now ? 1 : requested;
+  }
+
+  /** Use a fixed rate adjustment until the camera catches up. Some
+   * decoders briefly stall every time their playback rate changes. */
+  correct(video: Video, expected: number, duration: number | undefined, following: boolean, now: number) {
+    const drift = expected - video.currentTime;
+    const correcting = drift > 0 ? video.playbackRate > this.rate : video.playbackRate < this.rate;
+    const threshold = correcting ? RATE_TOLERANCE : RATE_THRESHOLD;
+    const cooling = !video.paused && now - (this.lastSeek.get(video) ?? -Infinity) < CORRECTION_COOLDOWN_MS;
+    const adjust = following && !video.paused && Math.abs(drift) > threshold
+      && (Math.abs(drift) <= SEEK_THRESHOLD || cooling);
+    const rate = adjust ? this.rate * (drift > 0 ? 1.15 : 0.85) : this.rate;
+    if (Math.abs(video.playbackRate - rate) > 0.01) video.playbackRate = rate;
+    if (!adjust && !cooling && Math.abs(drift) > SYNC_THRESHOLD) {
+      this.lastSeek.set(video, now);
+      video.currentTime = cameraSeekTime(expected, duration);
+    }
+  }
+}
