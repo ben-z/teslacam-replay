@@ -46,7 +46,7 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
 | Lazy player JavaScript, gzip | 174.5 kB | 122.1 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 79.9 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 80.1 kB |
 
 The library total includes a 6.5 kB startup module. It starts IndexedDB
 and catalog requests during the main bundle download. The main entry
@@ -164,13 +164,21 @@ interval. The chunk counters measure requests, total transfer size and
 cache hits for first fragments during this crossing. The test then checks
 the position after Refresh, picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
-844 × 390. The Saved link should make zero archive requests. The final
+844 × 390. The Saved link should make zero archive requests. The bookmark
 check reopens a Recent bookmark, measures the first presented frame and
 reports whether its day was revalidated without loading any catalogs. Stages can
 be skipped if there is no suitable second clip or earlier day. To repeat
 this against a local fixture set `REPLAY_JOURNEY=true` and
 `TESLACAM_URL=http://127.0.0.1:3001` when running
 `node test/live-performance.mjs`.
+
+The extension also makes two library-only visits at 390 × 844 in separate
+browser contexts, each with an empty HTTP cache. Both share the warm server.
+The first uses native lazy image loading alone. The second uses the
+library's normal preview window, which requests images up to 420 pixels
+outside the scrolling area. Compare transfers only when the card counts
+match. Each visible preview must finish loading. These visits let Drive
+finish returning images that immediate playback might interrupt.
 
 - **Library** measures navigation to the first enabled card. **Open**
   measures click to player shell, decoded frame and first presented frame.
@@ -203,7 +211,9 @@ this against a local fixture set `REPLAY_JOURNEY=true` and
   failures and longest duration across the group. The SavedFirst and
   SentryFirst rows measure the optional early folders. Start times are
   relative to navigation. Times are in milliseconds.
-  A cached hit can have a zero transfer size. A validated day has HTTP 304.
+  `transfers` counts positive transfer sizes. `cacheHits` counts successful
+  responses with zero transfer size. Aborted requests can have both zero
+  size and zero status. A validated day has HTTP 304.
 - **Server-Timing** reports application time until headers and the union of
   active Drive proxy reads. It separates path resolution, listing pages,
   text metadata, MP4 header ranges, preview response headers, movie range

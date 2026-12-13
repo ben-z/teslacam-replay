@@ -20,7 +20,7 @@ assert(existsSync("dist/index.html"), "Build the frontend with npm run build fir
 const cache = await mkdtemp(join(tmpdir(), "replay-browser-"));
 let drive, server, browser;
 try {
-  drive = await startDrive(cache, { minutes: 3 });
+  drive = await startDrive(cache, { minutes: 3, previews: 24 });
   server = await startReplay(cache, drive);
   browser = await browserType.launch({ executablePath });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US", timezoneId: "Asia/Tokyo" });
@@ -210,6 +210,23 @@ try {
   await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.25);
   await button("Pause").click();
   await page.unroute(recent);
+  await button("Back to browse").click();
+  await button("Saved").click();
+  await button(/^Archive date,/).click();
+  await page.getByLabel("Archive month").selectOption("2026-10");
+  const lastPreview = "**/2026-10-01_09-00-00/thumbnail*";
+  await button(/October 1, 2026/).click();
+  const images = page.locator(".browse-card-img");
+  await page.waitForFunction(() => document.querySelectorAll(".browse-card-img").length === 24);
+  await page.locator(".browse-card-img.loaded").first().waitFor();
+  assert.equal(await images.last().getAttribute("src"), null, "Leave distant Drive images unloaded");
+  await page.route(lastPreview, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await images.last().scrollIntoViewIfNeeded();
+  await button(/^Retry Saved preview/).click();
+  await page.waitForFunction(() => document.querySelector(".browse-card:last-child img")?.naturalWidth > 0);
+  await button("Sentry").click();
+  await button("Saved").click();
+  await page.locator(".browse-card-img.loaded").first().waitFor();
   assert.deepEqual(errors, []);
   console.log(`Passed ${engine} playback, date navigation, focus restoration, responsive layout and accessibility checks.`);
 } finally {

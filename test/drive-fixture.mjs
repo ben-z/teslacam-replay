@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 // Exercise the real Drive client, MP4 clock reader and FFmpeg paths without
 // needing Drive credentials or shipping recordings with the test.
-export async function startDrive(directory, { minutes = 0, latency = 0 } = {}) {
+export async function startDrive(directory, { minutes = 0, latency = 0, previews = 0 } = {}) {
   const movie = join(directory, "test.mp4");
   execFileSync("ffmpeg", [
     "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12",
@@ -30,7 +30,7 @@ export async function startDrive(directory, { minutes = 0, latency = 0 } = {}) {
     const file = { name, id, modifiedTime: "2026-11-16T00:00:00Z" };
     if (body) {
       Object.assign(file, {
-        url: "/file/" + id, mimeType: name.endsWith(".mp4") ? "video/mp4" : "application/json",
+        url: "/file/" + id, mimeType: name.endsWith(".mp4") ? "video/mp4" : name === "thumb.png" ? "image/png" : "application/json",
         size: String(body.length), hasThumbnail: false,
       });
       files.set(file.url, { file, body, created });
@@ -56,6 +56,14 @@ export async function startDrive(directory, { minutes = 0, latency = 0 } = {}) {
     }
   }
 
+  if (previews) {
+    const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    for (let minute = 0; minute < previews; minute++) {
+      const folder = "SavedClips/2026-10-01_09-" + String(minute).padStart(2, "0") + "-00";
+      add(folder);
+      add(folder + "/thumb.png", pixel);
+    }
+  }
   if (minutes) {
     const folder = "RecentClips/2026-11-15";
     add(folder);

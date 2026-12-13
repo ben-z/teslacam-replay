@@ -3,7 +3,7 @@
 import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
-import { measureJourney, measureRecentBookmark } from "./playback-journey.mjs";
+import { measureJourney, measurePreviews, measureRecentBookmark } from "./playback-journey.mjs";
 
 const origin = process.env.TESLACAM_URL ?? "";
 const chrome = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
@@ -76,7 +76,8 @@ function resources(mediaOnly) {
     if (mediaOnly && entry.startTime < window.bench.click) continue;
     const values = {
       start: entry.startTime, ms: entry.duration, ttfb: entry.responseStart - entry.startTime, bytes: entry.encodedBodySize,
-      status: entry.responseStatus, cached: Number(!entry.transferSize),
+      status: entry.responseStatus, cached: Number(!entry.transferSize && entry.responseStatus === 200),
+      transfer: entry.transferSize,
     };
     // A cached response can replay Server-Timing from an earlier request.
     for (const metric of entry.transferSize ? entry.serverTiming : []) {
@@ -107,6 +108,9 @@ async function summarize(page, prefix, mediaOnly) {
   for (const [key, entries] of Object.entries(rows)) {
     report(prefix + "-" + key, {
       ...entries[0], requests: entries.length,
+      cacheHits: entries.filter((entry) => entry.cached).length,
+      transfers: entries.filter((entry) => entry.transfer > 0).length,
+      totalTransfer: entries.reduce((sum, entry) => sum + entry.transfer, 0),
       slowest: Math.max(...entries.map((entry) => entry.ms)),
       failures: entries.filter(({ status }) => status >= 400).length,
     });
@@ -305,6 +309,12 @@ try {
       if (recent) {
         stage = "visit3-journey-bookmark";
         report(stage, await measureRecentBookmark(page, recent, origin));
+      }
+      for (const mode of ["native", "windowed"]) {
+        stage = "visit3-journey-previews-" + mode;
+        const result = await measurePreviews(browser.browser(), origin, address, observe, mode);
+        report(stage, result);
+        if (result.errors || result.visible !== result.ready) failed = true;
       }
     }
   } catch (error) {
