@@ -448,6 +448,27 @@ describe("Drive listing completeness", () => {
     await expect(drive.listFolderPage({ id: "archive" }, {})).rejects.toThrow("incomplete folder listing");
   });
 
+  it.each([400, 422])("retries the first Recent page without an unsupported order (%i)", async (status) => {
+    const fetch = vi.fn(async (url: string) => new URL(url).searchParams.has("orderBy")
+      ? new Response(null, { status }) : Response.json({ folderId: "archive", files: [file] }));
+    vi.stubGlobal("fetch", fetch);
+    const drive = new GDriveLiteClient({ baseUrl: "https://drive.test" });
+    const visit = vi.fn();
+    expect(await drive.visitPages({ id: "archive" }, visit, "recent")).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(visit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ files: [file] }));
+  });
+
+  it("does not mix a rejected continuation with a different order", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ folderId: "archive", files: [file], nextPageToken: "older" }))
+      .mockResolvedValueOnce(new Response(null, { status: 400 }));
+    vi.stubGlobal("fetch", fetch);
+    const drive = new GDriveLiteClient({ baseUrl: "https://drive.test" });
+    await expect(drive.visitPages({ id: "archive" }, vi.fn(), "recent")).rejects.toThrow("400");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("does not report an incomplete empty page as archive exhaustion", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
       folderId: "archive", files: [], incompleteSearch: true,

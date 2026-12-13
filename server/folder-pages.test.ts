@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DriveEntry, DriveList, DriveListPageOptions } from "./gdrive-lite";
 import { recentPages } from "./folder-pages";
 
-function fixture(count = 74, size = 10) {
+function fixture(count = 74, size = 10, previousSize = 0) {
   const files = Array.from({ length: count }, (_, i) => ({
     id: "camera-" + i, name: String(i).padStart(4, "0") + "-front.mp4", mimeType: "video/mp4",
   }));
@@ -22,7 +22,7 @@ function fixture(count = 74, size = 10) {
     const visited: DriveEntry[] = [];
     const calls = vi.fn(get);
     let merged = 0;
-    for await (const page of recentPages(calls, size, (n) => { merged = n; })) {
+    for await (const page of recentPages(calls, size, (n) => { merged = n; }, previousSize)) {
       expect(page.files.length).toBeLessThanOrEqual(size);
       visited.push(...page.files);
     }
@@ -38,6 +38,35 @@ describe("overlapping listings of large Recent folders", () => {
       const { visited, calls } = await run();
       expect(visited).toEqual([...files].reverse());
       if (count <= 20) expect(calls.mock.calls.every(([opts]) => opts.orderBy === "name desc")).toBe(true);
+    }
+  });
+
+  it("starts both ends together on a known large date without trusting the old file count", async () => {
+    for (const count of [0, 2, 10, 19, 50, 74, 75, 112]) {
+      const { files, run } = fixture(count, 10, 74);
+      const { visited, merged, calls } = await run();
+      expect(calls.mock.calls.slice(0, 2).map(([opts]) => opts.orderBy)).toEqual(["name desc", "name"]);
+      expect(visited).toEqual([...files].reverse());
+      if (count === 74) {
+        expect(merged).toBe(34);
+        expect(calls).toHaveBeenCalledTimes(8);
+      }
+    }
+  });
+
+  it("delivers new files while a slow older page is still pending", async () => {
+    const { read } = fixture();
+    let finish!: () => void;
+    const other = new Promise<void>((resolve) => { finish = resolve; });
+    const pages = recentPages(async (options) => {
+      if (options.orderBy === "name") await other;
+      return read(options);
+    }, 10, vi.fn(), 74);
+    try {
+      expect((await pages.next()).value?.files[0].id).toBe("camera-73");
+    } finally {
+      finish();
+      await pages.return();
     }
   });
 

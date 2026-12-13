@@ -45,7 +45,9 @@ export function formatUtcOffset(offsetMs: number): string {
   return `UTC${offsetMs < 0 ? "−" : "+"}${hours}:${minutes}${rest ? `:${String(rest).padStart(2, "0")}` : ""}`;
 }
 
-export function recordingClockAt(clips: EventClip[], elapsedSec: number): { wallTimeMs: number; utcOffsetMs: number } {
+/** Seeks, bookmarks and the displayed wall clock must select the same
+ * segment, including at exact boundaries and after an offset change. */
+export function recordingSegmentAt(clips: EventClip[], elapsedSec: number): number {
   if (!clips.length) throw new Error("Cannot read the clock of a recording without clips");
   if (!Number.isFinite(elapsedSec) || elapsedSec < 0) throw new Error(`Invalid recording position: ${elapsedSec}`);
   const captureTimeMs = clips[0].captureTimeMs + elapsedSec * 1000;
@@ -56,7 +58,12 @@ export function recordingClockAt(clips: EventClip[], elapsedSec: number): { wall
     if (clips[middle].captureTimeMs <= captureTimeMs) low = middle;
     else high = middle;
   }
-  const utcOffsetMs = recordingOffsetMs(clips[low]);
+  return low;
+}
+
+export function recordingClockAt(clips: EventClip[], elapsedSec: number): { wallTimeMs: number; utcOffsetMs: number } {
+  const utcOffsetMs = recordingOffsetMs(clips[recordingSegmentAt(clips, elapsedSec)]);
+  const captureTimeMs = clips[0].captureTimeMs + elapsedSec * 1000;
   return { wallTimeMs: captureTimeMs + utcOffsetMs, utcOffsetMs };
 }
 

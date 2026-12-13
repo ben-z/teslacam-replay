@@ -1,6 +1,6 @@
 import path from "node:path";
 import { LruCache } from "./lru-cache.js";
-import { folderPages, recentPages } from "./folder-pages.js";
+import { folderPages, recentPages, RejectedListOrder } from "./folder-pages.js";
 import type { ClockHandoff } from "./clock-handoff.js";
 import { recordGateway, timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
@@ -12,6 +12,7 @@ import { sourceIdentity } from "./source-identity.js";
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
 const PAGE_SIZE = 1000;
 const DEFAULT_LIST_TIMEOUT_MS = 120_000;
+const OPTIONAL_PAGE_TIMEOUT_MS = 5_000;
 const DEFAULT_METADATA_TIMEOUT_MS = 30_000;
 const DEFAULT_READ_TIMEOUT_MS = 300_000;
 const MAX_EVENT_BYTES = 1024 * 1024;
@@ -393,10 +394,16 @@ export class GDriveLiteClient {
     folder: Partial<DriveFolderRef>,
     visit: (page: DriveList) => Promise<void> | void,
     order: "default" | "recent" = "default",
+    previousSize = 0,
   ): Promise<number> {
-    const read = (options: DriveListPageOptions) => this.listPage(folder, { ...options, pageSize: PAGE_SIZE, limit: PAGE_SIZE });
+    const read = (options: DriveListPageOptions) => this.listPage(
+      folder, { ...options, pageSize: PAGE_SIZE, limit: PAGE_SIZE },
+      options.orderBy === "name" ? Math.min(this.listTimeoutMs, OPTIONAL_PAGE_TIMEOUT_MS) : this.listTimeoutMs,
+    );
     let joined = 0;
-    const pages = order === "recent" ? recentPages(read, PAGE_SIZE, (count) => { joined = count; }) : folderPages(read);
+    const pages = order === "recent"
+      ? recentPages(read, PAGE_SIZE, (count) => { joined = count; }, previousSize)
+      : folderPages(read);
     const pending = new Set<Promise<void>>();
     let failure: { error: unknown } | undefined;
     try {
@@ -419,7 +426,8 @@ export class GDriveLiteClient {
 
   private async listPage(
     folder: Partial<DriveFolderRef>,
-    opts: DriveListPageOptions
+    opts: DriveListPageOptions,
+    timeoutMs = this.listTimeoutMs,
   ): Promise<DriveList> {
     const pageSize = positiveInt(String(opts.pageSize ?? ""), PAGE_SIZE);
     const limit = positiveInt(String(opts.limit ?? ""), pageSize);
@@ -437,9 +445,11 @@ export class GDriveLiteClient {
     // A paged scan, a conditional refresh and a folder lookup may all
     // need this exact page. Never hold it through the caller's movie reads.
     const url = this.url(`/api/list?${params.toString()}`);
-    return this.pendingPages.run(url, () => this.metadataRequest("list-page", url, this.listTimeoutMs, async (res) => {
+    return this.pendingPages.run(url, () => this.metadataRequest("list-page", url, timeoutMs, async (res) => {
       if (!res.ok) {
-        throw new Error(`Failed to list Drive folder ${folder.id || "root"}: ${res.status}`);
+        const message = `Failed to list Drive folder ${folder.id || "root"}: ${res.status}`;
+        if (opts.orderBy && (res.status === 400 || res.status === 422)) throw new RejectedListOrder(message);
+        throw new Error(message);
       }
       const data = await res.json() as ListResponse;
       if (data.incompleteSearch === true) throw new Error("Drive returned an incomplete folder listing");

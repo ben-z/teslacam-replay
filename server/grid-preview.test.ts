@@ -43,8 +43,11 @@ describe("on-demand grid fragments", () => {
     expect((await pending).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
     const next = previews.read("source", file, 500_000, new AbortController().signal);
     await vi.waitFor(() => expect(encoders).toHaveLength(2));
+    const joined = previews.read("source", file, 500_000, new AbortController().signal);
     encoders[1].finish("grid");
-    expect(await next).toEqual(Buffer.from("grid"));
+    const data = Buffer.from("grid");
+    expect(await next).toEqual({ data, timing: expect.stringMatching(/^grid-queue;dur=\d+\.\d, grid-encode;dur=\d+\.\d$/) });
+    expect(await joined).toEqual({ data, timing: "grid-join" });
   });
 
   it.each([[4_000, 96_000], [60_000, 120_000], [2_000_000, 500_000]])(
@@ -98,13 +101,14 @@ describe("on-demand grid fragments", () => {
       const read = previews.read(name, file, 500_000, signal);
       await vi.waitFor(() => expect(encoders).toHaveLength(count + 1));
       encoders[count].finish(name);
-      expect(await read).toEqual(Buffer.from(name));
+      expect((await read).data).toEqual(Buffer.from(name));
     };
+    const cached = { data: Buffer.from("one"), timing: "grid-cache" };
     await load("one");
     await load("two");
-    expect(await previews.read("one", file, 500_000, signal)).toEqual(Buffer.from("one"));
+    expect(await previews.read("one", file, 500_000, signal)).toEqual(cached);
     await load("new");
-    expect(await previews.read("one", file, 500_000, signal)).toEqual(Buffer.from("one"));
+    expect(await previews.read("one", file, 500_000, signal)).toEqual(cached);
     await load("two");
     expect(encoders).toHaveLength(4);
   });

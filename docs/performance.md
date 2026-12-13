@@ -111,15 +111,24 @@ Readers share in-flight Drive pages by the exact query, including any
 continuation token and resource key. Once a page has arrived it no longer
 blocks another viewer from checking for changes.
 
-The listing comparison reads a previous date in both the normal Drive
-order and filename order. The second approach starts with newest files.
-After two full pages it can also start at the oldest end. The two walks
-use separate provider tokens. A join requires strict ordering and identical
+Recent folders are listed newest first so a new Front clock can start
+while the rest of the date loads. After two full pages a second cursor
+starts at the oldest end. On a date previously seen with at least three
+full pages, both requests can start together. The old count only changes
+when to start. It never determines where to stop. The two walks use
+separate provider tokens. A join requires strict ordering and identical
 overlapping files in reverse order, including their metadata. Each walk
 must advance past the end of the other. A duplicate name, an ignored sort,
 a changed overlap or an unavailable second cursor makes the primary walk
-continue to the end. Camera files still use MP4 time for playback.
-Normal browsing keeps the existing order while this comparison is tested.
+continue to the end. The optional request has a five-second timeout.
+If the provider rejects the first sort request with HTTP 400 or 422, the
+server starts over in default order. It never switches order partway
+through a cursor. Camera files still use MP4 time for playback.
+Server-Timing reports the number of files supplied from the oldest end
+as `joined`. For diagnostics the private journey also compares the same
+date in both the default Drive order and the new order without a size
+hint. Both traversals validate every returned file before computing a
+revision.
 
 The original server comparison used six synthetic cameras with the same
 duration and header layout across the day. Different MP4 layouts may require
@@ -306,8 +315,19 @@ second Data saver run may reuse conversions. Both check the return to
 Focus within 250 ms of the paused position. The last run tests Standard
 at 2×. If the cameras fall behind, another five seconds of playback
 measure the **Try Data saver** shortcut, including readiness and playhead
-advance while the streams switch. This runs last to avoid warming any
-of the preceding Data saver conversions.
+advance while the streams switch. When all cameras have enough footage
+left in the current file, the test continues for another 12 seconds.
+Use the `sustained` row to see whether the new conversions keep up
+after the already prepared fragments run out. This runs last to avoid
+warming any of the preceding Data saver conversions.
+
+`encodes` counts new conversions completed for this sample's requests.
+`queueMedian`, `queueMax`, `encodeMedian` and `encodeMax` are milliseconds
+spent waiting for a worker and running FFmpeg, respectively. These
+durations can overlap across cameras. `previewHits` counts server cache
+hits and `previewJoins` counts shared conversions. The browser can reuse a
+fragment without a transfer. Its original Server-Timing is ignored then.
+Inspect these counters before interpreting a warm result as encoder speed.
 
 The last check requests `/api/archive/RecentClips/:date/listing` for the
 previous available Recent date with `order=default` and `order=recent`.

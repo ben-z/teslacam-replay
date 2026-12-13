@@ -44,7 +44,9 @@ try {
     const conditional = stage === "validated" || stage === "changed";
     const response = await fetch(route, { headers: conditional ? { "If-None-Match": etag } : {} });
     const body = await response.text();
-    timings.push({ stage, elapsedMs: Math.round(performance.now() - start), lists, reads, bytes, responseBytes: Buffer.byteLength(body) });
+    const joined = Number(/joined;desc="files=(\d+)"/.exec(response.headers.get("Server-Timing"))?.[1] ?? 0);
+    timings.push({ stage, elapsedMs: Math.round(performance.now() - start), lists, joined, reads, bytes, responseBytes: Buffer.byteLength(body) });
+    assert.equal(joined, minutes * 6 - (stage === "cold" ? 5000 : 4000));
     assert.equal(wholeMovies, 0, "Browsing must never read a complete movie");
     assert.equal(lists, 1 + Math.ceil(minutes * 6 / 1000), "Expected one catalog listing and one pass over the day");
     if (stage === "repeat" || stage === "validated") assert.equal(reads, 0);

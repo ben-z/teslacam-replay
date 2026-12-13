@@ -21,6 +21,7 @@ interface Source {
 interface Stream extends Source {
   video: HTMLVideoElement;
   hls?: Hls;
+  lastPlay?: Promise<void>;
 }
 
 function prepareShortSeek(hls: Hls, stream: Stream) {

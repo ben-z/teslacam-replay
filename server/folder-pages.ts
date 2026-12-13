@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import type { DriveEntry, DriveList, DriveListPageOptions } from "./gdrive-lite.js";
 
+export class RejectedListOrder extends Error {}
+
 type ReadPage = (options: DriveListPageOptions) => Promise<DriveList>;
 
 export async function* folderPages(read: ReadPage, orderBy?: string) {
@@ -48,24 +50,39 @@ function matchingPrefix(newest: DriveEntry[], oldest: DriveEntry[]) {
  * advancing to completion until we can prove an exact overlap. The other
  * cursor can be discarded without restarting the scan or publishing a
  * partial day. Never synthesize, split or reuse a Drive page token. */
-export async function* recentPages(read: ReadPage, pageSize: number, joined: (count: number) => void) {
+export async function* recentPages(
+  read: ReadPage, pageSize: number, joined: (count: number) => void, previousSize = 0,
+) {
   const down = folderPages(read, "name desc");
   const up = folderPages(read, "name");
   const newest: DriveEntry[] = [];
   const oldest: DriveEntry[] = [];
 
   while (true) {
-    // A short day costs exactly as many calls as a single walk.
-    const pair = newest.length >= 2 * pageSize;
-    const [primary, secondary] = await Promise.all([
-      down.next(), pair ? up.next().catch(() => undefined) : undefined,
-    ]);
+    // Wait for two full pages on an unknown day. A previous large
+    // snapshot can start both cursors immediately. Never use an old
+    // count to stop reading, even if the directory shrank.
+    const pair = previousSize >= 3 * pageSize || newest.length >= 2 * pageSize;
+    const reading = down.next();
+    const other = pair ? up.next().catch(() => undefined) : undefined;
+    let primary;
+    try {
+      primary = await reading;
+    } catch (error) {
+      // Older gateways may reject orderBy. The default walk is safe
+      // only before we have handed any files to the scanner.
+      if (newest.length || !(error instanceof RejectedListOrder)) throw error;
+      yield* folderPages(read);
+      return;
+    }
     if (primary.done) return;
+    // Let camera reads start even if the optional request is slower.
     const page = primary.value;
     yield page;
     if (!page.nextPageToken) return;
     if (!extend(newest, page.files, false)) break;
-    if (!pair) continue;
+    if (!other) continue;
+    const secondary = await other;
     if (!secondary || secondary.done || secondary.value.folderId !== page.folderId ||
         !extend(oldest, secondary.value.files, true)) break;
     if (newest.at(-1)!.name >= oldest.at(-1)!.name) continue;

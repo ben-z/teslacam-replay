@@ -115,6 +115,28 @@ function position() {
 }
 
 describe("opening at a selected recording time", () => {
+  it("ignores a cancelled play request after pausing and resuming the same source", async () => {
+    await open(recording(["2026-10-21_20-00-00"], ["front"]), 1);
+    await act(async () => instances[0].buffered());
+    let cancel!: () => void;
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+    play.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+      cancel = () => reject(new DOMException("Interrupted", "AbortError"));
+    }));
+    const button = container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!;
+    for (let i = 0; i < 3; i++) await act(async () => button.click());
+    expect(play).toHaveBeenCalledTimes(2);
+    await act(async () => cancel());
+    expect(button.getAttribute("aria-label")).toBe("Pause");
+    expect(container.textContent).not.toContain("Playback could not start");
+
+    await act(async () => button.click());
+    play.mockRejectedValueOnce(new Error("Decoder unavailable"));
+    await act(async () => button.click());
+    expect(button.getAttribute("aria-label")).toBe("Play");
+    expect(container.textContent).toContain("Decoder unavailable");
+  });
+
   it("switches the grid without changing the moment and restores standard video in Focus", async () => {
     await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 12.5);
     const toggle = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });

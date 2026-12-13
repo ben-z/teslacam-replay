@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatUtcOffset, hasReachedPlaybackEnd, playbackBoundary, playbackParticipants, playbackTimeline, recordingClockAt, recordingOffsetMs, recordingTimeCandidates, recordingWallTimeMs } from "./playback";
+import { formatUtcOffset, hasReachedPlaybackEnd, playbackBoundary, playbackParticipants, playbackTimeline, recordingClockAt, recordingOffsetMs, recordingSegmentAt, recordingTimeCandidates, recordingWallTimeMs } from "./playback";
 import type { EventClip } from "./types";
 
 const clip = (timestamp: string): EventClip => ({ timestamp, captureTimeMs: recordingWallTimeMs(timestamp), cameras: ["front", "back"], durationSec: 60 });
@@ -91,6 +91,9 @@ describe("playback timeline", () => {
     ];
     expect(playbackTimeline(clips, {}).offsets).toEqual([0, 60, 120, 180]);
     expect(playbackBoundary(0, 60, [59.9978])).toBe(59.9978);
+    expect(recordingSegmentAt(clips, 59.999)).toBe(0);
+    expect(recordingSegmentAt(clips, 60)).toBe(1);
+    expect(recordingSegmentAt(clips, 120)).toBe(clips.length - 1);
     expect(recordingClockAt(clips, 59).wallTimeMs).toBe(recordingWallTimeMs("2026-11-01T01:59:59"));
     expect(recordingClockAt(clips, 60)).toEqual({ wallTimeMs: recordingWallTimeMs("2026-11-01T01:00:00"), utcOffsetMs: -8 * 3600_000 });
   });
