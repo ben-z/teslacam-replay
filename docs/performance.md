@@ -59,11 +59,17 @@ network, device, cache ages and recording mix.
 2. Check the first frame and a seek near the end of a cold clip. A growing
    HLS playlist can publish the first frame long before it contains the
    requested position. The server waits for coverage of the requested
-   position or the final playlist.
+   position or the final playlist. On a cold seek, the server allows up to
+   25 ms extra for a burst of new chunks to cover three seconds of playback.
+   This reduces stalls at 2× before the next playlist reload. Initial opens
+   at zero and already covered positions skip the extra wait.
 3. Check focus and grid playback with `npm run test:browser`. The player
    follows decoded video time and adjusts small drift gradually. Camera
    errors should stay local to the affected angle. The test also exercises
-   keyboard navigation, accessibility and retry behavior.
+   keyboard navigation, accessibility, playback position after refresh and
+   recovery of a failed camera. Repeat in WebKit and Firefox using the
+   [browser test instructions](../README.md#verification) when changing the
+   synchronization loop. Some decoders stall on every playback rate change.
 4. Monitor writable cache space. At most eight FFmpeg conversions and two
    driving data reads run concurrently. Completed HLS outputs use a
    least-recently-used budget. In-progress files, other encoding profiles

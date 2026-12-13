@@ -16,7 +16,7 @@ interface Props {
   event: DashcamEvent;
   initialTime: number;
   onBack: () => void;
-  onRefresh: () => void;
+  onRefresh: (position: number) => void;
   onNavigate?: (direction: -1 | 1) => void;
   hasPrev?: boolean;
   hasNext?: boolean;
@@ -31,7 +31,8 @@ function cameraSeekTime(time: number, completedDuration: number | undefined): nu
 
 const SYNC_THRESHOLD = 0.15; // seconds - max drift before re-syncing
 const SEEK_THRESHOLD = 0.5; // larger offsets require a seek even while playing
-const RATE_TOLERANCE = 0.04; // ignore differences of about one frame
+const RATE_THRESHOLD = 0.075; // start correcting after about two frames
+const RATE_TOLERANCE = 0.03; // finish within one frame
 const SYNC_INTERVAL = 200; // ms - how often to check sync
 const SPEED_OPTIONS = [0.5, 1, 1.5, 2];
 const NEXT_SEGMENT_PREFETCH_WINDOW = 15; // seconds before boundary
@@ -445,10 +446,14 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         if (finishingLastSegment || v.readyState < 2 || buffering.has(cam)) continue;
         const drift = expectedLocal - v.currentTime;
         const baseRate = playbackRateRef.current;
+        // Some decoders briefly stall on each rate change. Hold one small
+        // adjustment until the camera catches up. After crossing the target
+        // require a full gap before correcting in the opposite direction.
+        const correcting = drift > 0 ? v.playbackRate > baseRate : v.playbackRate < baseRate;
+        const threshold = correcting ? RATE_TOLERANCE : RATE_THRESHOLD;
         const adjustRate = leader !== undefined && cam !== leader && !v.paused &&
-          Math.abs(drift) > RATE_TOLERANCE && Math.abs(drift) <= SEEK_THRESHOLD;
-        const correction = adjustRate ? Math.max(-0.15, Math.min(0.15, drift * 1.5 / baseRate)) : 0;
-        const rate = baseRate * (1 + correction);
+          Math.abs(drift) > threshold && Math.abs(drift) <= SEEK_THRESHOLD;
+        const rate = adjustRate ? baseRate * (drift > 0 ? 1.15 : 0.85) : baseRate;
         if (Math.abs(v.playbackRate - rate) > 0.01) v.playbackRate = rate;
         if (!adjustRate && Math.abs(drift) > SYNC_THRESHOLD) {
           const source = hlsSourcesRef.current.get(cam);
@@ -676,13 +681,19 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
     if (pending.time >= boundary) seekTo(boundary);
   }, [completedDurations, event.clips, eventKey, layout, focusCamera, seekTo]);
 
+  // Pause and refresh can happen between sync ticks.
+  const currentPosition = useCallback(() => {
+    const offsets = segmentOffsetsRef.current;
+    const index = segmentIdxRef.current;
+    samplePlayback(offsets[index], index < offsets.length - 2 ? offsets[index + 1] : null);
+    return displayTimeRef.current;
+  }, [samplePlayback]);
+
   // Play/Pause
   const togglePlay = useCallback(() => {
     if (participantCamerasRef.current.length === 0) return;
     if (isPlayingRef.current) {
-      const offsets = segmentOffsetsRef.current;
-      const index = segmentIdxRef.current;
-      samplePlayback(offsets[index], index < offsets.length - 2 ? offsets[index + 1] : null);
+      currentPosition();
       isPlayingRef.current = false;
       setIsPlaying(false);
       videoElsRef.current.forEach((v) => v.pause());
@@ -704,7 +715,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         playCamera(cam, v);
       });
     }
-  }, [event.clips, seekTo, playCamera, samplePlayback]);
+  }, [event.clips, seekTo, playCamera, currentPosition]);
 
   useEffect(() => {
     if (finalDurationKnown && displayTimeRef.current > totalDuration) {
@@ -988,7 +999,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
           </button>
         </div>
       )}
-      <button onClick={onRefresh} className="player-back-btn player-refresh-btn" aria-label="Refresh recording" title="Refresh recording"><Icon name="refresh" size={16} /></button>
+      <button onClick={() => onRefresh(currentPosition())} className="player-back-btn player-refresh-btn" aria-label="Refresh recording" title="Refresh recording"><Icon name="refresh" size={16} /></button>
     </div>
   );
 

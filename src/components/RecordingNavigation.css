@@ -165,7 +165,6 @@
   .recording-navigation-tools [aria-pressed] span { display: none; }
   .recording-navigation { padding-block: 8px 5px; }
   .recording-clock-labels { font-size: 11px; margin-top: 7px; }
-  .recording-window select { max-width: 118px; }
   .recording-navigation button { padding-inline: 6px; }
 }
 @media (max-width: 580px) {
@@ -198,7 +197,7 @@
   .recording-navigation { display: grid; column-gap: 14px; padding-block: 5px 0; }
   .recording-overview > span, .recording-window span, .recording-clock-labels, .recording-navigation-tools button span { display: none; }
   .recording-navigation-tools { gap: 5px; }
-  .recording-window select { width: auto; max-width: 133px; }
+  .recording-window select { width: auto; }
   .recording-navigation button { padding-inline: 6px; }
   .player-timeline { height: 27px; }
   .recording-jump { max-height: calc(100dvh - 140px); }

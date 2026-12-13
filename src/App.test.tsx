@@ -23,10 +23,10 @@ interface PlayerProps {
   event: DashcamEvent;
   initialTime: number;
   onBack: () => void;
-  onRefresh: () => void;
+  onRefresh: (position: number) => void;
   onNavigate: (direction: -1 | 1) => void;
 }
-const state = vi.hoisted(() => ({ browser: null as BrowserProps | null }));
+const state = vi.hoisted(() => ({ browser: null as BrowserProps | null, position: 0 }));
 
 vi.mock("./recordingCache", () => ({
   readRecordingCache: vi.fn(),
@@ -49,7 +49,7 @@ vi.mock("./components/Player", () => ({
   Player: ({ event, initialTime, onBack, onRefresh, onNavigate }: PlayerProps) => <div>
     <output data-testid="player" data-recording={event.id} data-start={initialTime} />
     <button onClick={onBack}>Player back</button>
-    <button onClick={onRefresh}>Refresh recording</button>
+    <button onClick={() => onRefresh(state.position)}>Refresh recording</button>
     <button onClick={() => onNavigate(1)}>Next recording</button>
   </div>,
 }));
@@ -72,6 +72,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   history.replaceState(null, "", "/");
   state.browser = null;
+  state.position = 0;
   vi.mocked(readRecordingCache).mockReset().mockResolvedValue({ catalogs: [], days: [] });
   vi.mocked(writeArchiveCatalog).mockReset().mockResolvedValue();
   vi.mocked(writeArchiveDay).mockReset().mockResolvedValue();
@@ -201,6 +202,23 @@ describe("calendar playback selection", () => {
     expect(playerStart()).toBe(20 * 3600);
     await click("Refresh recording");
     expect(playerStart()).toBe(0);
+  });
+
+  it("keeps the latest playback moment through refresh, retry and regrouping of Recent clips", async () => {
+    const fragment = recording("2026-10-21_04-00-00");
+    const full = { ...selected, clips: [...selected.clips, ...fragment.clips] };
+    vi.mocked(fetchEvent).mockResolvedValueOnce(fragment)
+      .mockRejectedValueOnce(new Error("Drive listing failed"))
+      .mockResolvedValueOnce(full);
+    await open();
+    await select(fragment, 15);
+    expect(playerStart()).toBe(15);
+    state.position = 52.75;
+    await click("Refresh recording");
+    expect(container.textContent).toContain("Drive listing failed");
+    await click("Retry recording");
+    expect(playerStart()).toBe(4 * 3600 + 52.75);
+    expect(location.hash).toBe(`#/event/${full.type}/${full.id}`);
   });
 });
 

@@ -3,19 +3,26 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { chromium, firefox, webkit } from "playwright-core";
 import axe from "axe-core";
 import { startDrive, startReplay } from "./drive-fixture.mjs";
 
-const chrome = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
-assert(chrome, "Set CHROME_PATH to a Chrome or Chromium executable that supports H.264.");
+const engine = process.env.REPLAY_BROWSER || "chromium";
+const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine);
+assert(browserType, "Set REPLAY_BROWSER to chromium, firefox or webkit.");
+const executablePath = browserType === chromium
+  ? process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync)
+  : browserType.executablePath();
+assert(executablePath && existsSync(executablePath), browserType === chromium
+  ? "Set CHROME_PATH to a Chrome or Chromium executable that supports H.264."
+  : `Run npx playwright-core install --with-deps ${engine} first.`);
 assert(existsSync("dist/index.html"), "Build the frontend with npm run build first.");
 const cache = await mkdtemp(join(tmpdir(), "replay-browser-"));
 let drive, server, browser;
 try {
   drive = await startDrive(cache);
   server = await startReplay(cache, drive);
-  browser = await chromium.launch({ executablePath: chrome });
+  browser = await browserType.launch({ executablePath });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US", timezoneId: "Asia/Tokyo" });
   page.setDefaultTimeout(15_000);
   const errors = [], requests = [];
@@ -54,23 +61,40 @@ try {
   await page.waitForFunction(() => document.querySelector("video")?.readyState >= 3);
   assert(!requests.some((path) => /^\/api\/events\/[^/]+\/[^/]+$/.test(path)), "Opening a complete day should not scan it again");
   await accessibility("Player");
-  for (const [width, height] of [[320, 568], [390, 844], [844, 390], [1280, 800]]) {
+  for (const [width, height] of [[320, 568], [390, 844], [600, 810], [844, 390], [1280, 800]]) {
     await page.setViewportSize({ width, height });
     const overflow = await page.evaluate(() => [...document.querySelectorAll("main button, main select")]
       .filter((control) => {
         const rect = control.getBoundingClientRect();
-        return rect.width && (rect.x < -1 || rect.right > innerWidth + 1 || rect.y < -1 || rect.bottom > innerHeight + 1);
+        if (!rect.width) return false;
+        if (rect.x < -1 || rect.right > innerWidth + 1 || rect.y < -1 || rect.bottom > innerHeight + 1) return true;
+        if (!(control instanceof HTMLSelectElement)) return false;
+        // A select can fit the screen while clipping its longest option.
+        const natural = control.cloneNode(true);
+        Object.assign(natural.style, { position: "absolute", visibility: "hidden", width: "max-content", minWidth: 0, maxWidth: "none" });
+        control.after(natural);
+        const clipped = natural.offsetWidth > rect.width + 1;
+        natural.remove();
+        return clipped;
       }).map((button) => button.ariaLabel ?? button.innerText));
     assert.deepEqual(overflow, [], "Controls should fit " + width + "x" + height);
   }
   await button("Jump to time").click();
   await page.getByLabel("Recorded local time").fill("2026-07-01T10:00:45");
   await button("Go").click();
-  await page.waitForFunction(() => {
-    const video = document.querySelector("video");
-    return video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - 15) < 0.2;
-  });
-  assert.equal(await page.getByRole("slider", { name: "Recording position" }).getAttribute("aria-valuenow"), "45");
+  async function verifyJump() {
+    await page.waitForFunction(() => {
+      const video = document.querySelector("video");
+      return video?.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - 15) < 0.2;
+    });
+    assert.equal(await page.getByRole("slider", { name: "Recording position" }).getAttribute("aria-valuenow"), "45");
+  }
+  await verifyJump();
+  const refreshed = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/events/SavedClips/2026-07-01_10-00-00"
+    && res.status() === 200);
+  await button("Refresh recording").click();
+  await refreshed;
+  await verifyJump();
   await button("Driving data").click();
   await page.getByText("No driving data in this clip.").waitFor();
   await button("Driving data").click();
@@ -86,7 +110,10 @@ try {
   await page.waitForFunction(() => {
     const videos = [...document.querySelectorAll("video")];
     const times = videos.map((video) => video.currentTime);
-    return videos.every((video) => !video.paused && !video.seeking) && Math.min(...times) > 16 &&
+    // Cross the first playlist reload after a cold seek. The cameras can
+    // look aligned at first, then stall independently near the live edge.
+    return videos.length === 6 && videos.every((video) => !video.paused && !video.seeking && video.readyState >= 3) &&
+      Math.min(...times) > 19 &&
       Math.max(...times) - Math.min(...times) < 0.15;
   });
   await button("Pause").click();
@@ -102,7 +129,7 @@ try {
   await page.locator(".timeline-segment").first().waitFor({ state: "attached" });
   await accessibility("Timeline");
   assert.deepEqual(errors, []);
-  console.log("Passed browser playback, date navigation, focus restoration, responsive layout and accessibility checks.");
+  console.log(`Passed ${engine} playback, date navigation, focus restoration, responsive layout and accessibility checks.`);
 } finally {
   await browser?.close();
   server?.close();
