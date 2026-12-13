@@ -17,6 +17,9 @@ function day(date: string, city: string): ArchiveDay {
     clips: [{ timestamp: `${date}_12-00-00`, captureTimeMs: Date.parse(`${date}T20:00:00Z`), cameras: ["front"], durationSec: 60 }],
   }] };
 }
+function requestedDays() {
+  return vi.mocked(fetchArchiveDay).mock.calls.map(([key]) => key);
+}
 function saved(): SavedArchive {
   return {
     catalogs: RECORDING_TYPES.map((type) => ({ type, dates: type === "RecentClips" ? ["2026-11-05", "2026-11-04", "2026-10-29", "2026-10-28", "2026-10-22"] : [] })),
@@ -119,8 +122,8 @@ describe("timeline requests remain independent", () => {
     expect(container.querySelector(".recent-scan-status")!.textContent).toContain("Archive days loaded for this range.");
     expect(earlier()!.hasAttribute("aria-disabled")).toBe(false);
     await click("Earlier 7 days");
-    expect(fetchArchiveDay).toHaveBeenCalledWith({ type: "RecentClips", date: "2026-10-28" });
-    expect(fetchArchiveDay).toHaveBeenCalledWith({ type: "RecentClips", date: "2026-10-22" });
+    expect(requestedDays()).toContainEqual({ type: "RecentClips", date: "2026-10-28" });
+    expect(requestedDays()).toContainEqual({ type: "RecentClips", date: "2026-10-22" });
     expect(container.querySelector(".recent-scan-status")!.textContent).toContain("2026-10-23–2026-11-05");
     expect(container.querySelector(".recent-scan-status")!.textContent).toContain("Archive days loaded for this range.");
     // The head remains unresolved and all writes remain uncommitted.
@@ -142,8 +145,8 @@ describe("timeline requests remain independent", () => {
     expect(container.querySelector(".timeline-day-label-date")!.textContent).toBe("Nov 5");
     expect(earlier()!.hasAttribute("aria-disabled")).toBe(false);
     await click("Earlier 7 days");
-    expect(fetchArchiveDay).toHaveBeenCalledWith({ type: "RecentClips", date: "2026-10-28" });
-    expect(fetchArchiveDay).toHaveBeenCalledWith({ type: "RecentClips", date: "2026-10-22" });
+    expect(requestedDays()).toContainEqual({ type: "RecentClips", date: "2026-10-28" });
+    expect(requestedDays()).toContainEqual({ type: "RecentClips", date: "2026-10-22" });
     expect(container.textContent).toContain("5 recordings loaded");
     await act(async () => head.resolve(day("2026-11-06", "New head")));
     expect(container.textContent).toContain("6 recordings loaded");
@@ -159,7 +162,7 @@ describe("timeline requests remain independent", () => {
     vi.mocked(fetchArchiveCatalog).mockImplementation(async (type) => saved().catalogs.find((entry) => entry.type === type)!);
     await click("Retry Recent dates");
     expect(container.textContent).toContain("Recordings (1)");
-    expect(fetchArchiveDay).toHaveBeenCalledWith({ type: "RecentClips", date: "2026-11-05" });
+    expect(requestedDays()).toContainEqual({ type: "RecentClips", date: "2026-11-05" });
   });
 
   it("loads a newly discovered latest day after Refresh in the recording list", async () => {
@@ -167,7 +170,7 @@ describe("timeline requests remain independent", () => {
     vi.mocked(fetchArchiveCatalog).mockImplementation(async (type) => ({ type, dates: type === "RecentClips"
       ? ["2026-11-06", ...saved().catalogs.find((entry) => entry.type === type)!.dates] : [] }));
     await click("Refresh");
-    expect(fetchArchiveDay).toHaveBeenCalledWith({ type: "RecentClips", date: "2026-11-06" });
+    expect(requestedDays()).toContainEqual({ type: "RecentClips", date: "2026-11-06" });
     expect(container.textContent).toContain("Recordings (4)");
   });
 
@@ -180,7 +183,7 @@ describe("timeline requests remain independent", () => {
     expect(container.querySelector('[role="alert"]')!.textContent).toContain("Previously loaded recordings are still shown.");
     expect(container.querySelector(".recent-scan-status")!.textContent).toContain("Archive days loaded for this range.");
     await click("Earlier 7 days");
-    expect(fetchArchiveDay).toHaveBeenCalledWith({ type: "RecentClips", date: "2026-10-28" });
+    expect(requestedDays()).toContainEqual({ type: "RecentClips", date: "2026-10-28" });
     expect(container.textContent).toContain("5 recordings loaded");
   });
 
@@ -188,9 +191,9 @@ describe("timeline requests remain independent", () => {
     vi.mocked(fetchArchiveCatalog).mockImplementation(async (type) => ({ type, dates: type === "RecentClips"
       ? ["2026-11-05", "2026-11-04", "2026-10-31", "2026-10-29", "2026-10-28", "2026-10-22"] : [] }));
     await openTimeline();
-    expect(fetchArchiveDay).toHaveBeenCalledWith({ type: "RecentClips", date: "2026-10-31" });
-    expect(fetchArchiveDay).not.toHaveBeenCalledWith({ type: "RecentClips", date: "2026-11-04" });
-    expect(fetchArchiveDay).not.toHaveBeenCalledWith({ type: "RecentClips", date: "2026-10-29" });
+    expect(requestedDays()).toContainEqual({ type: "RecentClips", date: "2026-10-31" });
+    expect(requestedDays()).not.toContainEqual({ type: "RecentClips", date: "2026-11-04" });
+    expect(requestedDays()).not.toContainEqual({ type: "RecentClips", date: "2026-10-29" });
     expect(container.textContent).toContain("4 recordings loaded");
   });
 
@@ -202,7 +205,7 @@ describe("timeline requests remain independent", () => {
     vi.mocked(fetchArchiveDay).mockClear();
     const button = container.querySelector<HTMLButtonElement>('[title="Refresh recordings"]')!;
     await act(async () => button.click());
-    expect(vi.mocked(fetchArchiveDay).mock.calls.map(([key]) => key.date).sort()).toEqual(["2026-10-29", "2026-11-04", "2026-11-05"]);
+    expect(requestedDays().map((key) => key.date).sort()).toEqual(["2026-10-29", "2026-11-04", "2026-11-05"]);
     await click("Recordings (4)");
     expect(container.textContent).toContain("Older saved history");
   });
@@ -230,7 +233,7 @@ describe("jump to an archive date", () => {
     expect(container.querySelectorAll(".browse-card")).toHaveLength(1);
     expect(container.textContent).toContain("Selected recording");
     expect(container.textContent).not.toContain("Load more recordings");
-    expect(vi.mocked(fetchArchiveDay).mock.calls.map(([key]) => key.date)).toEqual(["2026-11-05", "2026-10-22"]);
+    expect(requestedDays().map((key) => key.date)).toEqual(["2026-11-05", "2026-10-22"]);
     await act(async () => head.resolve(day("2026-11-05", "Fresh head")));
     expect(container.textContent).not.toContain("Fresh head");
     await act(async () => container.querySelector<HTMLButtonElement>(".browse-reset-day")!.click());
@@ -265,7 +268,7 @@ describe("jump to an archive date", () => {
     await click("Timeline");
     expect(container.querySelector(".recent-scan-status")!.textContent).toContain("2026-10-29–2026-11-04");
     expect(container.querySelector(".timeline-day-label-date")!.textContent).toBe("Nov 4");
-    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith({ type: "RecentClips", date: "2026-10-28" });
+    expect(requestedDays()).toEqual([{ type: "RecentClips", date: "2026-10-28" }]);
   });
 
   it("returns to the latest week after clearing the selected library date", async () => {

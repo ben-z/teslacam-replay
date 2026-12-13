@@ -22,7 +22,7 @@ interface BrowserProps {
 }
 interface PlayerProps {
   event: DashcamEvent;
-  bookmarkNotice?: string;
+  archiveNotice?: string;
   initialTime: number;
   onBack: () => void;
   onPosition: (event: DashcamEvent, seconds: number) => void;
@@ -51,8 +51,8 @@ vi.mock("./components/EventBrowser", () => ({
   },
 }));
 vi.mock("./components/Player", () => ({
-  Player: ({ event, initialTime, bookmarkNotice, refreshing, refreshError, onBack, onPosition, onRefresh, onNavigate }: PlayerProps) => <div>
-    {bookmarkNotice}
+  Player: ({ event, initialTime, archiveNotice, refreshing, refreshError, onBack, onPosition, onRefresh, onNavigate }: PlayerProps) => <div>
+    {archiveNotice}
     {refreshing && "Checking Drive"}
     {refreshError && <>{refreshError}<button onClick={() => onRefresh(() => state.position, false)}>Retry recording</button></>}
     <output data-testid="player" data-recording={event.id} data-start={initialTime} />
@@ -179,6 +179,32 @@ describe("calendar playback selection", () => {
     await click("Checkpoint");
     expect(history.state).toBeNull();
     expect(location.hash).toBe("");
+  });
+
+  it.each(["unchanged", "updated", "unavailable"])("keeps the selected preview playing through a day check (%s)", async (outcome) => {
+    const type = selected.type;
+    const date = selected.id.slice(0, 10);
+    const preview = { type, date, etag: 'W/"archive-1-' + "a".repeat(43) + '"', events: [selected] };
+    vi.mocked(fetchArchiveCatalog).mockImplementation(async (source) => ({
+      type: source, dates: source === type ? ["2026-10-22", date] : [],
+    }));
+    await open();
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(fetchArchiveDay).mockImplementationOnce(async (_, __, showPreview) => {
+      showPreview!(preview);
+      await waiting;
+      if (outcome === "unavailable") throw new Error("Offline");
+      return outcome === "unchanged" ? preview : { type, date, events: [] };
+    });
+    await act(async () => state.browser!.onLoadDays([{ type, date }], false));
+    await select(selected, 18);
+    expect(fetchEvent).not.toHaveBeenCalled();
+    expect(playerStart()).toBe(18);
+    await act(async () => { release(); });
+    expect(container.textContent?.includes("Recordings changed for this day")).toBe(outcome === "updated");
+    expect(container.textContent?.includes("Couldn’t check for changes")).toBe(outcome === "unavailable");
+    expect(playerStart()).toBe(18);
   });
 
   it.each(["unchanged", "updated", "unavailable"])("opens a direct Recent bookmark during a targeted day check (%s)", async (outcome) => {

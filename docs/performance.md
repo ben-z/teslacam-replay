@@ -95,6 +95,18 @@ The server can use a finished first folder's camera references while its
 day is still loading. Publishing a newer day invalidates any older preview
 that could otherwise put a removed recording back in the index.
 The Recent archive always requires a complete day to group recordings.
+
+An on-demand day missing from the browser can use `?preview=1`. Both
+its source catalog and its complete, versioned snapshot must be less
+than five minutes old. A miss returns the normal live response in one
+request. A hit returns `X-Archive-Preview: 1` with private, no-store
+caching. Render it immediately and keep the day pending through an
+`If-None-Match` check. Only store a confirmed response in IndexedDB.
+A 304 retains the same day object so playing a recording during this
+check can distinguish confirmation from replacement. A live error or
+a changed day offers Refresh without interrupting playback. Explicit
+refreshes and conditional requests always bypass the preview.
+
 The deployment's `?prepare=1` catalog check can prepare a small Saved
 or Sentry day before a viewer arrives. This uses the same complete-day
 index and five-minute age limit. It works only after a successful clock
@@ -331,8 +343,13 @@ On the small screen, the browser then opens Recent and chooses the
 previous available day, plays its first recording and seeks forward.
 These `previous` rows cover a mature date even if the current date
 has just started. The listing comparison runs later so it cannot warm
-the UI test. Stages can be skipped if there is no suitable second clip
-or earlier day. To repeat
+the UI test. After that comparison, a second mobile profile opens the
+same previous date with empty IndexedDB and HTTP caches. Compare
+`previous-card` and `repeat-card` with the corresponding `-check` rows.
+A `preview` response requires a matching conditional request (`checked`).
+The final status and time cover the live check independently of how
+quickly a recording could open. Stages can be skipped if there is no
+suitable second clip or earlier day. To repeat
 this against a local fixture set `REPLAY_JOURNEY=true` and
 `TESLACAM_URL=http://127.0.0.1:3001` when running
 `node test/live-performance.mjs`.
@@ -345,7 +362,7 @@ outside the scrolling area. Compare transfers only when the card counts
 match. Each visible preview must finish loading. These visits let Drive
 finish returning images that immediate playback might interrupt.
 
-Finally the extension opens Saved seven times in separate empty browser contexts
+The extension opens Saved seven times in separate empty browser contexts
 with Chrome's 30 Mbps download limit and 30 ms added latency. Each plays
 1.65 seconds before seeking five seconds, leaving less than half a second
 in a typical one-second fragment. Each Grid quality is tested at 1× and 2×.
@@ -376,7 +393,7 @@ hits and `previewJoins` counts shared conversions. The browser can reuse a
 fragment without a transfer. Its original Server-Timing is ignored then.
 Inspect these counters before interpreting a warm result as encoder speed.
 
-The last check requests `/api/archive/RecentClips/:date/listing` for the
+The listing check requests `/api/archive/RecentClips/:date/listing` for the
 previous available Recent date with `order=default` and `order=recent`.
 Both requests run together. This costs two full listings but no camera
 reads. The browser compares the file count and complete listing validator

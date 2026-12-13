@@ -43,13 +43,19 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
 
   // A new browser can display the most recently checked days while its
   // normal catalog and day requests check Drive. Never trigger a scan here.
-  function preview() {
+  function previewDay(type: EventType, date: string) {
+    const catalog = folderCatalogs.get(type);
     const since = Date.now() - PREVIEW_MAX_AGE_MS;
+    if (!catalog || catalog.started < since || !catalog.byDay.has(date)) return;
+    return eventIndex.completeDay(type, date, since);
+  }
+
+  function preview() {
     return RECORDING_TYPES.flatMap((type) => {
       const catalog = folderCatalogs.get(type);
-      if (!catalog || catalog.started < since || !catalog.dates.length) return [];
+      if (!catalog?.dates.length) return [];
       const date = catalog.dates[0];
-      const day = eventIndex.completeDay(type, date, since);
+      const day = previewDay(type, date);
       return day ? [{ type, dates: catalog.dates, date, ...day }] : [];
     });
   }
@@ -243,7 +249,7 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
   }
 
   return {
-    preview, preparePreview, archiveCatalog, archiveDay, getEventPage, findEvent, findClipSource, findThumbnail, telemetryCamera,
+    preview, previewDay, preparePreview, archiveCatalog, archiveDay, getEventPage, findEvent, findClipSource, findThumbnail, telemetryCamera,
     recentListing: (date: string, order: "default" | "recent") => recentArchive.listingRevision(date, order),
   };
 }

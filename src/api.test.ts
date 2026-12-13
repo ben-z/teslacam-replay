@@ -71,6 +71,51 @@ describe("archive resource API", () => {
     await expect(fetchArchiveDay(key, saved)).rejects.toThrow("HTTP 304");
   });
 
+  it("immediately checks a requested preview against Drive and keeps its identity on a match", async () => {
+    const tag = 'W/"archive-1-' + "a".repeat(43) + '"';
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ type: key.type, dates: [key.date] }, { headers: { "X-Archive-Catalog": "latest" } }))
+      .mockResolvedValueOnce(Response.json({ ...key, events: [] }, { headers: { "X-Archive-Preview": "1", ETag: tag } }))
+      .mockResolvedValueOnce(new Response(null, { status: 304, headers: { ETag: tag } }));
+    vi.stubGlobal("fetch", fetch);
+    await fetchArchiveCatalog(key.type);
+    const show = vi.fn((_day: unknown) => { expect(fetch).toHaveBeenCalledTimes(2); });
+    const day = await fetchArchiveDay(key, undefined, show);
+    expect(show).toHaveBeenCalledOnce();
+    expect(show.mock.calls[0][0]).toBe(day);
+    expect(fetch.mock.calls.slice(1)).toEqual([
+      ["/api/archive/RecentClips/2026-11-01?catalog=latest&preview=1", { cache: "no-store" }],
+      ["/api/archive/RecentClips/2026-11-01?catalog=latest", { cache: "no-store", headers: { "If-None-Match": tag } }],
+    ]);
+    fetch.mockResolvedValueOnce(Response.json({ type: key.type, dates: [key.date] }));
+    await fetchArchiveCatalog(key.type);
+  });
+
+  it("accepts a live day in one request on a preview miss", async () => {
+    const fetch = reply({ ...key, events: [] }, 200);
+    const show = vi.fn();
+    expect(await fetchArchiveDay(key, undefined, show)).toEqual({ ...key, events: [] });
+    expect(show).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledWith("/api/archive/RecentClips/2026-11-01?preview=1", { cache: "no-store" });
+  });
+
+  it("refuses unsolicited, unverifiable or repeated previews", async () => {
+    const tag = 'W/"archive-1-' + "a".repeat(43) + '"';
+    const preview = (etag: string) => Response.json({ ...key, events: [] }, { headers: { "X-Archive-Preview": "1", ETag: etag } });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(preview(tag)).mockResolvedValueOnce(preview("broken"))
+      .mockResolvedValueOnce(preview(tag)).mockResolvedValueOnce(preview(tag));
+    vi.stubGlobal("fetch", fetch);
+    const show = vi.fn();
+    await expect(fetchArchiveDay(key)).rejects.toThrow("Invalid archive preview");
+    await expect(fetchArchiveDay(key, undefined, show)).rejects.toThrow("Invalid archive preview");
+    expect(show).not.toHaveBeenCalled();
+    await expect(fetchArchiveDay(key, undefined, show)).rejects.toThrow("Invalid archive preview");
+    expect(show).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
   it("rejects incomplete or incorrectly ordered date catalogs", async () => {
     reply({ type: "RecentClips", dates: ["2026-10-31", "2026-11-01"] }, 200);
     await expect(fetchArchiveCatalog("RecentClips")).rejects.toThrow("sorted newest first");

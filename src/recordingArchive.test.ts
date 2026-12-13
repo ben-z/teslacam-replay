@@ -77,7 +77,7 @@ describe("independent archive resources", () => {
     vi.mocked(fetchNewestEvent).mockResolvedValue(first);
     const archive = new RecordingArchive();
     const starting = archive.start();
-    await vi.waitFor(() => expect(archive.readyRecording(key.type, first.id)).toBe(first));
+    await vi.waitFor(() => expect(archive.readyRecording(key.type, first.id)).toEqual({ event: first, sourceDay: undefined }));
     expect(archiveEvents(archive.getSnapshot())).toEqual([first]);
     expect(archive.getSnapshot().days).toEqual({});
     expect(fetchNewestEvent).toHaveBeenCalledWith(key.type);
@@ -85,7 +85,7 @@ describe("independent archive resources", () => {
     expect(writeArchiveDay).not.toHaveBeenCalled();
     pending.resolve({ type: key.type, dates });
     await starting;
-    expect(archive.readyRecording(key.type, first.id)?.city).toBe("Live recording");
+    expect(archive.readyRecording(key.type, first.id)?.event.city).toBe("Live recording");
     expect(archiveEvents(archive.getSnapshot())).toHaveLength(1);
     expect(writeArchiveDay).toHaveBeenCalledExactlyOnceWith(day(key.type, key.date, "Live recording"));
   });
@@ -236,6 +236,57 @@ describe("independent archive resources", () => {
     expect(writeArchiveDay).not.toHaveBeenCalled();
   });
 
+  it.each(["same", "replacement", "failed check", "removed"])("treats a selected day as temporary during validation (%s)", async (result) => {
+    useSavedArchive();
+    const archive = new RecordingArchive();
+    await archive.loadCatalog(type);
+    const pending = deferred<ArchiveDay>();
+    const preview = { ...day(type, older.date, "Preview"), etag: 'W/"archive-1-' + "a".repeat(43) + '"' };
+    const id = archiveDayKey(older);
+    vi.mocked(fetchArchiveDay).mockImplementationOnce(async (_, __, showPreview) => {
+      showPreview!(preview);
+      return pending.promise;
+    });
+    const load = archive.loadDay(older, false);
+    expect(archive.getSnapshot().days[id]).toBe(preview);
+    expect(archive.getSnapshot().pending.has(id)).toBe(true);
+    expect(archive.loadDay(older, true)).toBe(load);
+    expect(fetchArchiveDay).toHaveBeenCalledOnce();
+    expect(writeArchiveDay).not.toHaveBeenCalled();
+    const confirmed = result === "replacement" ? day(type, older.date, "Updated") : preview;
+    if (result === "removed") {
+      vi.mocked(fetchArchiveCatalog).mockResolvedValueOnce({ type, dates: [] });
+      await archive.loadCatalog(type);
+    }
+    if (result === "failed check") pending.reject(new Error("Could not confirm date"));
+    else pending.resolve(confirmed);
+    await load;
+    expect(archive.getSnapshot().pending.has(id)).toBe(false);
+    if (result === "removed") {
+      expect(archive.getSnapshot().days[id]).toBeUndefined();
+      expect(writeArchiveDay).not.toHaveBeenCalled();
+      return;
+    }
+    expect(archive.getSnapshot().days[id]).toBe(confirmed);
+    if (result === "failed check") {
+      expect(archive.getSnapshot().errors[id]).toContain("Could not confirm date");
+      expect(writeArchiveDay).not.toHaveBeenCalled();
+      vi.mocked(fetchArchiveDay).mockResolvedValueOnce(preview);
+      await archive.loadDay(older, true);
+      expect(fetchArchiveDay).toHaveBeenLastCalledWith(older, preview);
+    }
+    expect(archive.getSnapshot().errors[id]).toBeUndefined();
+    expect(writeArchiveDay).toHaveBeenCalledExactlyOnceWith(confirmed);
+  });
+
+  it("skips the preview on explicit refresh even without a saved day", async () => {
+    useSavedArchive();
+    const archive = new RecordingArchive();
+    await archive.loadCatalog(type);
+    await archive.loadDay(older, true);
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(older);
+  });
+
   it("loads an older day while the catalog and then the latest day remain pending", async () => {
     useSavedArchive();
     const catalog = deferred<ArchiveCatalog>();
@@ -246,7 +297,7 @@ describe("independent archive resources", () => {
     const start = archive.start();
     await vi.waitFor(() => expect(archive.getSnapshot().restored).toBe(true));
     await archive.loadDay(older, false);
-    expect(fetchArchiveDay).toHaveBeenCalledWith(older);
+    expect(fetchArchiveDay).toHaveBeenCalledWith(older, undefined, expect.any(Function));
     expect(archive.getSnapshot().days[archiveDayKey(older)].events[0].city).toBe("New history");
     catalog.resolve({ type, dates });
     await start;
@@ -268,7 +319,7 @@ describe("independent archive resources", () => {
     await archive.start();
     await archive.loadDay(older, false);
     expect(fetchArchiveDay).toHaveBeenCalledWith(head);
-    expect(fetchArchiveDay).toHaveBeenCalledWith(older);
+    expect(fetchArchiveDay).toHaveBeenCalledWith(older, undefined, expect.any(Function));
     expect(archive.getSnapshot().days[archiveDayKey(older)]).toEqual(day(type, older.date, "Live recording"));
     expect(archive.getSnapshot().pending.size).toBe(0);
     catalogWrite.resolve();

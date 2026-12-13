@@ -474,6 +474,57 @@ async function visit(page, visit, address) {
   return recent;
 }
 
+async function freshPage(viewport, run) {
+  const context = await browser.browser().newContext({
+    viewport, locale: "en-US", serviceWorkers: "block", acceptDownloads: false,
+  });
+  try {
+    const page = await context.newPage();
+    page.on("pageerror", () => { failed = true; });
+    page.setDefaultTimeout(150_000);
+    await page.addInitScript(observe);
+    await run(page, context);
+  } finally {
+    await context.close();
+  }
+}
+
+// Open the first recording as soon as it appears. Time the live check
+// separately so a fast preview can't conceal a failed or slow refresh.
+async function previousDate(page, address, repeat = false) {
+  const prefix = repeat ? "visit3-journey-repeat" : "visit3-journey-previous";
+  await openLibrary(page, prefix, address);
+  stage = prefix + "-card";
+  await page.getByRole("button", { name: "Recent", exact: true }).click();
+  await page.locator(".browse-progress").waitFor({ state: "hidden" });
+  await page.evaluate(() => performance.clearResourceTimings());
+  let preview = 0, checked = 0;
+  const observeDay = (response) => {
+    if (!/^\/api\/archive\/RecentClips\/\d{4}-\d{2}-\d{2}$/.test(new URL(response.url()).pathname)) return;
+    if (response.headers()["x-archive-preview"] === "1") preview++;
+    else if (preview && response.request().headers()["if-none-match"]) checked++;
+  };
+  page.on("response", observeDay);
+  try {
+    const selected = await selectPreviousDate(page);
+    report(stage, selected);
+    if (selected.skipped || selected.empty) return;
+    await summarize(page, prefix, false);
+    await play(page, prefix, 0);
+    stage = prefix + "-check";
+    await page.locator(".browse-progress").waitFor({ state: "hidden" });
+    const { RecentDay: requests = [] } = await page.evaluate(resources, false);
+    const errors = await page.locator(".browse-error").count();
+    const status = requests.at(-1)?.status ?? 0;
+    const invalid = errors || preview !== checked || (repeat && !requests.length) ||
+      (requests.length && status !== 200 && status !== 304);
+    report(stage, { ...requests.at(-1), requests: requests.length, preview, checked, errors, failed: Number(Boolean(invalid)) });
+    if (invalid) failed = true;
+  } finally {
+    page.off("response", observeDay);
+  }
+}
+
 // Recreate pressure on unequal camera bitrates without changing the server.
 // Each run has a new HTTP cache, so the high-bitrate stream competes for
 // bandwidth with all the others. Seek near the end of a one-second fragment.
@@ -481,14 +532,7 @@ async function constrainedGrid(address, rate, mode, later = false) {
   const trial = later ? "later" : { preview: "saver", auto: "auto", standard: "constrained" }[mode];
   const prefix = "visit3-journey-" + trial + rate;
   stage = prefix;
-  const context = await browser.browser().newContext({
-    viewport: { width: 1280, height: 800 }, locale: "en-US", serviceWorkers: "block", acceptDownloads: false,
-  });
-  try {
-    const page = await context.newPage();
-    page.on("pageerror", () => { failed = true; });
-    page.setDefaultTimeout(150_000);
-    await page.addInitScript(observe);
+  await freshPage({ width: 1280, height: 800 }, async (page, context) => {
     const session = await context.newCDPSession(page);
     await session.send("Network.enable");
     await session.send("Network.emulateNetworkConditions", {
@@ -499,9 +543,7 @@ async function constrainedGrid(address, rate, mode, later = false) {
     await page.locator(".browse-progress").waitFor({ state: "hidden" });
     if (!await page.locator(".browse-card-open").count()) return report(prefix, { empty: 1 });
     await play(page, prefix, rate, { playUntil: 1.65, mode, later, recover: mode === "standard" && rate === 2 });
-  } finally {
-    await context.close();
-  }
+  });
 }
 
 try {
@@ -535,18 +577,7 @@ try {
         // A newly started recording date may contain only a few minutes.
         // Exercise the previous date through the full UI before the
         // comparison requests can warm the gateway's listing cache.
-        const prior = "visit3-journey-previous";
-        await openLibrary(page, prior, address);
-        stage = prior + "-card";
-        await page.getByRole("button", { name: "Recent", exact: true }).click();
-        await page.locator(".browse-progress").waitFor({ state: "hidden" });
-        await page.evaluate(() => performance.clearResourceTimings());
-        const selected = await selectPreviousDate(page);
-        report(stage, selected);
-        if (!selected.skipped && !selected.empty) {
-          await summarize(page, prior, false);
-          await play(page, prior, 0);
-        }
+        await previousDate(page, address);
       }
       for (const mode of ["native", "windowed"]) {
         stage = "visit3-journey-previews-" + mode;
@@ -568,6 +599,8 @@ try {
         const listing = await measureRecentListing(page);
         report(stage, listing);
         if (listing.failed) failed = true;
+        // Reuse the same server with no saved days or HTTP cache.
+        await freshPage({ width: 390, height: 844 }, (tab) => previousDate(tab, address, true));
       }
     }
   } catch (error) {

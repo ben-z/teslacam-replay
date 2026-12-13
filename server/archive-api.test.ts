@@ -334,6 +334,63 @@ describe("conditional archive days", () => {
     },
   );
 
+  it.each(["RecentClips", "SavedClips", "SentryClips"])("previews an older %s day only on explicit request and rechecks its contents", async (type) => {
+    const recent = type === "RecentClips";
+    if (!recent) provider.add(type, true);
+    const folder = type + "/" + (recent ? date : id);
+    provider.add(folder, true);
+    provider.add(type + "/" + (recent ? "2026-10-03" : "2026-10-03_10-00-00"), true);
+    const camera = provider.add(`${folder}/${id}-front.mp4`);
+    camera.resourceKey = "private-camera-key";
+    await start();
+    const path = `/api/archive/${type}/${date}`;
+    const requestPreview = (etag?: string) => request(path + "?preview=1", etag ? { headers: { "If-None-Match": etag } } : {});
+    await request("/api/archive/" + type);
+    const first = await requestPreview();
+    expect(first.status).toBe(200);
+    expect(first.headers.has("X-Archive-Preview")).toBe(false);
+    const tag = first.headers.get("ETag")!;
+    expect(tag).toMatch(/^W\/"archive-1-/);
+    const before = provider.requests.length;
+    const cached = await requestPreview();
+    expect(cached.headers.get("X-Archive-Preview")).toBe("1");
+    expect(cached.headers.get("Access-Control-Expose-Headers")).toContain("X-Archive-Preview");
+    expect(cached.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(cached.headers.get("ETag")).toBe(tag);
+    const data = await cached.json();
+    expect(data).toEqual(await first.json());
+    expect(JSON.stringify(data)).not.toMatch(/sourceByCamera|private-camera-key|drive\.test|file-\d/);
+    expect(provider.requests).toHaveLength(before);
+
+    const confirmed = await requestPreview(tag);
+    expect(confirmed.status).toBe(304);
+    expect(confirmed.headers.has("X-Archive-Preview")).toBe(false);
+    expect(provider.requests.length).toBeGreaterThan(before);
+    const fresh = await request(path);
+    expect(fresh.headers.has("X-Archive-Preview")).toBe(false);
+    provider.add(`${folder}/${id}-back.mp4`);
+    const changed = await request(path, { headers: { "If-None-Match": tag } });
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get("ETag")).not.toBe(tag);
+    expect((await changed.json()).events[0].clips[0].cameras).toContain("back");
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301_000);
+    try {
+      // Each side of the preview must be recent independently.
+      expect((await requestPreview()).headers.has("X-Archive-Preview")).toBe(false);
+      // Saved and Sentry have refreshed the catalog as part of the scan.
+      // The direct Recent folder read left its catalog untouched.
+      expect((await requestPreview()).headers.has("X-Archive-Preview")).toBe(!recent);
+      await request("/api/archive/" + type);
+      expect((await requestPreview()).headers.get("X-Archive-Preview")).toBe("1");
+      now.mockReturnValue(Date.now() + 301_000);
+      await request("/api/archive/" + type);
+      expect((await requestPreview()).headers.has("X-Archive-Preview")).toBe(false);
+    } finally { now.mockRestore(); }
+    provider.remove(folder);
+    await request("/api/archive/" + type);
+    expect((await requestPreview()).headers.has("X-Archive-Preview")).toBe(false);
+  });
+
   it("offers only recent, complete days from the existing index with public fields and no upstream work", async () => {
     const type = "SavedClips";
     provider.add(type, true);

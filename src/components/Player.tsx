@@ -19,7 +19,7 @@ import "./Player.css";
 
 interface Props {
   event: DashcamEvent;
-  bookmarkNotice?: string;
+  archiveNotice?: string;
   initialTime: number;
   onBack: () => void;
   onPosition?: (event: DashcamEvent, seconds: number) => void;
@@ -58,7 +58,7 @@ const BADGE_MAP = {
   SavedClips: { label: "Saved", color: "var(--saved-color)" },
 } as const;
 
-export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition, onRefresh, refreshing, refreshError, onNavigate, hasPrev, hasNext }: Props) {
+export function Player({ event, archiveNotice, initialTime, onBack, onPosition, onRefresh, refreshing, refreshError, onNavigate, hasPrev, hasNext }: Props) {
   const recordingTitleRef = useRef<HTMLHeadingElement>(null);
   const [dismissedNotice, setDismissedNotice] = useState<string>();
   const [layout, setLayout] = useState<Layout>("focus");
@@ -954,12 +954,12 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
 
       {/* Video area: stable DOM — all cameras always rendered, inactive hidden */}
       <div className={`player-videos player-videos-${layout}`} data-cameras={allEventCameras.length}>
-        {bookmarkNotice && bookmarkNotice !== dismissedNotice && (
+        {archiveNotice && archiveNotice !== dismissedNotice && (
           <div className="player-bookmark-notice" role="status">
-            <span>{bookmarkNotice}</span>
+            <span>{archiveNotice}</span>
             <button onClick={refreshRecording} aria-disabled={refreshing}>{refreshing ? "Checking…" : "Refresh"}</button>
             <button aria-label="Dismiss update" onClick={() => {
-              setDismissedNotice(bookmarkNotice);
+              setDismissedNotice(archiveNotice);
               recordingTitleRef.current?.focus();
             }}><Icon name="close" size={14} /></button>
           </div>
