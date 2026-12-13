@@ -8,6 +8,7 @@ const HLS_LOAD_TIMEOUT_MS = 120_000;
 const BUFFER_SECONDS = 10;
 const PREVIEW_SECONDS = 4;
 const GRID_HEADROOM_SECONDS = 0.65;
+const GRID_SWITCH_LIMIT_MS = 2_500;
 
 interface Source {
   url: string;
@@ -49,6 +50,7 @@ function prepareShortSeek(hls: Hls, stream: Stream) {
  * token for callbacks, since retries can have exactly the same URL. */
 export class CameraStreams {
   private readonly active = new Map<CameraAngle, Stream>();
+  private pendingStart?: () => void;
 
   get(camera: CameraAngle) {
     return this.active.get(camera);
@@ -88,6 +90,7 @@ export class CameraStreams {
   }
 
   clear() {
+    this.cancelStart();
     for (const camera of this.active.keys()) this.release(camera);
   }
 
@@ -142,7 +145,41 @@ export class CameraStreams {
     return stream.hls ? stream.hls.latestLevelDetails?.url === stream.url : stream.video.src === stream.url;
   }
 
-  whenReady(camera: CameraAngle, notify: () => void) {
+  cancelStart() {
+    this.pendingStart?.();
+    this.pendingStart = undefined;
+  }
+
+  // A single ready camera is enough for normal playback. When changing
+  // quality mid-Grid all sources were replaced. Let them refill together
+  // so one fast conversion cannot drag the others past the chosen moment.
+  whenReady(cameras: CameraAngle[], together: boolean, notify: () => void) {
+    this.cancelStart();
+    let deadline: number | undefined;
+    const start = () => {
+      if (this.pendingStart !== cancel) return;
+      this.cancelStart();
+      notify();
+    };
+    const ready = () => {
+      if (this.pendingStart !== cancel) return;
+      if (!together || cameras.every((camera) => {
+        const video = this.get(camera)?.video;
+        if (!video || video.ended) return true;
+        if (video.seeking || video.readyState < 3 || !this.ready(camera)) return false;
+        return bufferedAhead(video) >= 0.5 || video.duration - video.currentTime <= 0.5;
+      })) start();
+      else deadline ??= window.setTimeout(start, GRID_SWITCH_LIMIT_MS);
+    };
+    const cleanups = cameras.map((camera) => this.watch(camera, ready));
+    const cancel = () => {
+      window.clearTimeout(deadline);
+      for (const cleanup of cleanups) cleanup?.();
+    };
+    this.pendingStart = cancel;
+  }
+
+  private watch(camera: CameraAngle, notify: () => void) {
     const stream = this.get(camera);
     if (!stream) return;
     const { hls, video, url } = stream;

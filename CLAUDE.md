@@ -33,6 +33,7 @@ src/                    # Frontend (React + TypeScript)
     Timeline.tsx        # Wall-clock coverage by day and UTC offset
     RecordingNavigation.tsx # Player time window, seek and local time picker
     TelemetryOverlay.tsx # Speed, GPS, steering overlay
+    GridQuality.tsx     # Per-tab quality for Grid and its recovery actions
 server/                 # Backend (Hono + Node.js)
   index.ts              # Main server, API routes, caching, middleware
   gdrive-lite.ts        # Thin HTTP client for gdrive-serve-lite
@@ -44,7 +45,11 @@ server/                 # Backend (Hono + Node.js)
   grid-preview.ts       # Bounded previews of existing local HLS fragments
   movie-stream.ts       # Per-job loopback source with overlapped MP4 reads
   hls-cache.ts          # Completed video output budget and eviction
-  sei.ts                # Telemetry extraction from H.264 SEI metadata
+  driving-data.ts       # Shares cached and in-progress reads per movie revision
+  mp4-samples.ts        # Video sample index and presentation time mapping
+  playback-telemetry.ts # Collects SEI messages during a verified sequential read
+  sei.ts                # H.264 SEI messages and Tesla protobuf decoding
+  lru-cache.ts          # Entry and size budgets for in-memory caches
   paths.ts              # Cache/config path constants
   dashcam.proto         # Protobuf schema for SEI telemetry
   *.test.ts             # Tests co-located with source

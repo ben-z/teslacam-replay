@@ -190,7 +190,36 @@ async function measureGrid({ gridAt, rate }) {
   };
 }
 
-async function play(page, prefix, rate, playUntil = 1.2, preview = false) {
+async function measureRecovery(page, rate, cameras) {
+  const action = page.getByRole("button", { name: "Try Data saver", exact: true });
+  if (!await action.isVisible()) return { skipped: 1 };
+  const start = await page.evaluate(() => ({
+    gridAt: performance.now(), position: Number(document.querySelector('[aria-label="Recording position"]').ariaValueNow),
+  }));
+  try {
+    await action.click({ timeout: 1500 });
+  } catch (error) {
+    // The selected speed may have recovered while the button was visible.
+    if (error.name === "TimeoutError" && !await action.isVisible()) return { skipped: 1 };
+    throw error;
+  }
+  const ready = await page.waitForFunction(({ cameras, gridAt, position }) => {
+    const angles = [...document.querySelectorAll(".player-focus-cell")].map((node) => node.parentElement.querySelector("video"));
+    const chunks = performance.getEntriesByType("resource").filter((entry) => entry.startTime >= gridAt &&
+      entry.name.includes("/grid-v1/") && new URL(entry.name).pathname.endsWith(".ts"));
+    if (angles.length !== cameras || chunks.length < cameras ||
+        !angles.every((v) => v?.currentSrc && !v.paused && v.readyState >= 3 && !v.seeking)) return false;
+    const elapsed = Number(document.querySelector('[aria-label="Recording position"]').ariaValueNow) - position;
+    return { ready: performance.now() - gridAt, advance: elapsed * 1000 };
+  }, { cameras, ...start });
+  const result = await page.evaluate(measureGrid, { gridAt: start.gridAt, rate });
+  const quality = await page.getByLabel("Grid quality").inputValue();
+  if (quality !== "preview" || result.cameras !== cameras || result.previewChunks < cameras ||
+      !result.aligned || result.failed || result.failures || result.driftMedian >= 150 || result.progress < 2500) failed = true;
+  return { rate, ...await ready.jsonValue(), ...result };
+}
+
+async function play(page, prefix, rate, playUntil = 1.2, preview = false, recover = false) {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const now = () => page.evaluate(() => performance.now());
   stage = prefix + "-open";
@@ -248,8 +277,15 @@ async function play(page, prefix, rate, playUntil = 1.2, preview = false) {
     report(stage, { rate, ready: ready - gridAt, ...result });
     if (!result.aligned || result.failed || result.failures || result.driftMedian >= 150 || result.progress < 2500) failed = true;
     if (preview && result.previewChunks < result.cameras) failed = true;
+    let switched = false;
+    if (recover) {
+      stage = prefix + "-recovery";
+      const recovery = await measureRecovery(page, rate, result.cameras);
+      report(stage, recovery);
+      switched = !recovery.skipped;
+    }
     await button("Pause").click();
-    if (preview) {
+    if (preview || switched) {
       stage = prefix + "-focus";
       const cell = page.locator(".player-focus-cell").first();
       const position = await cell.evaluate((node) => node.parentElement.querySelector("video").currentTime);
@@ -346,7 +382,7 @@ async function constrainedGrid(address, rate, preview) {
     await page.getByRole("button", { name: "Saved", exact: true }).click();
     await page.locator(".browse-progress").waitFor({ state: "hidden" });
     if (!await page.locator(".browse-card-open").count()) return report(prefix, { empty: 1 });
-    await play(page, prefix, rate, 1.65, preview);
+    await play(page, prefix, rate, 1.65, preview, !preview && rate === 2);
   } finally {
     await context.close();
   }
@@ -386,9 +422,11 @@ try {
         report(stage, result);
         if (result.errors || result.visible !== result.ready) failed = true;
       }
-      for (const preview of [false, true]) {
-        for (const rate of [1, 2]) await constrainedGrid(address, rate, preview);
-      }
+      // Test the recovery shortcut last so it cannot warm either conversion trial.
+      await constrainedGrid(address, 1, false);
+      await constrainedGrid(address, 1, true);
+      await constrainedGrid(address, 2, true);
+      await constrainedGrid(address, 2, false);
     }
   } catch (error) {
     await summarize(page, "partial", false).catch(() => {});

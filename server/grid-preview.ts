@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import type { FileHandle } from "node:fs/promises";
 import { SharedDownload } from "./in-flight.js";
+import { LruCache } from "./lru-cache.js";
 import { WorkPool } from "./work-pool.js";
 
 const MAX_SEGMENT_BYTES = 4 * 1024 * 1024;
@@ -51,18 +52,15 @@ async function encode(file: FileHandle, sourceBytes: number, signal: AbortSignal
 export class GridPreviews {
   private readonly pending = new SharedDownload<Buffer<ArrayBuffer>>();
   private readonly encoders = new WorkPool(3, 15);
-  private readonly recent = new Map<string, Buffer<ArrayBuffer>>();
-  private bytes = 0;
+  private readonly recent: LruCache<Buffer<ArrayBuffer>>;
 
-  constructor(private readonly budget = 64 * 1024 * 1024) {}
+  constructor(budget = 64 * 1024 * 1024) {
+    this.recent = new LruCache(Infinity, budget, (bytes) => bytes.length);
+  }
 
   async read(name: string, file: FileHandle, sourceBytes: number, signal: AbortSignal, background = false) {
     const cached = this.recent.get(name);
-    if (cached) {
-      this.recent.delete(name);
-      this.recent.set(name, cached);
-      return cached;
-    }
+    if (cached) return cached;
     return this.pending.run(name, signal, async (interested) => {
       const release = await this.encoders.acquire({ signal: interested, background });
       if (!release) throw new Error("Grid preview workers are busy");
@@ -70,12 +68,6 @@ export class GridPreviews {
         const bytes = await encode(file, sourceBytes, interested);
         interested.throwIfAborted();
         this.recent.set(name, bytes);
-        this.bytes += bytes.length;
-        while (this.bytes > this.budget && this.recent.size) {
-          const [key, oldest] = this.recent.entries().next().value!;
-          this.recent.delete(key);
-          this.bytes -= oldest.length;
-        }
         return bytes;
       } finally {
         release();

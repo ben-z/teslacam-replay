@@ -16,9 +16,12 @@ export interface Movie {
   url: string;
   headers: Record<string, string>;
   sizeBytes: number;
+  // An optional observer sees the original sequential input, never
+  // FFmpeg's rewind or seek requests. Failure cannot interrupt playback.
+  observe?: (prefix: Buffer, trailer: Buffer, closed: AbortSignal) => (chunk: Uint8Array) => void;
 }
 
-export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) {
+export async function openMovieStream({ url, headers, sizeBytes: size, observe }: Movie) {
   if (!Number.isSafeInteger(size) || size <= 0) throw new Error("Invalid movie size");
   const stop = new AbortController();
   const key = `/${randomUUID()}.mp4`;
@@ -52,6 +55,8 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
       endRead?.();
     }
     if (offset !== bytes.length) throw new Error("Truncated movie tail");
+    trailer = bytes;
+    notify();
     return bytes;
   }
 
@@ -60,6 +65,22 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
   let position = 0;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let pending: Promise<Uint8Array> | undefined;
+  let trailer: Buffer | undefined;
+  let consume: ((chunk: Uint8Array) => void) | undefined;
+
+  // The prefix and tail can arrive in either order. Never wait for one
+  // to inspect the other. A late trailer can simply miss the window.
+  function notify(chunk?: Uint8Array) {
+    try {
+      if (chunk && consume) consume(chunk);
+      if (observe && trailer && prefix && position >= 4096) {
+        consume = observe(prefix.subarray(0, position), trailer, stop.signal);
+        observe = undefined;
+      }
+    } catch {
+      observe = consume = undefined;
+    }
+  }
 
   async function readNext() {
     reader ??= (await range(position)).getReader();
@@ -69,6 +90,7 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
     if (prefix && position + value.length <= prefix.length) prefix.set(value, position);
     else prefix = undefined;
     position += value.length;
+    notify(value);
     return value;
   }
 
@@ -93,6 +115,7 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
           // Allow a reconnect at the last good byte if the upstream closes.
           void reader?.cancel().catch(() => {});
           reader = undefined;
+          observe = consume = undefined;
           throw error;
         }).finally(() => { pending = undefined; }));
         start += chunk.length;

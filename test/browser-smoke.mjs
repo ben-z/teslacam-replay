@@ -20,7 +20,7 @@ assert(existsSync("dist/index.html"), "Build the frontend with npm run build fir
 const cache = await mkdtemp(join(tmpdir(), "replay-browser-"));
 let drive, server, browser;
 try {
-  drive = await startDrive(cache, { minutes: 3, previews: 24, videoSize: "640x360" });
+  drive = await startDrive(cache, { minutes: 3, previews: 24, videoSize: "640x360", telemetry: true });
   server = await startReplay(cache, drive);
   browser = await browserType.launch({ executablePath });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US", timezoneId: "Asia/Tokyo" });
@@ -267,8 +267,19 @@ try {
   await page.getByText("Couldn’t check for changes").waitFor();
   await button("Dismiss update").click();
   await button("Play").click();
-  await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.25);
+  await page.waitForFunction(() => document.querySelector("video")?.currentTime > 1.25);
   await button("Pause").click();
+  const drivingData = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/telemetry"));
+  await button("Driving data").click();
+  await page.getByText("Showing the current recorded frame.").waitFor();
+  const observed = await drivingData;
+  assert(!observed.headers()["server-timing"].includes("movie-read"), "Reuse the actual playback stream");
+  const expected = await observed.json();
+  assert.equal(expected.frames[0].raw.brakeApplied, false);
+  const verified = await page.request.get(observed.url() + "&refresh=1");
+  assert(verified.headers()["server-timing"].includes("movie-read"), "Check the original movie independently");
+  assert.deepEqual(await verified.json(), expected);
+  await button("Driving data").click();
   await page.unroute(recent);
   await button("Back to browse").click();
   await button("Saved").click();

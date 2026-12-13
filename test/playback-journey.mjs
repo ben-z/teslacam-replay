@@ -80,7 +80,9 @@ export async function measureJourney(page, begin, report) {
   }
   begin("telemetry");
   const opened = await now();
+  const panel = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith("/telemetry"));
   await button("Driving data").click();
+  const displayed = await panel;
   await page.waitForFunction(() => {
     const state = document.querySelector(".driving-data-status");
     return state && !state.textContent.startsWith("Loading");
@@ -100,6 +102,25 @@ export async function measureJourney(page, begin, report) {
     };
   }, opened);
   report(telemetry);
+  if (!telemetry.failed && telemetry.movie === 0) {
+    // Compare every frame and time on the private runner. Use the same
+    // browser and origin, never a request to an address from a recording.
+    begin("verify");
+    const target = new URL(displayed.url());
+    if (target.origin !== new URL(page.url()).origin || !target.pathname.startsWith("/api/video/")) throw new Error();
+    target.searchParams.set("refresh", "1");
+    const original = page.waitForResponse((res) => res.url() === target.href);
+    const check = await page.evaluate(async (url) => {
+      const start = performance.now();
+      const res = await fetch(url, { redirect: "error", mode: "same-origin", cache: "no-store" });
+      await res.arrayBuffer();
+      const timing = performance.getEntriesByName(url).at(-1);
+      const movie = timing?.serverTiming.find((metric) => metric.name === "movie-read")?.duration ?? 0;
+      return { ms: performance.now() - start, movie, status: res.status };
+    }, target.href);
+    const match = Number((await displayed.body()).equals(await (await original).body()));
+    report({ ...check, match, failed: Number(!match || check.status !== 200 || !check.movie) });
+  }
   await button("Driving data").click();
   await button("Back to browse").click();
   await card.waitFor();

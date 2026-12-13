@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { RequestTiming, timeDrive } from "./server-timing.js";
+import { hasSourceRevision } from "./source-identity.js";
 import { recordingRevision } from "./archive-revision.js";
 import { cors } from "hono/cors";
 import { compress } from "hono/compress";
@@ -13,14 +14,11 @@ import path from "path";
 import { Readable } from "stream";
 import { getEventThumbnail, type DashcamEvent, type EventType } from "./scan.js";
 import { createRecordingLibrary, EVENT_FOLDER_PATTERN } from "./recording-library.js";
-import { extractTelemetryFromBuffer, type TelemetryData } from "./sei.js";
+import { DrivingData } from "./driving-data.js";
 import { ensureHlsSegments, hlsManifestPath, hlsCacheDir, touchHlsCache } from "./hls.js";
 import { createGDriveLiteFromEnv, type DriveThumbnailSource } from "./gdrive-lite.js";
 import { basicAuthConfigFromEnv, isBasicAuthAuthorized } from "./basic-auth.js";
-import { SharedDownload } from "./in-flight.js";
-import { WorkPool } from "./work-pool.js";
 import { GridPreviews } from "./grid-preview.js";
-import { readVideo, MAX_TELEMETRY_BYTES } from "./video-read.js";
 import { assertArchiveDate, isRecordingType, RECORDING_TYPES } from "../src/archive.js";
 import { recordingWallTimeMs } from "../src/playback.js";
 import { ALL_CAMERAS, GRID_PREVIEW_PATH, HLS_CHUNK_NAME, type DashcamEvent as PublicDashcamEvent } from "../src/types.js";
@@ -323,30 +321,14 @@ app.get("/api/events/:type/:id/thumbnail", async (c) => {
   return new Response(res.body, { status: res.status, headers });
 });
 
-// --- Telemetry (SEI extraction with in-memory cache) ---
-type TelemetryResult =
-  | { hasSei: true; frameTimesMs: number[]; frames: TelemetryData["frames"] }
-  | { hasSei: false };
-
-const TELEMETRY_CACHE_MAX = 24;
-const pendingTelemetry = new SharedDownload<TelemetryResult>();
-const telemetryReaders = new WorkPool(2, 6);
-const telemetryCache = new Map<string, TelemetryResult>();
-const NO_SEI: TelemetryResult = { hasSei: false };
-
-function telemetryCacheSet(key: string, value: TelemetryResult): void {
-  // LRU eviction: Map preserves insertion order, delete oldest if at capacity
-  if (telemetryCache.size >= TELEMETRY_CACHE_MAX) {
-    const oldest = telemetryCache.keys().next().value!;
-    telemetryCache.delete(oldest);
-  }
-  telemetryCache.set(key, value);
-}
+const drivingData = new DrivingData(drive);
 
 app.get("/api/video/:type/:eventId/:segment/telemetry", async (c) => {
   c.header("Cache-Control", "no-cache");
   const { type, eventId, segment } = c.req.param();
   let camera = c.req.query("camera");
+  const refresh = c.req.query("refresh");
+  if (refresh !== undefined && refresh !== "1") return c.json({ error: "Invalid refresh flag" }, 400);
   if (!validMedia(type, eventId, segment, camera ?? "front")) {
     return c.json({ error: "Invalid params" }, 400);
   }
@@ -358,42 +340,8 @@ app.get("/api/video/:type/:eventId/:segment/telemetry", async (c) => {
   }
   const source = await library.findClipSource(type, eventId, segment, camera);
   if (!source) return c.json({ error: "Video source not found" }, 404);
-  if (source.sizeBytes && source.sizeBytes > MAX_TELEMETRY_BYTES) {
-    return c.json({ error: "Video exceeds the driving data size limit" }, 413);
-  }
-  const cacheKey = drive.streamSource(source).identity;
-  const cached = telemetryCache.get(cacheKey);
-  if (cached) {
-    telemetryCache.delete(cacheKey);
-    telemetryCache.set(cacheKey, cached);
-    return c.json(cached);
-  }
-
   try {
-    const result = await pendingTelemetry.run(cacheKey, c.req.raw.signal, async (signal) => {
-      const release = await telemetryReaders.acquire({ signal });
-      if (!release) throw new HTTPException(503, { message: "Driving data is busy. Retry shortly." });
-      try {
-        signal.throwIfAborted();
-        const endRead = timeDrive("movie-read");
-        const movie = await drive.fetchSource(source, signal).then(async (res) => {
-          if (!res.ok) {
-            await res.body?.cancel();
-            throw new Error(`Cannot read video for vehicle data: HTTP ${res.status}`);
-          }
-          return readVideo(res);
-        }).finally(endRead);
-        const data = await extractTelemetryFromBuffer(movie);
-        const value: TelemetryResult = data
-          ? { hasSei: true, frameTimesMs: data.frameTimesMs, frames: data.frames }
-          : NO_SEI;
-        telemetryCacheSet(cacheKey, value);
-        return value;
-      } finally {
-        release();
-      }
-    });
-    return c.json(result);
+    return c.json(await drivingData.read(source, c.req.raw.signal, refresh === "1"));
   } catch (error) {
     if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
@@ -412,8 +360,10 @@ async function prepareVideo(type: EventType, eventId: string, segment: string, c
   if (!source.sizeBytes || !Number.isSafeInteger(source.sizeBytes) || source.sizeBytes < 0) {
     throw new HTTPException(502, { res: Response.json({ error: "Video size is missing or invalid" }, { status: 502 }) });
   }
+  const stream = drive.streamSource(source);
+  const observe = camera === "front" && hasSourceRevision(source) ? drivingData.observe(stream.identity, source.sizeBytes) : undefined;
   return ensureHlsSegments(
-    { ...drive.streamSource(source), sizeBytes: source.sizeBytes },
+    { ...stream, sizeBytes: source.sizeBytes, observe },
     type, eventId, segment, camera, target,
   );
 }

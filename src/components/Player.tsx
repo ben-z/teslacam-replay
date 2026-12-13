@@ -12,7 +12,7 @@ import { DrivingDataPanel } from "./DrivingDataPanel";
 import { hasReachedPlaybackEnd, playbackBoundary, playbackParticipants, playbackTimeline, recordingWallTimeMs, recordingClockAt, recordingTimeCandidates, formatUtcOffset, type CompletedDurations } from "../playback";
 import { RecordingNavigation } from "./RecordingNavigation";
 import { PlayerShortcuts } from "./PlayerShortcuts";
-import { GridQuality, readGridQuality } from "./GridQuality";
+import { GridQuality, useGridQuality } from "./GridQuality";
 import { formatPlaybackTime as formatTime, RECORDING_NAVIGATION } from "../recordingNavigation";
 import "./Player.css";
 
@@ -60,7 +60,8 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
   const recordingTitleRef = useRef<HTMLHeadingElement>(null);
   const [dismissedNotice, setDismissedNotice] = useState<string>();
   const [layout, setLayout] = useState<Layout>("focus");
-  const [saveData, setSaveData] = useState(readGridQuality);
+  const [saveData, setSaveData] = useGridQuality();
+  const qualityControl = useRef<HTMLSelectElement>(null);
   const preview = layout === "grid" && saveData;
   const [focusCamera, setFocusCamera] = useState<CameraAngle>("front");
   const [isPlaying, setIsPlaying] = useState(false);
@@ -101,7 +102,6 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
   const [recovery, setRecovery] = useState<"buffering" | "limited" | null>(null);
   const displayTimeRef = useRef(0);
   const segmentLoadingRef = useRef(false);
-  const canplayCleanupRef = useRef<(() => void) | null>(null);
   const segmentOffsetsRef = useRef<number[]>([0]);
   const bufferingCamerasRef = useRef<Set<CameraAngle>>(new Set());
   const videoErrorsRef = useRef<Set<CameraAngle>>(new Set());
@@ -212,8 +212,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     setVideoErrors(errors);
     streams.release(cam);
     if (participantCamerasRef.current.length > 0 && participantCamerasRef.current.every((camera) => errors.has(camera))) {
-      canplayCleanupRef.current?.();
-      canplayCleanupRef.current = null;
+      streams.cancelStart();
       segmentLoadingRef.current = false;
       setSegmentLoading(false);
       isPlayingRef.current = false;
@@ -473,8 +472,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       const changedQuality = loadedParticipantsRef.current.preview !== selection.preview;
       loadedParticipantsRef.current = { key: `${eventKey}/${seg.timestamp}/${participants.join(",")}`, preview: selection.preview };
 
-      canplayCleanupRef.current?.();
-      canplayCleanupRef.current = null;
+      streams.cancelStart();
       if (newSegment || changedQuality) {
         videoErrorsRef.current = new Set();
         setVideoErrors(videoErrorsRef.current);
@@ -502,13 +500,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
         return;
       }
 
-      let readyFired = false;
-      const cleanups: (() => void)[] = [];
       const onReady = () => {
-        if (readyFired) return;
-        readyFired = true;
-        cleanups.forEach((cleanup) => cleanup());
-        canplayCleanupRef.current = null;
         setSegmentLoading(false);
         segmentLoadingRef.current = false;
         const localTime = displayTimeRef.current - segmentOffsetsRef.current[idx];
@@ -534,8 +526,6 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
         if (!sameSource) {
           attachHls(camera, seg.timestamp, cameraTime);
         }
-        const cleanup = streams.whenReady(camera, onReady);
-        if (cleanup) cleanups.push(cleanup);
         if (Math.abs(video.currentTime - cameraTime) > (sameSource ? SYNC_THRESHOLD : 0)) video.currentTime = cameraTime;
         video.playbackRate = sync.rate;
         if (sameSource && streams.ready(camera)) {
@@ -548,8 +538,8 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
           }
         }
       }
-      canplayCleanupRef.current = () => cleanups.forEach((cleanup) => cleanup());
       if (bufferedAtPosition) onReady();
+      else streams.whenReady(playable, changedQuality && isPlayingRef.current && playable.length > 1, onReady);
     },
     [event.clips, eventKey, allEventCameras, needsPlaylist, attachHls, playCamera, clearBuffering, sync, streams]
   );
@@ -778,12 +768,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
   }, [layout, focusCamera, preview, event.clips, eventKey, loadSegment]);
 
   // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      canplayCleanupRef.current?.();
-      streams.clear();
-    };
-  }, [streams]);
+  useEffect(() => () => streams.clear(), [streams]);
 
   function stepSegment(direction: -1 | 1) {
     const index = segmentIdxRef.current + direction;
@@ -963,7 +948,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
         </label>
       )}
       {allEventCameras.length > 0 && layout === "grid" && (
-        <GridQuality preview={preview} onChange={setSaveData} />
+        <GridQuality ref={qualityControl} preview={preview} onChange={setSaveData} />
       )}
       <PlayerShortcuts available={allEventCameras.length > 0} onKey={handleShortcut} />
     </header>
@@ -1081,6 +1066,13 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
           <div className="player-sync-status" role="status" data-recovery={recovery}>
             <span>{recovery === "buffering" ? "Buffering cameras…" : "1× to keep cameras in sync"}</span>
             <button type="button" onClick={() => changeRate(playbackRate)}>Retry {playbackRate}×</button>
+            {!preview && (
+              <button type="button" title="Lower Grid resolution to reduce data use and decoding load. Focus keeps standard quality."
+                onClick={() => {
+                  setSaveData(true);
+                  qualityControl.current?.focus({ preventScroll: true });
+                }}>Try Data saver</button>
+            )}
           </div>
         )}
         {selectedCameraMissing && (
