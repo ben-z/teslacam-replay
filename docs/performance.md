@@ -216,9 +216,15 @@ network, device, cache ages and recording mix.
 4. Monitor writable cache space. At most eight FFmpeg conversions and two
    driving data reads run concurrently. Completed HLS outputs use a
    least-recently-used budget. In-progress files, other encoding profiles
-   and capture-time metadata require additional space. A production pod
-   replacement starts with an empty server cache. Browser snapshots can
+   and disk-based capture times require additional space. A production pod
+   replacement starts with an empty media cache. Browser snapshots can
    still be revalidated without rereading video headers.
+   During rolling updates the new pod can also retrieve up to 16,384
+   encrypted capture-time records (832 KiB) from the old pod. The app
+   checks the current file ID, modification time, size and checksum when
+   available. A changed or unrecognized revision requires reading its
+   MP4 again. This cache does not replace the Drive listing. It also
+   cannot survive the loss of all replicas.
    The same work queue implementation handles each resource independently.
    A pending driving data request leaves its queue when its last viewer
    disconnects. Event headers take priority over queued bulk Recent reads.
@@ -338,6 +344,9 @@ of the preceding Data saver conversions.
   started and the longest completed call. The range counters give the
   number of uncached movie clocks probed and total range bytes requested.
   Compare header calls with those clocks to measure extra round trips.
+  `inheritedClocks` and `localClocks` count successful lookups in the
+  rolling deployment cache by origin. A scan that already has the clock
+  in a complete day snapshot can skip this cache altogether.
   Within `list-page` and `header`, the `list-wait` and `header-wait`
   intervals end when the proxy supplies HTTP response headers. The list
   proxy fetches and decodes its upstream page before sending those headers.

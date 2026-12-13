@@ -130,6 +130,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   vi.stubEnv("GDRIVE_BASE_URL", "http://drive.test");
   vi.stubEnv("APP_ORIGIN", undefined);
+  vi.stubEnv("CLOCK_HANDOFF_ORIGIN", undefined);
   vi.stubEnv("GDRIVE_EVENT_ORDER_BY", undefined);
   for (const name of ["GDRIVE_USER", "GDRIVE_PASS", "BASIC_AUTH_USER", "BASIC_AUTH_PASSWORD", "SERVE_FRONTEND"]) {
     vi.stubEnv(name, "");
@@ -183,6 +184,56 @@ function hls(segment: string, camera: string): string {
 describe("conditional archive days", () => {
   const date = "2026-10-02";
   const id = date + "_10-00-00";
+
+  it("keeps a rolling replacement's clock cache opt-in and read-only", async () => {
+    await start();
+    expect((await request("/api/clock-cache/v1")).status).toBe(404);
+  });
+
+  it("checks the new Drive listing and carries over only unchanged clocks across a rollout", async () => {
+    const peer = "http://teslacam-replay";
+    const cachePath = "/api/clock-cache/v1";
+    vi.stubEnv("CLOCK_HANDOFF_ORIGIN", peer);
+    vi.stubEnv("APP_ORIGIN", "https://viewer.test");
+    provider.add("RecentClips/" + date, true);
+    const first = provider.add(`RecentClips/${date}/${id}-front.mp4`);
+    const second = provider.add(`RecentClips/${date}/${date}_10-01-00-front.mp4`);
+    const removed = `RecentClips/${date}/${date}_10-02-00-front.mp4`;
+    provider.add(removed);
+    first.resourceKey = "private-key";
+    const day = "/api/archive/RecentClips/" + date;
+    await start(); // An older pod with no snapshot must not prevent startup.
+    expect((await request(day)).status).toBe(200);
+    expect((await request(cachePath, { method: "POST" })).status).toBe(404);
+    expect((await request(cachePath, { headers: { Origin: "https://other.test" } })).status).toBe(403);
+    const snapshot = await request(cachePath);
+    expect(snapshot.headers.get("Cache-Control")).toContain("no-store");
+    const content = Buffer.from(await snapshot.clone().arrayBuffer());
+    expect(content.length).toBeGreaterThan(0);
+    expect(content.toString()).not.toMatch(/private-key|drive\.test|file-\d|2026-10/);
+    expect(content.includes(Buffer.from(String(provider.captureTimes.get(first.id))))).toBe(false);
+
+    provider.remove(removed);
+    second.md5Checksum = "replacement";
+    const changed = provider.captureTimes.get(second.id)! + 2000;
+    provider.captureTimes.set(second.id, changed);
+    provider.headerReads.length = 0;
+    provider.requests.length = 0;
+    vi.resetModules();
+    serve.mockClear();
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) =>
+      String(input) === peer + cachePath ? snapshot : provider.fetch(input, init));
+    vi.stubGlobal("fetch", fetch);
+    await start();
+    expect(fetch).toHaveBeenCalledWith(new URL(peer + cachePath), expect.objectContaining({ redirect: "error" }));
+    const response = await request(day);
+    expect(response.headers.get("Server-Timing")).toContain("inherited=1 local=0");
+    const { events } = await response.json();
+    expect(events.flatMap((entry: { clips: unknown[] }) => entry.clips).map((clip: { captureTimeMs: number }) => clip.captureTimeMs))
+      .toEqual([provider.captureTimes.get(first.id), changed]);
+    expect(provider.headerReads.length).toBeGreaterThan(0);
+    expect(provider.headerReads.every((read) => read.url.pathname.includes(`/${second.id}/`))).toBe(true);
+  });
   it("offers only recent, complete days from the existing index with public fields and no upstream work", async () => {
     const type = "SavedClips";
     provider.add(type, true);

@@ -15,6 +15,7 @@ import { Readable } from "stream";
 import { getEventThumbnail, type DashcamEvent, type EventType } from "./scan.js";
 import { createRecordingLibrary, EVENT_FOLDER_PATTERN } from "./recording-library.js";
 import { DrivingData } from "./driving-data.js";
+import { CLOCK_PATH, ClockHandoff } from "./clock-handoff.js";
 import { ensureHlsSegments, hlsManifestPath, hlsCacheDir, touchHlsCache } from "./hls.js";
 import { createGDriveLiteFromEnv, type DriveThumbnailSource } from "./gdrive-lite.js";
 import { basicAuthConfigFromEnv, isBasicAuthAuthorized } from "./basic-auth.js";
@@ -31,7 +32,9 @@ if (appOrigin !== undefined) {
   }
 }
 
-const drive = createGDriveLiteFromEnv();
+const clockPeer = process.env.CLOCK_HANDOFF_ORIGIN;
+const clocks = clockPeer ? new ClockHandoff() : undefined;
+const drive = createGDriveLiteFromEnv(clocks);
 
 async function verifyDrive(): Promise<void> {
   try {
@@ -51,7 +54,7 @@ async function verifyDrive(): Promise<void> {
   }
 }
 
-await verifyDrive();
+await Promise.all([verifyDrive(), clockPeer && clocks?.restore(clockPeer)]);
 
 const app = new Hono();
 const basicAuth = basicAuthConfigFromEnv();
@@ -139,6 +142,9 @@ app.use("/api/*", async (c, next) => {
   await timing.run(next);
   c.header("Server-Timing", timing.header());
 });
+// A rolling replacement reads only the bounded binary snapshot, never
+// a video, Drive reference, plaintext timestamp or session credential.
+if (clocks) app.get(CLOCK_PATH, () => clocks.snapshot());
 app.use("*", compress());
 
 const EVENT_PAGE_SIZE = positiveInt(process.env.EVENT_PAGE_SIZE, 48);

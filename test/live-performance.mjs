@@ -90,6 +90,14 @@ function resources(mediaOnly) {
         }
         continue;
       }
+      if (metric.name === "clocks") {
+        const hits = /^inherited=(\d+) local=(\d+)$/.exec(metric.description);
+        if (hits) {
+          values.inheritedClocks = Number(hits[1]);
+          values.localClocks = Number(hits[2]);
+        }
+        continue;
+      }
       if (metric.name === "ranges") {
         const range = /^clocks=(\d+) bytes=(\d+)$/.exec(metric.description);
         if (range) {

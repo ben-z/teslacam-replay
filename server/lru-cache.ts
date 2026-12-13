@@ -2,6 +2,10 @@
  * pending work, which has a different lifetime and cancellation policy. */
 export class LruCache<T extends {}> {
   private readonly values = new Map<string, T>();
+
+  completed() {
+    return this.values.values();
+  }
   private used = 0;
 
   constructor(

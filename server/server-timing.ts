@@ -68,10 +68,17 @@ export class RequestTiming {
   private readonly gateway = new Map<GatewayOperation, GatewayActivity>();
   private clocks = 0;
   private headerBytes = 0;
+  private inheritedClocks = 0;
+  private localClocks = 0;
 
   countHeaderRange(bytes: number, first: boolean) {
     this.headerBytes += bytes;
     if (first) this.clocks++;
+  }
+
+  countClockHit(inherited: boolean) {
+    if (inherited) this.inheritedClocks++;
+    else this.localClocks++;
   }
 
   recordGateway(operation: GatewayOperation, response: Response) {
@@ -112,6 +119,9 @@ export class RequestTiming {
       entries.push(`${key};dur=${activity.duration(now).toFixed(1)};desc="${description}"`);
     }
     if (this.headerBytes) entries.push(`ranges;desc="clocks=${this.clocks} bytes=${this.headerBytes}"`);
+    if (this.inheritedClocks || this.localClocks) {
+      entries.push(`clocks;desc="inherited=${this.inheritedClocks} local=${this.localClocks}"`);
+    }
     for (const [name, activity] of this.gateway) entries.push(activity.header(name));
     return entries.join(", ");
   }
@@ -123,6 +133,10 @@ export function timeDrive(operation: Operation) {
 
 export function countHeaderRange(bytes: number, first: boolean) {
   requests.getStore()?.countHeaderRange(bytes, first);
+}
+
+export function countClockHit(inherited: boolean) {
+  requests.getStore()?.countClockHit(inherited);
 }
 
 export function recordGateway(operation: GatewayOperation, response: Response) {
