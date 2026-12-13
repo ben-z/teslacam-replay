@@ -4,7 +4,7 @@ import { hlsManifestUrl } from "../api";
 import { prepareNextClip } from "../clipPrefetch";
 import type { DashcamEvent, CameraAngle } from "../types";
 import { ALL_CAMERAS, CAMERA_LABELS, formatReason } from "../types";
-import { CameraSync, cameraSeekTime, SYNC_THRESHOLD } from "../cameraSync";
+import { CameraSync, cameraSeekTime, lowOnData, SYNC_THRESHOLD } from "../cameraSync";
 import { usePlaybackState } from "../usePlaybackState";
 import { useTelemetry } from "../useTelemetry";
 import { TelemetryOverlay } from "./TelemetryOverlay";
@@ -192,7 +192,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
     if (participantCamerasRef.current.length > 0 && participantCamerasRef.current.every((camera) => live.current.videoErrors.has(camera))) {
       streams.cancelStart();
       update({ segmentLoading: false, isPlaying: false });
-      videoElsRef.current.forEach((video) => video.pause());
+      streams.pause();
     }
   }, [clearBuffering, streams]);
 
@@ -218,7 +218,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
       if (source.lastPlay !== attempt || streams.get(camera) !== source ||
           sync.holding || !live.current.isPlaying || !participantCamerasRef.current.includes(camera)) return;
       update({ isPlaying: false });
-      videoElsRef.current.forEach((element) => element.pause());
+      streams.pause();
       setPlayerError(`Playback could not start: ${error instanceof Error ? error.message : String(error)}`);
     });
   }, [sync, streams]);
@@ -329,7 +329,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
   }, []);
 
   const synchronize = useCallback(() => {
-    if (live.current.segmentLoading) return;
+    if (!live.current.isPlaying || live.current.segmentLoading) return;
 
     const segOff = segmentOffsetsRef.current[live.current.segmentIdx] || 0;
     const active = participantCamerasRef.current;
@@ -337,7 +337,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
     const errors = live.current.videoErrors;
     const buffering = live.current.bufferingCameras;
     const playable = active.filter((cam) => !errors.has(cam));
-    if (live.current.isPlaying && active.length > 0 && playable.length === 0) {
+    if (active.length > 0 && playable.length === 0) {
       update({ isPlaying: false });
       return;
     }
@@ -352,29 +352,18 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
     const leader = samplePlayback(segOff, boundary);
 
     const now = performance.now();
-    if (live.current.isPlaying) {
-      const videos = playable.map((camera) => videoElsRef.current.get(camera))
-        .filter((video): video is HTMLVideoElement => Boolean(video?.currentSrc && !video.ended &&
-          (sync.holding || (!video.paused && video.readyState >= 2))));
-      const previous = sync.rate;
-      const holding = sync.holding;
-      sync.pace(videos, playbackRate, now, playable.length);
-      if (previous !== sync.rate || holding !== sync.holding) {
-        setRecovery(sync.holding ? "buffering" : sync.rate !== playbackRate ? "limited" : null);
-      }
-      if (sync.holding) {
-        if (!holding) {
-          const local = live.current.displayTime - segOff;
-          for (const video of videos) {
-            video.pause();
-            video.playbackRate = sync.rate;
-            if (!video.seeking && Math.abs(video.currentTime - local) > SYNC_THRESHOLD) {
-              video.currentTime = Math.min(local, Number.isFinite(video.duration) ? video.duration : Infinity);
-            }
-          }
-        }
-        return;
-      }
+    const videos = playable.map((camera) => videoElsRef.current.get(camera))
+      .filter((video): video is HTMLVideoElement => Boolean(video?.currentSrc && !video.ended &&
+        (sync.holding || (!video.paused && video.readyState >= 2))));
+    const previous = sync.rate;
+    const holding = sync.holding;
+    sync.pace(videos, playbackRate, now, playable.length);
+    if (previous !== sync.rate || holding !== sync.holding) {
+      setRecovery(sync.holding ? "buffering" : sync.rate !== playbackRate ? "limited" : null);
+    }
+    if (sync.holding) {
+      if (!holding) streams.pause({ position: live.current.displayTime - segOff, rate: sync.rate });
+      return;
     }
 
     // Correct each camera independently. On a loaded grid a seek can take
@@ -388,27 +377,30 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
       // Skip videos past their data range (short cameras)
       if (v.ended || (isFinite(v.duration) && expectedLocal > v.duration + 0.5)) continue;
       // Resume videos that should be playing but got paused (e.g., ended then seeked)
-      if (live.current.isPlaying && v.paused && !buffering.has(cam)) {
+      if (v.paused && !buffering.has(cam)) {
+        v.playbackRate = sync.rate;
         playCamera(cam, v);
       }
       if (finishingLastSegment || v.readyState < 2 || buffering.has(cam)) continue;
+      // If every decoder is waiting, the last sample is stale. A seek
+      // back to that timestamp would interrupt the decoder trying to catch up.
+      if (!leader) continue;
       const source = streams.get(cam);
       const duration = source && completedDurationsRef.current[source.timestamp]?.[cam];
-      sync.correct(v, expectedLocal, duration, leader !== undefined && cam !== leader, now);
+      sync.correct(v, expectedLocal, duration, cam !== leader, now);
     }
 
     // Auto-advance at the next clip's recorded time.
-    if (live.current.isPlaying) {
-      if (nextStart !== null && boundary !== null && live.current.displayTime >= boundary) {
-        advanceSegmentRef.current();
-      }
+    if (nextStart !== null && boundary !== null && live.current.displayTime >= boundary) {
+      advanceSegmentRef.current();
     }
   }, [advanceIfEnded, samplePlayback, playCamera, sync, playbackRate, streams]);
 
   useEffect(() => {
+    if (!isPlaying || segmentLoading) return;
     const interval = setInterval(synchronize, SYNC_INTERVAL);
     return () => clearInterval(interval);
-  }, [synchronize]);
+  }, [isPlaying, segmentLoading, synchronize]);
 
   const needsPlaylist = useCallback((camera: CameraAngle, position: number) => {
     const source = streams.get(camera);
@@ -489,7 +481,10 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
         }
       }
       if (bufferedAtPosition) onReady();
-      else streams.whenReady(playable, changedQuality && live.current.isPlaying && playable.length > 1, onReady);
+      else {
+        const together = changedQuality && live.current.isPlaying && playable.length > 1;
+        streams.whenReady(playable, together ? "switch" : "first", onReady);
+      }
     },
     [event.clips, eventKey, allEventCameras, needsPlaylist, attachHls, playCamera, clearBuffering, sync, streams]
   );
@@ -499,11 +494,11 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
     const nextIdx = live.current.segmentIdx + 1;
     if (nextIdx >= event.clips.length) {
       update({ isPlaying: false });
-      videoElsRef.current.forEach((video) => video.pause());
+      streams.pause();
       return;
     }
     loadSegment(nextIdx, 0, true);
-  }, [event.clips.length, loadSegment]);
+  }, [event.clips.length, loadSegment, streams]);
   advanceSegmentRef.current = advanceSegment;
 
   // Seek to global time
@@ -524,7 +519,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
         : null;
       if (boundary !== null && clamped === boundary) {
         update({ isPlaying: false });
-        videoElsRef.current.forEach((video) => video.pause());
+        streams.pause();
       }
       const localTime = clamped - offsets[newSegIdx];
       setSeekTarget({ time: clamped });
@@ -544,7 +539,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
         });
       }
     },
-    [event, eventKey, loadSegment, totalDuration, playCamera, needsPlaylist, onPosition]
+    [event, eventKey, loadSegment, totalDuration, playCamera, needsPlaylist, onPosition, streams]
   );
 
   // An explicit seek can precede the final playlist becoming complete.
@@ -597,7 +592,9 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
       const position = currentPosition();
       onPosition?.(event, position);
       update({ isPlaying: false });
-      videoElsRef.current.forEach((v) => v.pause());
+      // Align once at the captured moment. Older decoders can land on
+      // a nearby frame, and continuous correction would seek forever.
+      streams.pause({ position: position - segmentOffsetsRef.current[live.current.segmentIdx], rate: playbackRate });
     } else {
       setPlayerError(null);
       const atLastSegment = live.current.segmentIdx === event.clips.length - 1;
@@ -609,13 +606,22 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
         || (completedEnd !== null && live.current.displayTime >= completedEnd);
       if (atLastSegment && atAvailableEnd) seekTo(0);
       update({ isPlaying: true });
-      videoElsRef.current.forEach((v, cam) => {
-        if (!participantCamerasRef.current.includes(cam) || live.current.videoErrors.has(cam) || !v.currentSrc) return;
+      const start = () => videoElsRef.current.forEach((v, cam) => {
+        if (!participantCamerasRef.current.includes(cam) || live.current.videoErrors.has(cam) || !v.currentSrc || !v.paused) return;
         v.playbackRate = sync.rate;
         playCamera(cam, v);
       });
+      if (playbackRate > 1 && !live.current.segmentLoading && streams.needsRefill(playable)) {
+        update({ segmentLoading: true });
+        streams.whenReady(playable, "refill", () => {
+          update({ segmentLoading: false });
+          if (live.current.isPlaying) start();
+        });
+      } else {
+        start();
+      }
     }
-  }, [event, seekTo, playCamera, currentPosition, sync, onPosition]);
+  }, [event, seekTo, playCamera, currentPosition, sync, onPosition, streams, playbackRate]);
 
   useEffect(() => {
     if (finalDurationKnown && live.current.displayTime > totalDuration) {
@@ -989,9 +995,10 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
                 onEnded={() => handleEnded(cam)}
                 onWaiting={({ currentTarget }) => {
                   handleWaiting(cam);
-                  // A stalled grid can drift by 400 ms at 2× before the next tick.
-                  if (live.current.isPlaying && !sync.holding && !currentTarget.seeking && !currentTarget.paused &&
-                    participantCamerasRef.current.length > 1) synchronize();
+                  // Check imminent underruns immediately. A burst of decoder
+                  // events must not split one frame sample into many tiny ones.
+                  if (live.current.isPlaying && !sync.holding && !currentTarget.paused &&
+                    participantCamerasRef.current.length > 1 && lowOnData(currentTarget)) synchronize();
                 }}
                 onLoadedData={() => handleMediaReady(cam)}
                 onCanPlay={() => handleMediaReady(cam)}

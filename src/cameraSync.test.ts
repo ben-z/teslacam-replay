@@ -60,6 +60,25 @@ describe("multi-camera recovery", () => {
     }
   });
 
+  it("uses the normal buffer target as soon as the 2× retry window expires", () => {
+    const { sync, cameras } = grid();
+    for (const camera of cameras) {
+      camera.readyState = 2;
+      camera.buffered.end = () => 1.03;
+    }
+    sync.pace(cameras, 2, 200);
+    expect(sync.holding).toBe(true);
+    for (const camera of cameras) {
+      camera.readyState = 4;
+      camera.buffered.end = () => 1.6;
+    }
+    sync.pace(cameras, 2, 600);
+    expect(sync.holding).toBe(true);
+    sync.pace(cameras, 2, 900);
+    expect(sync.holding).toBe(false);
+    expect(sync.rate).toBe(1);
+  });
+
   it("keeps selected speed through frame drops while playback stays aligned", () => {
     const { sync, cameras } = grid();
     cameras[0].currentTime += 0.09;
@@ -198,6 +217,20 @@ describe("multi-camera recovery", () => {
       expect(sync.holding).toBe(false);
       expect(sync.rate).toBe(focus ? 2 : 0.5);
     }
+  });
+
+  it("closes a quarter-second gap at normal speed without a decoder seek", () => {
+    const sync = new CameraSync();
+    const rear = video();
+    sync.correct(rear, 1.25, 60, true, 200);
+    expect(rear.playbackRate).toBe(1.25);
+    expect(rear.currentTime).toBe(1);
+    rear.currentTime = 2.25;
+    sync.correct(rear, 2.25, 60, true, 1200);
+    expect(rear.playbackRate).toBe(1);
+    sync.correct(rear, 2, 60, true, 1400);
+    expect(rear.playbackRate).toBe(0.75);
+    expect(rear.currentTime).toBe(2.25);
   });
 
   it("bounds repeated decoder seeks without delaying paused or explicit seeks", () => {

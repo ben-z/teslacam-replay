@@ -187,6 +187,10 @@ network, device, cache ages and recording mix.
    recovery of a failed camera. Repeat in WebKit and Firefox using the
    [browser test instructions](../README.md#verification) when changing the
    synchronization loop. Some decoders stall on every playback rate change.
+   If two or more Data saver cameras have less than 1.5 seconds of video
+   when starting above 1×, the player gives the group up to 750 ms to
+   fill their buffers together. HLS.js requests the next fragment directly.
+   Normal speed and a single slow angle start immediately.
    When multiple angles run out of data or repeated frame drops cause drift
    at high speed, Grid can hold for up to 1.5 seconds to refill buffers. It
    reports the temporary 1× rate. After brief starvation it retries the
@@ -194,21 +198,31 @@ network, device, cache ages and recording mix.
    slower refills or another stall require eight seconds without further
    pressure before retrying. If several angles exhaust their buffers again at
    1×, Grid can hold for up to 800 ms with at least that much playback
-   time between holds. A waiting event can trigger a check immediately.
+   time between holds. A waiting event with a low buffer checks for a
+   stall immediately. The regular sample measures decoder pressure so
+   a burst of waiting events cannot repeatedly reset the drop count.
+   The high-speed retry requires 1.5 seconds of buffered playback. After
+   its window closes, 400 ms is enough to resume at 1×.
+   A group pause covers all attached cameras, including ones seeking
+   with no decoded frames. An explicit pause aligns the cameras once,
+   then stops the synchronization timer. A browser that can only seek to
+   a nearby frame can stay on that frame without repeatedly seeking.
    Pause, Focus and speed changes cancel recovery.
-   When the lowest camera buffer has less than two seconds, HLS.js
-   requests more footage for an angle only while its buffer is within
+   When the lowest camera buffer has less than two seconds for Standard
+   or one second for Data saver, HLS.js requests more footage for an angle only while its buffer is within
    650 ms of the lowest one. This gives a large Front fragment time to
    download before smaller cameras fetch several fragments ahead. A
    request already in progress can exceed this margin. An empty camera
    can always request its next fragment.
 
    Grid defaults to Auto. Before opening four or more cameras, the
-   HLS.js player checks the two most recent Focus transfers of at least
-   half a second of footage. If both took at least half the playback
-   budget at the selected speed, Auto starts with Data saver. The budget
-   excludes the wait for the first byte. With less evidence or native
-   HLS it starts with Standard. In either case, after 700 ms of continuous
+   HLS.js player checks the last three Focus transfers covering at
+   least half a second of footage each. If two used at least twice a
+   single camera’s equal share of playback time at the selected speed,
+   Auto starts with Data saver. For six cameras this means a third of
+   the available time. The budget excludes the wait for the first byte.
+   With less evidence or native HLS it starts with Standard. In either
+   case, after 700 ms of continuous
    multi-camera recovery, Auto can switch to Data saver. A failed
    conversion returns it to Standard for this recording. Focus always
    uses Standard. A viewer can override Auto in the quality selector or
@@ -241,17 +255,6 @@ network, device, cache ages and recording mix.
    the current position. Explicit choices last for the tab. Automatic
    decisions stay within one recording. Both are independent of the
    browser's Data Saver connection flag.
-
-   When a Data saver seek lands less than 600 ms from a fragment boundary,
-   HLS.js can run out of frames before the next response arrives. On a
-   completed playlist, prepare just the next fragment in parallel at low
-   priority. The server's encoder queue favors visible frames. The browser
-   passes the received bytes to one HLS.js request via a temporary blob URL
-   because some browsers otherwise download the fragment twice. Failure or
-   a five-second timeout leaves the original URL available. Changing the
-   camera or returning to Focus cancels the request. This can increase the
-   time to the first picture when conversion is cold. Native HLS, growing
-   playlists and devices indicating Data Saver or 2G skip this work.
 
    Near the end of a clip, the browser can prepare the following clip's
    playlist and first immutable chunk at low priority. It only prepares
@@ -416,9 +419,13 @@ counts, file counts and local hits before interpreting timing changes.
   `activeMbps` is payload throughput during those intervals. It excludes
   browser hits and gaps between downloads, so it can exceed sustained
   playback throughput. `previewChunks` and `previewBytes` count only
-  Data saver transfers.
+  Data saver transfers. For newly converted Front fragments (`frontNew`),
+  compare median end-to-end request time (`frontDelivery`) with queue and
+  conversion medians (`frontQueue`, `frontEncode`). One second of footage
+  must arrive in about 500 ms to sustain 2× without a head start.
   `movies` and `previewMovies` count manifest responses reporting a
   source open. Check upstream logs for the actual number of range reads.
+  `filling` counts samples with all cameras paused while loading.
   `limited` counts samples showing the recovery message, including
   `holding` samples spent waiting for a refill. `rateMet` is
   one if no recovery was needed and the slowest camera sustained at least

@@ -22,6 +22,14 @@ export function bufferedAhead({ currentTime, buffered }: Pick<Video, "currentTim
   return 0;
 }
 
+// A decoder can report "waiting" while it still has seconds of data.
+// Ignore pending seeks, slow starts and the tail of a complete file.
+export function lowOnData(video: Video) {
+  if (video.seeking || video.readyState < 2) return false;
+  if (Number.isFinite(video.duration) && video.duration - video.currentTime < 0.5) return false;
+  return Boolean(video.buffered.length || video.readyState < 3) && bufferedAhead(video) < 0.2;
+}
+
 export function cameraSeekTime(time: number, completedDuration: number | undefined): number {
   const nonnegative = Math.max(0, time);
   return completedDuration === undefined ? nonnegative : Math.min(nonnegative, completedDuration);
@@ -36,7 +44,6 @@ export class CameraSync {
   private fastResumeBy = 0;
   private resumeBy = 0;
   private refillAfter = 0;
-  private minimumBuffer = 1.5;
 
   get holding() {
     return this.resumeBy > 0;
@@ -62,13 +69,15 @@ export class CameraSync {
       return;
     }
     if (this.holding) {
-      if (now >= this.resumeBy || videos.every((v) => !v.seeking && v.readyState >= 3 && bufferedAhead(v) >= this.minimumBuffer)) {
+      const fast = this.fastResumeBy > 0 && now <= this.fastResumeBy && videos.length === participants;
+      // A prompt retry at high speed needs more runway than resuming
+      // at 1×. Stop waiting for that extra data once the retry expires.
+      const minimumBuffer = fast ? 1.5 : 0.4;
+      if (now >= this.resumeBy || videos.every((v) => !v.seeking && v.readyState >= 3 && bufferedAhead(v) >= minimumBuffer)) {
         // A seek near the end of a fragment can starve a fast connection
         // briefly. If every buffer refilled quickly, try the selected rate
         // immediately. Another stall within the recovery window stays at 1×.
-        if (this.fastResumeBy > 0 && now <= this.fastResumeBy && videos.length === participants) {
-          this.rate = requested;
-        }
+        if (fast) this.rate = requested;
         this.fastResumeBy = 0;
         this.resumeBy = 0;
         this.refillAfter = now + REFILL_MS;
@@ -97,11 +106,7 @@ export class CameraSync {
       if (video.seeking) continue;
       earliest = Math.min(earliest, video.currentTime);
       latest = Math.max(latest, video.currentTime);
-      // The last frames of a complete file do not need more data. A
-      // camera just attaching or seeking has no meaningful buffer yet.
-      const ending = Number.isFinite(video.duration) && video.duration - video.currentTime < 0.5;
-      if (!ending && video.readyState >= 2 &&
-        (video.buffered.length || video.readyState < 3) && bufferedAhead(video) < 0.2) {
+      if (lowOnData(video)) {
         starved++;
         stalled ||= video.readyState < 3;
       }
@@ -116,12 +121,10 @@ export class CameraSync {
       if (this.rate > 1) {
         this.fastResumeBy = !strained && now >= this.recoverAt ? now + FAST_REFILL_MS : 0;
         this.resumeBy = now + BUFFER_HOLD_MS;
-        this.minimumBuffer = 1.5;
       } else if (starved >= 2 && stalled && now >= this.refillAfter) {
         // A slow connection can empty the grid again even at 1×. Leave
         // at least as much time for playback as for each additional hold.
         this.resumeBy = now + REFILL_MS;
-        this.minimumBuffer = 0.4;
       }
       this.recoverAt = now + RECOVERY_MS;
       this.rate = 1;
@@ -137,7 +140,10 @@ export class CameraSync {
     const cooling = !video.paused && now - (this.lastSeek.get(video) ?? -Infinity) < CORRECTION_COOLDOWN_MS;
     const adjust = following && !video.paused && Math.abs(drift) > threshold
       && (Math.abs(drift) <= SEEK_THRESHOLD || cooling);
-    const rate = adjust ? this.rate * (drift > 0 ? 1.15 : 0.85) : this.rate;
+    // At 1×, correct a quarter-second gap in about one second. Higher
+    // rates already close the gap quickly with a smaller adjustment.
+    const correction = this.rate === 1 ? 0.25 : 0.15;
+    const rate = adjust ? this.rate * (drift > 0 ? 1 + correction : 1 - correction) : this.rate;
     if (Math.abs(video.playbackRate - rate) > 0.01) video.playbackRate = rate;
     if (!adjust && !cooling && Math.abs(drift) > SYNC_THRESHOLD) {
       this.lastSeek.set(video, now);
