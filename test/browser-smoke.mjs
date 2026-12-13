@@ -299,11 +299,18 @@ try {
   assert.equal(await page.locator(".browse-content").count(), 0, "Direct links have no hidden library");
   assert(!requests.some((path) => path === "/api/archive" || catalogs.includes(path)), "Direct playback should skip the library");
   assert.equal(await timelinePosition.getAttribute("aria-valuenow"), "0", "A new visit starts fresh");
-  await timelinePosition.press("ArrowRight");
-  await page.waitForFunction(() => {
+  const shortSeek = seconds => page.waitForFunction(target => {
     const video = document.querySelector("video");
-    return video?.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - 5) < 0.2;
-  });
+    return video?.paused && video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - target) < 0.2;
+  }, seconds);
+  assert(await button("Back 5 seconds").isDisabled());
+  await button("Forward 5 seconds").click();
+  await shortSeek(5);
+  await button("Back 5 seconds").click();
+  await shortSeek(0);
+  assert(await button("Back 5 seconds").isDisabled());
+  await timelinePosition.press("ArrowRight");
+  await shortSeek(5);
   const recordingLink = page.url();
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => {

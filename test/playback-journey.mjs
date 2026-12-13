@@ -160,7 +160,7 @@ export async function measureJourney(page, begin, report) {
     .some((video) => video.currentSrc && video.readyState >= 3 && video.duration > 8));
   if (!longEnough) return report({ skipped: 1 });
   const link = page.url();
-  await slider.press("ArrowRight");
+  await button("Forward 5 seconds").click();
   await page.waitForFunction(() => [...document.querySelectorAll("video")].some((v) =>
     v.currentSrc && !v.seeking && v.readyState >= 3 && Math.abs(v.currentTime - 5) < 0.2));
   const position = Number(await slider.getAttribute("aria-valuenow"));
@@ -173,6 +173,14 @@ export async function measureJourney(page, begin, report) {
       media: Math.abs(video.currentTime - position) * 1000, paused: Number(video.paused) };
   }, position);
   report({ ...resumed, failed: Number(resumed.shift > 20 || resumed.media > 200 || !resumed.paused || page.url() !== link) });
+
+  begin("backstep");
+  const startStep = await now();
+  await button("Back 5 seconds").click();
+  await page.waitForFunction(() => [...document.querySelectorAll("video")].some((v) =>
+    v.currentSrc && v.paused && !v.seeking && v.readyState >= 2 && v.currentTime < 0.2));
+  const atStart = Number(await slider.getAttribute("aria-valuenow")) === 0 && await button("Back 5 seconds").isDisabled();
+  report({ ms: await now() - startStep, failed: Number(!atStart || page.url() !== link) });
 }
 
 // Exercise the same keyboard path on a phone-sized library. Wait for

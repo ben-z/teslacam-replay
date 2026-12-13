@@ -1,3 +1,16 @@
+import type { EventClip } from "./types";
+
+// Keep the slider, transport and capture clock on the same timeline.
+export interface RecordingTimelineProps {
+  clips: EventClip[];
+  total: number;
+  position: number;
+  triggers: number[];
+  estimated: boolean;
+  footageEnd: number | null;
+  onSeek: (seconds: number) => void;
+}
+
 export const RECORDING_NAVIGATION = { initialWindowSec: 15 * 60, seekStepSec: 5, maximumBoundaryMarkers: 60 };
 
 export function formatPlaybackTime(seconds: number): string {

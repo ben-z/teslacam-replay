@@ -344,6 +344,13 @@
   padding-block: 10px 12px;
   border-top: 1px solid var(--border);
 }
+.player-transport, .player-event-moments {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.player-controls .player-skip-btn { padding-inline: 2px; color: var(--text); }
 .player-controls .player-play-btn {
   height: 42px;
   width: 42px;
@@ -352,8 +359,8 @@
   border-radius: 50%;
 }
 .player-controls .player-play-btn:hover:not(:disabled) { background: var(--accent-hover); }
-.player-controls .player-mute-btn svg { width: 19px; height: 19px; }
 .player-controls .player-trigger-btn {
+  gap: 0;
   background: #ffbd5a12;
   color: var(--sentry-color);
   border: 1px solid #ffbd5a42;
@@ -429,8 +436,10 @@
 @media (max-width: 670px) {
   .player-controls { row-gap: 6px; padding-block: 8px; }
   .player-time { align-items: flex-end; margin: 0 0 0 auto; font-size: 13px; }
-  .player-time + .player-segment-group { margin-right: auto; }
-  .player-controls:has(.player-segment-group) .player-time { flex: 1 1 45%; }
+  .player-controls[data-segments] .player-time { flex: 1 1 calc(100% - 190px); }
+  .player-controls:not([data-segments]) .player-transport { margin-right: auto; }
+  .player-speed-group { margin-left: auto; }
+  .player-event-moments + .player-segment-group { margin-left: auto; }
   .player-video-buffering { padding: 6px; gap: 5px; font-size: 12px; }
   .player-cam-label, .player-video-ended { font-size: 11px; top: 6px; left: 6px; padding: 3px 6px; }
   .player-video-ended { inset: auto 6px 6px auto; }
@@ -442,7 +451,22 @@
   .player-header-info .player-header-date { font-size: 11px; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
   .player-header-info .player-badge { font-size: 11px; padding: 2px 5px; }
 }
+@media (max-width: 1080px) {
+  .player-controls[data-triggers="2"] .player-trigger-btn {
+    flex-direction: column;
+    font-size: 12px;
+    padding-inline: 4px;
+    line-height: 1.15;
+  }
+  .player-trigger-btn > span { font-size: 10px; }
+  .player-trigger-btn span span { display: none; }
+}
+@media (max-width: 455px) and (min-height: 501px) {
+  .player-controls:not([data-triggers="0"]) .player-time { flex: 1 1 calc(100% - 190px); }
+}
 @media (max-width: 490px) {
+  .player-controls[data-triggers="2"] .player-nav-label,
+  .player-event-moments ~ .player-speed-group span { display: none; }
   .player-view-actions { gap: 2px; }
   .player-header .player-layout-btn { padding-inline: 8px; gap: 6px; font-size: 12px; }
   .player-header .player-nav-group { gap: 0; }
@@ -459,6 +483,9 @@
   .player-header .player-layout-btn { padding-inline: 7px; }
   .player-camera-select { padding-inline: 3px; font-size: 12px; }
   .player-controls { gap: 4px; }
+  .player-transport { gap: 1px; }
+  .player-segment { min-width: 33px; }
+  .player-speed-select { padding-inline: 3px; }
   .player-controls .player-time { font-size: 12px; }
   .player-wall-clock { font-size: 10px; }
   .player-speed-group span { display: none; }
@@ -482,7 +509,11 @@
   .player-layout-toggle { padding: 2px; }
   .player-header .player-layout-btn { padding: 0 6px; height: 28px; }
   .player-controls { padding-block: 5px; gap: 6px; }
+  .player-transport { gap: 1px; }
+  .player-speed-group { margin-left: 0; }
+  .player-controls .player-trigger-btn { padding-inline: 5px; font-size: 12px; }
   .player-controls .player-play-btn { width: 34px; height: 34px; }
+  .player-controls[data-segments] .player-time,
   .player-controls .player-time { margin-right: auto; margin-left: 0; font-size: 12px; flex: none; align-items: start; line-height: 1.3; }
   .player-segment-group { margin-left: auto; gap: 0; }
   .player-cam-label { left: 6px; top: 6px; font-size: 10px; padding: 2px 6px; }
@@ -530,7 +561,10 @@
     clip-path: none;
   }
 }
-@media (max-height: 500px) and (min-width: 520px) {
-  .player-controls:has(.player-segment-group) .player-time { flex: none; }
-  .player-controls .player-time + .player-segment-group { margin-right: 0; }
+@media (max-height: 500px) and (min-width: 520px) and (max-width: 609px) {
+  .player-controls { gap: 3px; padding-inline: max(6px, env(safe-area-inset-left)) max(6px, env(safe-area-inset-right)); }
+  .player-controls .player-time { font-size: 11px; }
+  .player-wall-clock { font-size: 10px; }
+  .player-segment { min-width: 30px; font-size: 12px; }
+  .player-speed-select { min-width: 50px; padding-inline: 1px; font-size: 12px; }
 }

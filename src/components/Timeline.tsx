@@ -1,4 +1,5 @@
 import { memo, useMemo, useState, useCallback, type ReactNode } from "react";
+import { RECORDING_SOURCES } from "./recordingSources";
 import { validatedTimeBounds } from "../archive";
 import { Icon } from "./Icon";
 import type { DashcamEvent } from "../types";
@@ -34,11 +35,6 @@ interface SessionBlock {
 
 const HOUR_TICKS = [0, 3, 6, 9, 12, 15, 18, 21, 24];
 
-const EVENT_TYPE_CLASS: Record<DashcamEvent["type"], "recent" | "sentry" | "saved"> = {
-  RecentClips: "recent",
-  SentryClips: "sentry",
-  SavedClips: "saved",
-};
 const WEEKDAY_FORMATTER = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" });
 const DATE_LABEL_FORMATTER = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -191,7 +187,7 @@ export function Timeline({ events, fromDate, throughDate, onSelectEvent, progres
       setTooltip({ x: e.clientX, y: e.clientY - 32, text: timeStr });
       return;
     }
-    const typeClass = EVENT_TYPE_CLASS[session.event.type];
+    const typeClass = RECORDING_SOURCES[session.event.type].name;
     const typeLabel = typeClass === "recent" ? "" : ` ${typeClass}`;
     const text = `${timeStr}${day.offsetLabel ? ` ${day.offsetLabel}` : ""} — ${formatDurationShort(session.durationMin)}${typeLabel} session`;
     setTooltip({ x: e.clientX, y: e.clientY - 32, text });
@@ -295,7 +291,7 @@ const TimelineDayRow = memo(function TimelineDayRow({
                 {day.sessions.map((session) => (
                   <path
                     key={`${session.event.type}/${session.event.id}`}
-                    className={`timeline-segment timeline-segment--${EVENT_TYPE_CLASS[session.event.type]}`}
+                    className={`timeline-segment timeline-segment--${RECORDING_SOURCES[session.event.type].name}`}
                     d={session.ranges.map(({ startHour, endHour }) =>
                       `M${startHour},0H${endHour}V1H${startHour}Z`).join("")}
                     onClick={(e) => {
@@ -328,7 +324,7 @@ const TimelineDayRow = memo(function TimelineDayRow({
         </summary>
         {(revealed || day.sessions.length <= 8) && <div className="timeline-session-list">
           {[...day.sessions].sort((a, b) => b.startHour - a.startHour).map((session) => {
-            const type = EVENT_TYPE_CLASS[session.event.type];
+            const type = RECORDING_SOURCES[session.event.type].name;
             return (
               <div key={`${session.event.type}/${session.event.id}`} className="timeline-session">
                 <span className={`timeline-session-type timeline-segment--${type}`}>{type}</span>

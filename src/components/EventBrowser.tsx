@@ -1,4 +1,5 @@
 import { Fragment, memo, useState, useMemo, useCallback, useEffect, useRef, useId } from "react";
+import { RECORDING_SOURCES } from "./recordingSources";
 import { thumbnailUrl } from "../api";
 import { archiveDayKey, RECORDING_TYPES, type ArchiveDayKey, type RecordingType } from "../archive";
 import { catalogKey, type ArchiveState } from "../recordingArchive";
@@ -27,7 +28,6 @@ type FilterType = "all" | RecordingType;
 type ViewType = "events" | "timeline";
 
 const PAGE_SIZE = 48;
-const SOURCE_TYPES = RECORDING_TYPES;
 const EMPTY_TIMELINE = { fromDate: undefined, newestDate: undefined, requiredDays: [], loadDays: [], rangeIncomplete: false, hasOlder: false };
 const RANGE_FORMATTER = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const TIME_FORMATTER = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
@@ -60,7 +60,7 @@ function timelineProgress(page: ReturnType<typeof timelinePaging>, archive: Arch
     if (!dates.size) return "Checking overnight clips…";
     return `${loading.length ? "Loading" : "Checking"} ${dates.size} date${dates.size === 1 ? "" : "s"}…`;
   }
-  if (page.loadDays.length || SOURCE_TYPES.some((type) => !archive.catalogs[type] && archive.errors[catalogKey(type)] !== undefined)) {
+  if (page.loadDays.length || RECORDING_TYPES.some((type) => !archive.catalogs[type] && archive.errors[catalogKey(type)] !== undefined)) {
     return "Some dates need a retry.";
   }
   return page.rangeIncomplete ? "Finding recording dates…" : "Checking for updates…";
@@ -110,7 +110,7 @@ export const EventBrowser = memo(function EventBrowser({
   const content = useRef<HTMLElement>(null);
   const loadPreview = useMemo(createPreviewLoader, []);
   const searchButton = useRef<HTMLButtonElement>(null);
-  const sources = useMemo(() => view === "timeline" || filter === "all" ? SOURCE_TYPES : [filter], [view, filter]);
+  const sources = useMemo(() => view === "timeline" || filter === "all" ? RECORDING_TYPES : [filter], [view, filter]);
   const dates = useMemo(() => [...new Set(sources.flatMap((type) => archive.catalogs[type]?.dates ?? []))].sort().reverse(),
     [archive.catalogs, sources]);
   const date = view === "events" ? selectedDate : timelineEnd;
@@ -141,10 +141,10 @@ export const EventBrowser = memo(function EventBrowser({
   const recordingsTabRef = useRef<HTMLButtonElement>(null);
   const timelineTabRef = useRef<HTMLButtonElement>(null);
   const retryFocusRef = useRef<HTMLButtonElement | null>(null);
-  const failedResources = useMemo(() => !Object.keys(archive.errors).length ? [] : SOURCE_TYPES.flatMap((type) => {
-    const resources = [{ key: catalogKey(type), label: `${BADGE_STYLES[type].label} dates`, type, date: null as string | null }];
+  const failedResources = useMemo(() => !Object.keys(archive.errors).length ? [] : RECORDING_TYPES.flatMap((type) => {
+    const resources = [{ key: catalogKey(type), label: `${RECORDING_SOURCES[type].label} dates`, type, date: null as string | null }];
     for (const date of archive.catalogs[type]?.dates ?? []) {
-      resources.push({ key: archiveDayKey({ type, date }), label: `${BADGE_STYLES[type].label} ${date}`, type, date });
+      resources.push({ key: archiveDayKey({ type, date }), label: `${RECORDING_SOURCES[type].label} ${date}`, type, date });
     }
     return resources.filter((resource) => archive.errors[resource.key] !== undefined);
   }), [archive.catalogs, archive.errors]);
@@ -304,7 +304,7 @@ export const EventBrowser = memo(function EventBrowser({
       day.type === type && archive.pending.has(archiveDayKey(day)));
     if (listDate) return archive.pending.has(archiveDayKey({ type, date: listDate }));
     return [...archive.pending].some((key) => key.startsWith(`${type}/`));
-  }).map((type) => BADGE_STYLES[type].label);
+  }).map((type) => RECORDING_SOURCES[type].label);
   const pending = loadingSources.length > 0;
   const timelineStatus = view === "timeline" && (pending || !archive.restored || timelinePage.rangeIncomplete) ? (
     <span className={`browse-progress${timelinePage.rangeIncomplete ? " timeline-loading" : ""}`} role="status">
@@ -357,10 +357,10 @@ export const EventBrowser = memo(function EventBrowser({
             <>
               <div className="browse-filter-group" role="group" aria-label="Filter by type">
                 <button type="button" onClick={() => setFilterAndReset("all")} aria-pressed={filter === "all"}>All</button>
-                {SOURCE_TYPES.map((type) => (
+                {RECORDING_TYPES.map((type) => (
                   <button key={type} type="button" onClick={() => setFilterAndReset(type)} aria-pressed={filter === type}>
-                    <span className="browse-dot" style={{ background: BADGE_STYLES[type].color }} />
-                    {BADGE_STYLES[type].label}
+                    <span className="browse-dot" style={{ background: RECORDING_SOURCES[type].color }} />
+                    {RECORDING_SOURCES[type].label}
                   </button>
                 ))}
               </div>
@@ -552,12 +552,6 @@ function LoadingCards() {
   );
 }
 
-const BADGE_STYLES: Record<string, { label: string; color: string }> = {
-  SentryClips: { label: "Sentry", color: "var(--sentry-color)" },
-  RecentClips: { label: "Recent", color: "var(--recent-color)" },
-  SavedClips: { label: "Saved", color: "var(--saved-color)" },
-};
-
 // Native lazy loading alone can request several screens of Drive previews
 // on a phone. Observe the scrolling library once and prepare the next rows.
 function createPreviewLoader() {
@@ -606,7 +600,7 @@ const EventCard = memo(function EventCard({
       cardImage.current = null;
     };
   }, [loadPreview]);
-  const badge = BADGE_STYLES[event.type];
+  const badge = RECORDING_SOURCES[event.type];
   const formattedTimestamp = useMemo(
     () => formatTimestamp(event.timestamp),
     [event.timestamp]
