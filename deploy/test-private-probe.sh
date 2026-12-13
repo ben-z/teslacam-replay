@@ -44,8 +44,10 @@ exit_code=0
 # Exercise the read-only workflow with stubbed cluster and network calls.
 kubectl() {
   case "$*" in
+    'version -o json') echo '{"serverVersion":{"major":"1","minor":"33+"}}' ;;
     *'get ingress/'*) echo "$ingress" ;;
     *'get deployment/'*) echo '{"spec":{"replicas":1},"status":{"readyReplicas":1}}' ;;
+    *'get pods'*) echo '{"items":[{"status":{"containerStatuses":[{"restartCount":1}],"initContainerStatuses":[{"restartCount":2}]}},{"metadata":{"deletionTimestamp":"ignored"},"status":{"containerStatuses":[{"restartCount":5}]}}]}' ;;
     *'get events'*) echo '{"items":[{"involvedObject":{"kind":"Pod","name":"teslacam-replay-private"},"reason":"Evicted","count":2,"message":"private-payload"}]}' ;;
     *) return 1 ;;
   esac
@@ -56,6 +58,7 @@ response=200
 result="$(source ./check-availability.sh)"
 [[ "$result" == *"desired=1 ready=1"* && "$result" == *"evicted=2"* && "$result" == *"ok=30"* ]]
 [[ "$result" != *"private-payload"* && "$result" != *"teslacam-replay-private"* ]]
+[[ "$result" == *"Stable native sidecar API available."*"Active pods=1 restarts=3"* ]]
 [[ "$result" == *"Retained probe groups=0"*'newestAgeSeconds=-1'* ]]
 
 # A retained event group can summarize several failed probes. Count the
@@ -67,11 +70,13 @@ summary="$(jq -r --arg prefix 'teslacam-replay-' -f pod-events.jq <<'JSON'
   {"involvedObject":{"kind":"Pod","name":"teslacam-replay-private","uid":"one","fieldPath":"main"},"reason":"Unhealthy","series":{"count":2,"lastObservedTime":"2026-06-07T10:00:08.050001Z"},"message":"Readiness probe failed private-url connection refused"},
   {"involvedObject":{"kind":"Pod","name":"teslacam-replay-private","uid":"two","fieldPath":"main"},"reason":"Unhealthy","eventTime":"2026-06-07T10:00:09Z"},
   {"involvedObject":{"kind":"Pod","name":"teslacam-replay-private","uid":"one","fieldPath":"sidecar"},"reason":"Unhealthy","lastTimestamp":"2026-06-07T10:00:11Z"},
+  {"involvedObject":{"kind":"Pod","name":"teslacam-replay-private","uid":"one","fieldPath":"main"},"reason":"Killing","lastTimestamp":"2026-06-07T10:00:50Z"},
   {"involvedObject":{"kind":"Pod","name":"other-app"},"reason":"Unhealthy","count":20}
 ]}
 JSON
 )"
 [[ "$summary" == *"unhealthy=8"*'groups=4 readiness=1 liveness=1 refused=1 timeout=1 within30s=1 later=1 unpaired=2 newestAgeSeconds='* ]]
+[[ "$summary" == *"within 30s of shutdown=1 laterThanStartupWithoutShutdown=0"* ]]
 [[ "$summary" != *private* && "$summary" != *'newestAgeSeconds=-1'* ]]
 response=404
 if result="$(source ./check-availability.sh)"; then exit 1; fi
