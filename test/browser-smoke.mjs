@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, firefox, webkit } from "playwright-core";
 import axe from "axe-core";
-import { measurePausedGrid, measureSearch } from "./playback-journey.mjs";
+import { measurePausedGrid, measureSearch, waitForResumeWindow } from "./playback-journey.mjs";
 import { checkViewerUpdate } from "./viewer-update.mjs";
 import { startDrive, startReplay } from "./drive-fixture.mjs";
 
@@ -293,6 +293,13 @@ try {
     await libraryDownload;
     await route.continue();
   }, { times: 1 });
+  // Publish just the first fragment on the initial request. A direct
+  // link can be playable well before the completed playlist arrives.
+  await page.route("**/front/stream.m3u8*", async (route) => {
+    const response = await route.fetch();
+    const first = (await response.text()).split("#EXTINF:").slice(0, 2).join("#EXTINF:");
+    await route.fulfill({ response, body: first });
+  }, { times: 1 });
   const direct = "/api/events/SavedClips/2026-07-01_10-00-00";
   try {
     await Promise.all([
@@ -308,6 +315,7 @@ try {
   assert.equal(await page.locator(".browse-content").count(), 0, "Direct links have no hidden library");
   assert(!requests.some((path) => path === "/api/archive" || catalogs.includes(path)), "Direct playback should skip the library");
   assert.equal(await timelinePosition.getAttribute("aria-valuenow"), "0", "A new visit starts fresh");
+  assert.equal((await waitForResumeWindow(page)).skipped, 0, "Wait for the playlist to grow before testing resume");
   const shortSeek = seconds => page.waitForFunction(target => {
     const video = document.querySelector("video");
     return video?.paused && video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - target) < 0.2;
