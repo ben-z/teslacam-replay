@@ -145,6 +145,10 @@ failed attempts. The second line classifies groups by probe, failure mode
 and last observation. It compares that observation with the latest retained
 start of the same container in the same pod. Missing matches are unpaired.
 The newest failure age is in seconds, or `-1` when no timestamp is available.
+A separate count identifies groups last seen within 30 seconds after a
+matching Kubernetes shutdown event. Active pod and container restart
+counts exclude pods marked for deletion. The job reports whether the
+control plane supports stable native sidecars (Kubernetes 1.33 or later).
 These counts cannot establish a service outage or its cause on their own.
 
 For rollback, dispatch the current `main` workflow with the previously deployed

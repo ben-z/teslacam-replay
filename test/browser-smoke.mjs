@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, firefox, webkit } from "playwright-core";
 import axe from "axe-core";
+import { checkViewerUpdate } from "./viewer-update.mjs";
 import { startDrive, startReplay } from "./drive-fixture.mjs";
 
 const engine = process.env.REPLAY_BROWSER || "chromium";
@@ -413,6 +414,7 @@ try {
   await other.getByText("Couldn’t check for changes").waitFor({ state: "hidden" });
   assert(await other.locator("video").first().evaluate((video) => video.currentTime >= 0.5));
   await other.close();
+  await checkViewerUpdate(browser, origin);
   assert.deepEqual(errors, []);
   console.log(`Passed ${engine} playback, date navigation, focus restoration, responsive layout and accessibility checks.`);
 } finally {

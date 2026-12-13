@@ -4,7 +4,7 @@ import { canPrefetch } from "./connection";
 import { prepareOpeningChunk } from "./openingChunk";
 import { archiveEvents, RecordingArchive } from "./recordingArchive";
 import { archiveDayKey, type ArchiveDay } from "./archive";
-import { captureAt, createPositionSaver, currentEntry, loadPlayer, parseHash, writeEntry, type RecordingRoute } from "./recordingRoute";
+import { captureAt, createPositionSaver, currentEntry, loadPlayer, parseHash, PlayerUnavailable, writeEntry, type RecordingRoute } from "./recordingRoute";
 import { EventBrowser } from "./components/EventBrowser";
 import type { DashcamEvent, ViewMode } from "./types";
 import { compareRecordingOrder } from "./events";
@@ -69,7 +69,7 @@ export function App({ library }: { library?: RecordingArchive }) {
   const [rememberPosition] = useState(createPositionSaver);
   const archive = useSyncExternalStore(recordings.subscribe, recordings.getSnapshot);
   const events = useMemo(() => archiveEvents(archive), [archive.days, archive.details]);
-  const [eventError, setEventError] = useState<string | null>(null);
+  const [eventError, setEventError] = useState<Error | null>(null);
   const routeRequest = useRef(0);
   const [view, setView] = useState<ViewMode>(() =>
     parseHash() ? "player" : "browse"
@@ -141,7 +141,10 @@ export function App({ library }: { library?: RecordingArchive }) {
     } catch (error) {
       if (request === routeRequest.current) {
         if (active) setOpened({ ...active.current, refreshing: false });
-        setEventError(error instanceof Error ? error.message : String(error));
+        // A speculative import must never reload a tab. Only the current
+        // selection can request an update check after an import failure.
+        if (error instanceof PlayerUnavailable) document.dispatchEvent(new Event("replay:player-unavailable"));
+        setEventError(error instanceof Error ? error : new Error(String(error)));
       }
     }
   }, [recordings]);
@@ -254,7 +257,7 @@ export function App({ library }: { library?: RecordingArchive }) {
               onBack={handleBack}
               onPosition={rememberPosition}
               refreshing={opened.refreshing}
-              refreshError={eventError ?? undefined}
+              refreshError={eventError?.message}
               onRefresh={(position, reload) => void loadRoute(opened.event, { current: opened, position, reload })}
               onNavigate={handleNavigate}
               hasPrev={selectedIdx > 0}
@@ -263,8 +266,8 @@ export function App({ library }: { library?: RecordingArchive }) {
           </div>
         ) : (
           <div className="event-loading" role="status">
-            <p>{eventError ?? "Loading recording…"}</p>
-            {eventError && <button onClick={() => { const route = parseHash(); if (route) void loadRoute(route, "retry"); }}>Retry recording</button>}
+            <p>{eventError?.message ?? "Loading recording…"}</p>
+            {eventError && !(eventError instanceof PlayerUnavailable) && <button onClick={() => { const route = parseHash(); if (route) void loadRoute(route, "retry"); }}>Retry recording</button>}
             {eventError && <button onClick={() => location.reload()}>Reload app</button>}
             <button ref={recordingBackRef} onClick={handleBack}>Back to recordings</button>
           </div>

@@ -6,6 +6,12 @@ interface Entry {
   captureTimeMs?: number;
 }
 
+export class PlayerUnavailable extends Error {
+  constructor(cause: unknown) {
+    super("The player couldn’t load. Check your connection and reload the app.", { cause });
+  }
+}
+
 export async function loadPlayer() {
   // Request the controls and engine together. Browsers with only native
   // HLS cannot use the engine. Include the prefixed and managed variants
@@ -14,7 +20,7 @@ export async function loadPlayer() {
   const [{ Player }, engine] = await Promise.all([
     import("./components/Player"),
     mediaSource ? import("hls.js/light") : undefined,
-  ]);
+  ]).catch((cause) => { throw new PlayerUnavailable(cause); });
   return { Player, engine: engine?.default };
 }
 

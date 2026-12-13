@@ -49,7 +49,7 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
 | Lazy player JavaScript, gzip | 174.5 kB | 125.4 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 83.1 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 83.2 kB |
 
 The player total includes 18.0 kB of controls and 107.4 kB of HLS.js.
 Browsers with MediaSource (including managed or prefixed variants) request
@@ -71,6 +71,17 @@ imports that same module URL and reuses its archive. Keep the two module
 scripts in order. WebKit can defer an async startup module until after
 the larger script. A direct recording link skips catalog discovery.
 The browser test holds the main bundle to verify this behavior.
+
+A tab left open across a deployment may refer to retired assets. If a
+startup script fails, or a viewer actually opens a player whose code is
+missing, the page compares its entry URLs with a fresh same-origin copy
+of the HTML. It reloads once when the build changed, preserving the hash
+and capture time. There is no update request on a successful load or
+while just preparing the player. Going Back cancels the decision. A
+failed check, unchanged build, unavailable session storage or another
+failure within one minute leaves the manual reload action available.
+The startup handler lives in the HTML so it can run without the bundle.
+Hosts that block inline scripts still allow manual recovery.
 
 Opening a card can reuse its existing thumbnail until the first video
 frame is decoded. This is a labeled recording preview, which can show a

@@ -14,6 +14,14 @@ address="$(kubectl -n "$namespace" get "ingress/$app-private" -o json |
   private_ingress_ip "${TESLACAM_URL#https://}")"
 
 private_readiness "$namespace" "$app"
+# Report only whether the control plane includes stable native sidecars.
+# This observation never changes the workload or the gateway.
+if kubectl version -o json | jq -e '.serverVersion | [.major, .minor] | map(capture("^(?<n>[0-9]+)").n | tonumber) >= [1,33]' >/dev/null; then
+  echo "Stable native sidecar API available."
+fi
+kubectl -n "$namespace" get pods -l "app=$app" -o json |
+  jq -r '[.items[] | select(.metadata.deletionTimestamp == null)] |
+    "Active pods=\(length) restarts=\([.[].status | (.containerStatuses[]?, .initContainerStatuses[]?) | .restartCount] | add // 0)"'
 kubectl -n "$namespace" get events -o json |
   jq -r --arg prefix "$app-" -f "$(dirname "${BASH_SOURCE[0]}")/pod-events.jq"
 
