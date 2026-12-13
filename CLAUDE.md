@@ -46,7 +46,7 @@ src/                    # Frontend (React + TypeScript)
     OpeningImage.tsx    # Show the selected card's preview until video is ready
 server/                 # Backend (Hono + Node.js)
   index.ts              # Main server, API routes, caching, middleware
-  folder-pages.ts       # Drive pagination and verified overlapping Recent listings
+  folder-pages.ts       # Verified overlapping listing pages for catalogs and Recent dates
   gdrive-lite.ts        # Thin HTTP client for gdrive-serve-lite
   scan.ts               # Drive listing scanner (SavedClips, SentryClips, RecentClips)
   capture-time.ts       # Cached MP4 clock and bounded range reads

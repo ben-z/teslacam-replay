@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveRecording } from "./recording-copies.js";
 import { HTTPException } from "hono/http-exception";
-import { DriveNotFoundError, type DriveEntry, type DriveFileSource, type GDriveLiteClient } from "./gdrive-lite.js";
+import { GATEWAY_LIST_TTL_MS, DriveNotFoundError, type DriveEntry, type DriveFileSource, type GDriveLiteClient } from "./gdrive-lite.js";
 import { RecentArchive } from "./recent-archive.js";
 import { RecordingIndex } from "./recording-index.js";
 import { archiveRevision, type DayRead } from "./archive-revision.js";
@@ -22,7 +22,6 @@ interface FolderCatalog {
   byDay: Map<string, DriveEntry[]>;
 }
 
-const CATALOG_REUSE_MS = 30_000;
 const PREVIEW_MAX_AGE_MS = 5 * 60_000;
 const PREVIEW_MAX_FOLDERS = 3;
 const PREVIEW_PAGE_SIZE = 128;
@@ -63,7 +62,8 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
 
   async function eventFolders(type: EventFolderType): Promise<DriveEntry[]> {
     const root = await drive.resolvePath(`/${type}`, "folder");
-    const entries = (await drive.listFolder(drive.folderRef(root))).files;
+    // Saved and Sentry folders use the same timestamp order as Recent files.
+    const entries = (await drive.listFolder(drive.folderRef(root), "recent")).files;
     const folders = entries.filter((entry) => drive.isFolder(entry) && EVENT_FOLDER_PATTERN.test(entry.name));
     const names = new Set<string>();
     for (const folder of folders) {
@@ -104,7 +104,7 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
     token, previous, background,
   }: { token?: string; previous?: string; background?: boolean }): Promise<DayRead> {
     const catalog = folderCatalogs.get(type);
-    const reuse = catalog && catalog.token === token && Date.now() < catalog.started + CATALOG_REUSE_MS && catalog.byDay.has(date);
+    const reuse = catalog && catalog.token === token && Date.now() < catalog.started + GATEWAY_LIST_TTL_MS && catalog.byDay.has(date);
     const known = reuse ? catalog : undefined;
     const validator = isDayETag(previous) ? previous : undefined;
     // Upgrade even when this exact request joins an existing scan.

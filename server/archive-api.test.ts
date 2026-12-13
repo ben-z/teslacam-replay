@@ -30,6 +30,8 @@ let provider: DriveProvider;
 let priorSignals: Set<unknown>;
 
 class DriveProvider {
+  private nextId = 0;
+  pageSize = 2;
   readonly entries = new Map<string, DriveEntry>();
   readonly children = new Map<string, DriveEntry[]>([["", []]]);
   readonly requests: URL[] = [];
@@ -44,7 +46,7 @@ class DriveProvider {
     const parentPath = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/")) : "";
     const parentId = parentPath ? this.entries.get(parentPath)!.id : "";
     const entry: DriveEntry = {
-      id: `file-${this.entries.size}`,
+      id: `file-${this.nextId++}`,
       name: filePath.split("/").at(-1)!,
       mimeType: folder ? FOLDER_MIME : "video/mp4",
       size: folder ? undefined : String(TIMING_FILE_SIZE),
@@ -110,10 +112,12 @@ class DriveProvider {
     files = [...files];
     if (url.searchParams.get("orderBy") === "name desc") {
       files.sort((a, b) => b.name.localeCompare(a.name));
+    } else if (url.searchParams.get("orderBy") === "name") {
+      files.sort((a, b) => a.name.localeCompare(b.name));
     }
     const offset = Number(url.searchParams.get("pageToken") || "0");
     // Drive may return fewer files than the requested limit, with a continuation token.
-    const size = Math.min(2, Number(url.searchParams.get("limit")));
+    const size = Math.min(this.pageSize, Number(url.searchParams.get("limit")));
     return Response.json({
       folderId,
       files: files.slice(offset, offset + size),
@@ -1825,6 +1829,46 @@ describe("date-partitioned recording archive", () => {
     const rootIds = new Set([provider.entries.get("SavedClips")!.id, provider.entries.get("SentryClips")!.id]);
     expect(provider.requests.filter((url) => url.pathname === "/api/list").every((url) => rootIds.has(url.searchParams.get("folderId")!))).toBe(true);
     expect(provider.headerReads).toEqual([]);
+  });
+
+  it.each(["SavedClips", "SentryClips"])("overlaps both ends of a changing %s catalog without dropping dates", async type => {
+    provider.pageSize = 1_000;
+    provider.add(type, true);
+    const dates = Array.from({ length: 1_304 }, (_, i) => new Date(Date.UTC(2022, 0, i + 1)).toISOString().slice(0, 10));
+    const folder = (date: string) => `${type}/${date}_12-00-00`;
+    for (const date of dates) provider.add(folder(date), true);
+    await start();
+    const url = "/api/archive/" + type;
+    const initial = await request(url);
+    expect(await initial.json()).toEqual({ type, dates: [...dates].reverse() });
+    expect(provider.listsFor(type).map(u => u.searchParams.get("orderBy"))).toEqual(["name desc", "name desc"]);
+
+    provider.requests.length = 0;
+    expect(await (await request(url)).json()).toEqual({ type, dates: [...dates].reverse() });
+    expect(provider.listsFor(type).map(u => u.searchParams.get("orderBy"))).toEqual(["name desc", "name desc"]);
+
+    dates.push("2026-11-01", "2026-11-02");
+    for (const date of dates.slice(-2)) provider.add(folder(date), true);
+    provider.remove(folder(dates.shift()!));
+    provider.requests.length = 0;
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31_000);
+    try {
+      const changed = await request(url);
+      expect(await changed.json()).toEqual({ type, dates: [...dates].reverse() });
+      expect(changed.headers.get("Server-Timing")).toContain('joined;desc="files=305"');
+      const queries = provider.listsFor(type).map(u => u.searchParams);
+      expect(queries.map(q => q.get("orderBy"))).toEqual(["name desc", "name"]);
+      expect(queries.map(q => q.get("pageToken"))).toEqual([null, null]);
+      expect(queries.map(q => q.get("limit"))).toEqual(["1000", "368"]);
+
+      provider.requests.length = 0;
+      expect(await (await request(url)).json()).toEqual({ type, dates: [...dates].reverse() });
+      expect(provider.listsFor(type).map(u => u.search)).toEqual(queries.map(q => "?" + q));
+    } finally {
+      now.mockRestore();
+    }
+    expect(provider.headerReads).toEqual([]);
+    expect(provider.videoReads).toEqual([]);
   });
 
   it("catalogs Recent day folders without reading their video listings", async () => {
