@@ -228,9 +228,20 @@ try {
     return rear?.readyState >= 2 && rear.videoWidth === 640;
   });
   assert.equal(await page.getByLabel("Focused camera").inputValue(), "back");
+  const beforeBack = Number(await timelinePosition.getAttribute("aria-valuenow"));
   await button("Back to browse").click();
   await card.waitFor();
   assert(await card.evaluate((element) => element === document.activeElement), "Restore keyboard focus to the opened card");
+  assert.equal(await search.inputValue(), "saved by honk");
+  await page.goForward();
+  await page.waitForFunction((time) => {
+    const slider = document.querySelector('[aria-label="Recording position"]');
+    const video = document.querySelector("video");
+    return video?.readyState >= 2 && video.paused && !video.seeking &&
+      Math.abs(Number(slider?.getAttribute("aria-valuenow")) - time) < 0.02;
+  }, beforeBack);
+  await button("Back to browse").click();
+  await card.waitFor();
   assert.equal(await search.inputValue(), "saved by honk");
   await button("Timeline").click();
   await page.locator(".timeline-segment").first().waitFor({ state: "attached" });
@@ -240,6 +251,19 @@ try {
   await page.goto(origin + "/#/event/SavedClips/2026-07-01_10-00-00");
   await front.waitFor();
   assert(!requests.some((path) => catalogs.includes(path)), "Direct playback should skip the library");
+  assert.equal(await timelinePosition.getAttribute("aria-valuenow"), "0", "A new visit starts fresh");
+  await timelinePosition.press("ArrowRight");
+  await page.waitForFunction(() => {
+    const video = document.querySelector("video");
+    return video?.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - 5) < 0.2;
+  });
+  const recordingLink = page.url();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => {
+    const video = document.querySelector("video");
+    return video?.paused && video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - 5) < 0.2;
+  });
+  assert.equal(page.url(), recordingLink, "Resuming should keep the same link");
   await button("Grid").click();
   assert.equal(await gridQuality.inputValue(), "preview", "Reuse the selected Grid quality in this tab");
   await gridQuality.selectOption("standard");

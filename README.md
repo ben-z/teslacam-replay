@@ -11,6 +11,7 @@ Web app for browsing and replaying Tesla dashcam footage with synchronized multi
 - **Go to an exact time.** Choose a window or the whole recording, drag the seek bar or use **Jump to time**. Times follow the car’s clock. If a local time repeats, choose the occurrence by UTC offset.
 - **Refresh a recording.** Refresh pauses at your current moment and checks Drive. If nothing changed, the player can keep the frame and buffered video. You can still watch or retry after a failed check. A change to how Recent clips are grouped preserves the capture time whenever that moment is still available.
 - **Reopen a Recent link.** With a matching saved day, the player opens the recording while checking for changes. If the day has changed or the check fails, a notice lets you refresh without losing your place.
+- **Resume in this tab.** Reload or use browser Forward to reopen a recording paused near the last moment. This uses browser history. The address stays the same, so a fresh link or a new card selection still starts at the beginning.
 - **Inspect driving data.** Press `T` to show speed, GPS and other information when the clip contains H.264 SEI metadata.
 - **Use the keyboard.** Press `?` for help, Space to play or pause, the arrow keys to seek, Shift with an arrow to change clips, `F` to switch layouts, `1`–`6` to select an angle, and `[` or `]` to change recordings. Browser history and recording links work across views.
 

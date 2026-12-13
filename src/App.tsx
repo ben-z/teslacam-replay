@@ -3,7 +3,8 @@ import type { ReactNode } from "react";
 import { fetchEvent } from "./api";
 import { canPrefetch } from "./connection";
 import { archiveEvents, RecordingArchive } from "./recordingArchive";
-import { archiveDayKey, type ArchiveDay, type ArchiveDayKey, type RecordingType } from "./archive";
+import { archiveDayKey, type ArchiveDay, type ArchiveDayKey } from "./archive";
+import { captureAt, createPositionSaver, currentEntry, parseHash, writeEntry, type RecordingRoute } from "./recordingRoute";
 import { EventBrowser } from "./components/EventBrowser";
 import type { DashcamEvent, ViewMode } from "./types";
 import { compareRecordingOrder } from "./events";
@@ -64,28 +65,9 @@ class ErrorBoundary extends Component<
   }
 }
 
-// Parse hash: "#/event/SavedClips/2025-..." -> { type, id }
-type RecordingRoute = { type: RecordingType; id: string };
-
-// A fresh Drive listing can join Recent fragments into an earlier recording.
-// Anchor calendar selections and refreshes to the actual capture time.
-function recordingPosition(event: DashcamEvent, elapsedSec: number) {
-  // Saved and Sentry folders may contain just event.json or a thumbnail.
-  if (!event.clips.length) return null;
-  return {
-    type: event.type,
-    id: event.id,
-    captureTimeMs: event.clips[0].captureTimeMs + elapsedSec * 1000,
-  };
-}
-
-function parseHash(): RecordingRoute | null {
-  const m = location.hash.match(/^#\/event\/(SavedClips|SentryClips|RecentClips)\/(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})$/);
-  return m ? { type: m[1] as RecordingType, id: m[2] } : null;
-}
-
 export function App({ library }: { library?: RecordingArchive }) {
   const [recordings] = useState(() => library ?? new RecordingArchive());
+  const [rememberPosition] = useState(createPositionSaver);
   const archive = useSyncExternalStore(recordings.subscribe, recordings.getSnapshot);
   const events = useMemo(() => archiveEvents(archive), [archive.days, archive.details]);
   const [eventError, setEventError] = useState<string | null>(null);
@@ -99,10 +81,8 @@ export function App({ library }: { library?: RecordingArchive }) {
   const bookmarkNotice = !bookmarkKey ? undefined
     : archive.errors[bookmarkKey] ? "Couldn’t check for changes"
     : archive.days[bookmarkKey] !== opened?.bookmark ? "Recordings changed for this day" : undefined;
-  const pendingStartTime = useRef<ReturnType<typeof recordingPosition> | null>(null);
   // The filtered list of events the user was browsing when they selected an event
   const [browseList, setBrowseList] = useState<DashcamEvent[]>([]);
-  const pushedHashRef = useRef(false);
   const browseFocusRef = useRef<HTMLElement | null>(null);
   const recordingBackRef = useRef<HTMLButtonElement>(null);
 
@@ -123,9 +103,7 @@ export function App({ library }: { library?: RecordingArchive }) {
   const loadRoute = useCallback(async (route: RecordingRoute, check?: "retry" | Refresh) => {
     const request = ++routeRequest.current;
     const active = typeof check === "object" ? check : undefined;
-    const pending = pendingStartTime.current;
-    const calendarTime = pending?.type === route.type && pending.id === route.id ? pending.captureTimeMs : undefined;
-    if (calendarTime === undefined) pendingStartTime.current = null;
+    const entry = currentEntry();
     setView("player");
     setOpened(active ? { ...active.current, refreshing: true } : null);
     setEventError(null);
@@ -151,12 +129,11 @@ export function App({ library }: { library?: RecordingArchive }) {
       }
       // A day can take seconds to scan. Respect a seek during that wait.
       const requestedCaptureTime = active
-        ? recordingPosition(active.current.event, active.position())?.captureTimeMs : calendarTime;
+        ? captureAt(active.current.event, active.position()) : entry.captureTimeMs;
       if (fetched) recordings.rememberRecording(canonical);
-      history.replaceState(null, "", `#/event/${canonical.type}/${canonical.id}`);
+      writeEntry(canonical, { ...entry, captureTimeMs: requestedCaptureTime });
       const initialTime = requestedCaptureTime === undefined || !canonical.clips.length ? 0 : Math.max(0,
         (requestedCaptureTime - canonical.clips[0].captureTimeMs) / 1000);
-      pendingStartTime.current = null;
       setOpened({ event: canonical, initialTime, Player, bookmark });
     } catch (error) {
       if (request === routeRequest.current) {
@@ -177,8 +154,6 @@ export function App({ library }: { library?: RecordingArchive }) {
         void loadRoute(route);
       } else {
         routeRequest.current++;
-        pendingStartTime.current = null;
-        pushedHashRef.current = false;
         setBrowseList([]);
         setOpened(null);
         setView("browse");
@@ -197,26 +172,17 @@ export function App({ library }: { library?: RecordingArchive }) {
   }, [recordings]);
 
   const handleSelectEvent = useCallback((event: DashcamEvent, filteredList?: DashcamEvent[], startTime?: number) => {
-    pendingStartTime.current = startTime === undefined ? null : recordingPosition(event, startTime);
     if (view === "browse" && document.activeElement instanceof HTMLElement) {
       browseFocusRef.current = document.activeElement;
     }
     if (filteredList) setBrowseList(filteredList);
-    const hash = `#/event/${event.type}/${event.id}`;
-    if (location.hash === hash) {
-      void loadRoute(event);
-    } else {
-      pushedHashRef.current = true;
-      location.hash = hash;
-    }
+    writeEntry(event, { fromLibrary: view === "browse", captureTimeMs: captureAt(event, startTime) }, view === "browse");
+    void loadRoute(event);
   }, [view, loadRoute]);
 
   const handleBack = () => {
     routeRequest.current++;
-    pendingStartTime.current = null;
-    if (pushedHashRef.current) {
-      // We pushed a hash, so history.back() returns to browse
-      pushedHashRef.current = false;
+    if (currentEntry().fromLibrary) {
       history.back();
     } else {
       // Direct load via URL or navigation - just go to browse
@@ -255,8 +221,7 @@ export function App({ library }: { library?: RecordingArchive }) {
       const nextIdx = selectedIdx + direction;
       if (selectedIdx >= 0 && nextIdx >= 0 && nextIdx < navList.length) {
         const next = navList[nextIdx];
-        pendingStartTime.current = null;
-        history.replaceState(null, "", `#/event/${next.type}/${next.id}`);
+        writeEntry(next, { fromLibrary: currentEntry().fromLibrary });
         void loadRoute(next);
       }
     },
@@ -285,6 +250,7 @@ export function App({ library }: { library?: RecordingArchive }) {
               bookmarkNotice={bookmarkNotice}
               initialTime={opened.initialTime}
               onBack={handleBack}
+              onPosition={rememberPosition}
               refreshing={opened.refreshing}
               refreshError={eventError ?? undefined}
               onRefresh={(position, reload) => void loadRoute(opened.event, { current: opened, position, reload })}
