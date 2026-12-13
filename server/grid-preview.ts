@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { FileHandle } from "node:fs/promises";
 import { SharedDownload } from "./in-flight.js";
 import { LruCache } from "./lru-cache.js";
-import { WorkPool } from "./work-pool.js";
+import { WorkPool } from "../src/workPool.js";
 
 const MAX_SEGMENT_BYTES = 4 * 1024 * 1024;
 

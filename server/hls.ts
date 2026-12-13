@@ -6,7 +6,7 @@ import path from "path";
 import { promisify } from "util";
 import { HLS_CACHE_DIR } from "./paths.js";
 import { openMovieStream, type Movie } from "./movie-stream.js";
-import { WorkPool } from "./work-pool.js";
+import { WorkPool } from "../src/workPool.js";
 import { HlsCache } from "./hls-cache.js";
 import { HLS_CACHE_VERSION, HLS_CHUNK_NAME } from "../src/types.js";
 

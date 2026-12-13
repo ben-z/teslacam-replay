@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { WorkPool } from "./work-pool.js";
+import { WorkPool } from "../src/workPool.js";
 import { SharedDownload } from "./in-flight.js";
 
 describe("media work pool", () => {

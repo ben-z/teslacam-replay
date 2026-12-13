@@ -1,6 +1,7 @@
 import { assertArchiveCatalog, assertArchiveDay, isDayETag, type ArchiveCatalog, type ArchiveDay, type ArchiveDayKey, type RecordingType, type SavedArchive } from "./archive";
 import type { DashcamEvent, TelemetryData } from "./types";
 import { GRID_PREVIEW_PATH, HLS_CACHE_VERSION } from "./types";
+import { WorkPool } from "./workPool";
 
 const API_BASE = "/api";
 const catalogTokens = new Map<RecordingType, string>();
@@ -51,10 +52,34 @@ export async function fetchArchiveCatalog(type: RecordingType): Promise<ArchiveC
   return catalog;
 }
 
+interface DayRequest {
+  previous?: ArchiveDay;
+  showPreview?: (day: ArchiveDay) => void;
+  priority?: RequestPriority;
+}
+
+// Leave one of the usual six HTTP/1 connections free for an interactive
+// request. On multiplexed connections the browser only needs a priority hint.
+const backgroundDays = new WorkPool(5);
+async function requestDay(url: string, init: RequestInit) {
+  const navigation = init.priority === "low"
+    ? performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined
+    : undefined;
+  if (!navigation?.nextHopProtocol?.startsWith("http/1.")) return fetch(url, init);
+
+  const release = await backgroundDays.acquire();
+  try {
+    return await fetch(url, init);
+  } finally {
+    // Response headers arrive when the scan finishes. Release before
+    // validating a cached preview so a full batch can never deadlock.
+    release?.();
+  }
+}
+
 export async function fetchArchiveDay(
   key: ArchiveDayKey,
-  previous?: ArchiveDay,
-  showPreview?: (day: ArchiveDay) => void,
+  { previous, showPreview, priority }: DayRequest = {},
 ): Promise<ArchiveDay> {
   const { type, date } = key;
   const token = catalogTokens.get(type);
@@ -63,8 +88,9 @@ export async function fetchArchiveDay(
   if (showPreview && !previous) params.set("preview", "1");
   const query = params.toString();
   const validator = previous?.type === type && previous.date === date && isDayETag(previous.etag) ? previous.etag : undefined;
-  const res = await fetch(`${API_BASE}/archive/${type}/${date}${query && "?" + query}`, {
+  const res = await requestDay(`${API_BASE}/archive/${type}/${date}${query && "?" + query}`, {
     cache: "no-store",
+    priority,
     ...(validator && { headers: { "If-None-Match": validator } }),
   });
   const etag = res.headers.get("ETag");
@@ -79,7 +105,7 @@ export async function fetchArchiveDay(
     showPreview(result);
     // The caller only receives a final result after the live check. A
     // matching 304 preserves the rendered object, including its identity.
-    return fetchArchiveDay(key, result);
+    return fetchArchiveDay(key, { previous: result, priority });
   }
   return result;
 }

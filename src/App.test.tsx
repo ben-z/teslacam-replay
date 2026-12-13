@@ -191,13 +191,13 @@ describe("calendar playback selection", () => {
     await open();
     let release!: () => void;
     const waiting = new Promise<void>((resolve) => { release = resolve; });
-    vi.mocked(fetchArchiveDay).mockImplementationOnce(async (_, __, showPreview) => {
+    vi.mocked(fetchArchiveDay).mockImplementationOnce(async (_, { showPreview } = {}) => {
       showPreview!(preview);
       await waiting;
       if (outcome === "unavailable") throw new Error("Offline");
       return outcome === "unchanged" ? preview : { type, date, events: [] };
     });
-    await act(async () => state.browser!.onLoadDays([{ type, date }], false));
+    await act(async () => { state.browser!.onLoadDays([{ type, date }], false); });
     await select(selected, 18);
     expect(fetchEvent).not.toHaveBeenCalled();
     expect(playerStart()).toBe(18);
@@ -223,7 +223,7 @@ describe("calendar playback selection", () => {
     await open();
     expect(readRecordingCache).toHaveBeenCalledExactlyOnceWith(undefined, { type, date });
     expect(fetchArchiveCatalog).not.toHaveBeenCalled();
-    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith({ type, date }, saved);
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith({ type, date }, { previous: saved });
     expect(fetchEvent).not.toHaveBeenCalled();
     expect(playerStart()).toBe(0);
     await act(async () => { release(); });

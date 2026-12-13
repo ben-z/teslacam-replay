@@ -147,7 +147,7 @@ describe("independent archive resources", () => {
     expect(fetchArchiveDay).not.toHaveBeenCalled();
     catalog.resolve({ type, dates });
     await start;
-    expect(fetchArchiveDay).toHaveBeenCalledWith(head, preview);
+    expect(fetchArchiveDay).toHaveBeenCalledWith(head, { previous: preview });
     expect(writeArchiveDay).toHaveBeenCalledExactlyOnceWith(preview);
     await archive.loadDay(head, true);
     expect(writeArchiveDay).toHaveBeenCalledTimes(1);
@@ -181,7 +181,7 @@ describe("independent archive resources", () => {
     await start;
     expect(archiveEvents(archive.getSnapshot()).map((event) => event.city)).toEqual(["Live recording"]);
     expect(archive.getSnapshot().catalogs[type]?.dates).toEqual([head.date]);
-    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head);
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head, {});
   });
 
   it("restores complete saved days while catalog requests are held, without rescanning historical days", async () => {
@@ -198,7 +198,7 @@ describe("independent archive resources", () => {
     expect(fetchArchiveDay).not.toHaveBeenCalled();
     catalog.resolve({ type, dates });
     await start;
-    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head);
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head, {});
   });
 
   it("keeps live changes when history arrives after the first restored cards", async () => {
@@ -231,7 +231,7 @@ describe("independent archive resources", () => {
     vi.mocked(fetchArchiveDay).mockResolvedValue(latest);
     const archive = new RecordingArchive();
     await archive.start();
-    await vi.waitFor(() => expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head, latest));
+    await vi.waitFor(() => expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head, { previous: latest }));
     expect(archive.getSnapshot().days[archiveDayKey(head)]).toBe(latest);
     expect(writeArchiveDay).not.toHaveBeenCalled();
   });
@@ -243,7 +243,7 @@ describe("independent archive resources", () => {
     const pending = deferred<ArchiveDay>();
     const preview = { ...day(type, older.date, "Preview"), etag: 'W/"archive-1-' + "a".repeat(43) + '"' };
     const id = archiveDayKey(older);
-    vi.mocked(fetchArchiveDay).mockImplementationOnce(async (_, __, showPreview) => {
+    vi.mocked(fetchArchiveDay).mockImplementationOnce(async (_, { showPreview } = {}) => {
       showPreview!(preview);
       return pending.promise;
     });
@@ -273,10 +273,28 @@ describe("independent archive resources", () => {
       expect(writeArchiveDay).not.toHaveBeenCalled();
       vi.mocked(fetchArchiveDay).mockResolvedValueOnce(preview);
       await archive.loadDay(older, true);
-      expect(fetchArchiveDay).toHaveBeenLastCalledWith(older, preview);
+      expect(fetchArchiveDay).toHaveBeenLastCalledWith(older, { previous: preview });
     }
     expect(archive.getSnapshot().errors[id]).toBeUndefined();
     expect(writeArchiveDay).toHaveBeenCalledExactlyOnceWith(confirmed);
+  });
+
+  it("puts large day batches behind player requests, including on refresh", async () => {
+    const dates = ["2026-11-05", "2026-11-04", "2026-11-03", "2026-11-02"];
+    const days = dates.map((date) => ({ type, date } as const));
+    vi.mocked(fetchArchiveCatalog).mockImplementation(async (source) => ({ type: source, dates: source === type ? dates : [] }));
+    const archive = new RecordingArchive();
+    await archive.loadCatalog(type);
+    for (const load of [() => archive.loadDays(days, false), () => archive.refresh(days)]) {
+      vi.mocked(fetchArchiveDay).mockClear();
+      await load();
+      expect(vi.mocked(fetchArchiveDay).mock.calls.map(([key, request]) => [key, request?.priority]))
+        .toEqual(days.map((day) => [day, "low"]));
+    }
+    vi.mocked(fetchArchiveDay).mockClear();
+    await archive.loadDays([days[0]], true);
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(days[0], {});
+    expect(vi.mocked(fetchArchiveDay).mock.calls[0][1]?.priority).toBeUndefined();
   });
 
   it("skips the preview on explicit refresh even without a saved day", async () => {
@@ -284,7 +302,7 @@ describe("independent archive resources", () => {
     const archive = new RecordingArchive();
     await archive.loadCatalog(type);
     await archive.loadDay(older, true);
-    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(older);
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(older, {});
   });
 
   it("loads an older day while the catalog and then the latest day remain pending", async () => {
@@ -297,7 +315,7 @@ describe("independent archive resources", () => {
     const start = archive.start();
     await vi.waitFor(() => expect(archive.getSnapshot().restored).toBe(true));
     await archive.loadDay(older, false);
-    expect(fetchArchiveDay).toHaveBeenCalledWith(older, undefined, expect.any(Function));
+    expect(fetchArchiveDay).toHaveBeenCalledWith(older, { showPreview: expect.any(Function) });
     expect(archive.getSnapshot().days[archiveDayKey(older)].events[0].city).toBe("New history");
     catalog.resolve({ type, dates });
     await start;
@@ -318,8 +336,8 @@ describe("independent archive resources", () => {
     const archive = new RecordingArchive();
     await archive.start();
     await archive.loadDay(older, false);
-    expect(fetchArchiveDay).toHaveBeenCalledWith(head);
-    expect(fetchArchiveDay).toHaveBeenCalledWith(older, undefined, expect.any(Function));
+    expect(fetchArchiveDay).toHaveBeenCalledWith(head, {});
+    expect(fetchArchiveDay).toHaveBeenCalledWith(older, { showPreview: expect.any(Function) });
     expect(archive.getSnapshot().days[archiveDayKey(older)]).toEqual(day(type, older.date, "Live recording"));
     expect(archive.getSnapshot().pending.size).toBe(0);
     catalogWrite.resolve();
@@ -464,7 +482,7 @@ describe("independent archive resources", () => {
     await first;
     expect(readRecordingCache).toHaveBeenCalledTimes(1);
     expect(fetchArchiveCatalog).toHaveBeenCalledTimes(RECORDING_TYPES.length);
-    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head);
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head, {});
     expect(listener).toHaveBeenCalled();
   });
 
@@ -510,13 +528,13 @@ describe("independent archive resources", () => {
     vi.mocked(fetchArchiveCatalog).mockImplementation(async (source) => source === type ? catalog.promise : { type: source, dates: [] });
     const refreshing = archive.refresh([head]);
     await vi.waitFor(() => {
-      expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head);
+      expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head, {});
       expect(archive.getSnapshot().pending.has(archiveDayKey(head))).toBe(false);
     });
     expect(archive.getSnapshot().pending.has(catalogKey(type))).toBe(true);
     catalog.resolve({ type, dates });
     await refreshing;
-    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head);
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head, {});
     expect(archive.getSnapshot().pending.size).toBe(0);
   });
 

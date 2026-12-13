@@ -258,7 +258,7 @@ describe("jump to an archive date", () => {
     expect(fetchArchiveDay).not.toHaveBeenCalled();
     expect(container.querySelectorAll(".browse-card")).toHaveLength(1);
     await click("Refresh");
-    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith({ type: "RecentClips", date: "2026-11-04" });
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith({ type: "RecentClips", date: "2026-11-04" }, {});
   });
 
   it("opens the selected week without scanning newer history", async () => {

@@ -5,7 +5,7 @@ import type { ClockHandoff } from "./clock-handoff.js";
 import { recordGateway, timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
 import { InFlight } from "./in-flight.js";
-import { WorkPool } from "./work-pool.js";
+import { WorkPool } from "../src/workPool.js";
 import { CACHE_DIR } from "./paths.js";
 import { sourceIdentity } from "./source-identity.js";
 
