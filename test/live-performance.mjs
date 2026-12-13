@@ -3,7 +3,7 @@
 import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
-import { measureJourney, measurePreviews, measureRecentBookmark, measureRecentListing } from "./playback-journey.mjs";
+import { measureJourney, measurePreviews, measureRecentBookmark, measureRecentListing, selectPreviousDate } from "./playback-journey.mjs";
 
 const origin = process.env.TESLACAM_URL ?? "";
 const chrome = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
@@ -466,6 +466,22 @@ try {
       if (recent) {
         stage = "visit3-journey-bookmark";
         report(stage, await measureRecentBookmark(page, recent, origin));
+
+        // A newly started recording date may contain only a few minutes.
+        // Exercise the previous date through the full UI before the
+        // comparison requests can warm the gateway's listing cache.
+        const prior = "visit3-journey-previous";
+        await openLibrary(page, prior, address);
+        stage = prior + "-card";
+        await page.getByRole("button", { name: "Recent", exact: true }).click();
+        await page.locator(".browse-progress").waitFor({ state: "hidden" });
+        await page.evaluate(() => performance.clearResourceTimings());
+        const selected = await selectPreviousDate(page);
+        report(stage, selected);
+        if (!selected.skipped && !selected.empty) {
+          await summarize(page, prior, false);
+          await play(page, prior, 0);
+        }
       }
       for (const mode of ["native", "windowed"]) {
         stage = "visit3-journey-previews-" + mode;

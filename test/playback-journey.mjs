@@ -128,18 +128,9 @@ export async function measureJourney(page, begin, report) {
 
   begin("date");
   await page.setViewportSize({ width: 390, height: 844 });
-  await button(/^Archive date,/).click();
-  const day = page.locator('.archive-picker-month button[tabindex="0"]');
-  const latest = await day.getAttribute("aria-label");
-  await day.press("ArrowLeft");
-  if (latest === await day.getAttribute("aria-label")) return report({ skipped: 1 });
-  const selection = await now();
-  await day.press("Enter");
-  await page.waitForFunction(() => document.querySelector(".browse-card-open:enabled") ||
-    (!document.querySelector(".browse-progress") && document.querySelector(".browse-empty")));
-  if (await page.locator(".browse-error").count()) throw new Error();
-  if (!await card.count()) return report({ empty: 1 });
-  report({ ms: (await now()) - selection });
+  const selected = await selectPreviousDate(page);
+  report(selected);
+  if (selected.empty || selected.skipped) return;
 
   begin("portrait");
   await card.click();
@@ -161,6 +152,27 @@ export async function measureJourney(page, begin, report) {
   }));
   report(direct);
   if (direct.archive || direct.overflow) throw new Error();
+}
+
+// Exercise the same keyboard path on a phone-sized library. Wait for
+// React to commit the selected date before looking for an enabled card.
+export async function selectPreviousDate(page) {
+  await page.getByRole("button", { name: /^Archive date,/ }).click();
+  const day = page.locator('.archive-picker-month button[tabindex="0"]');
+  const latest = await day.getAttribute("aria-label");
+  await day.press("ArrowLeft");
+  if (latest === await day.getAttribute("aria-label")) {
+    await day.press("Escape");
+    return { skipped: 1 };
+  }
+  const start = await page.evaluate(() => performance.now());
+  await day.press("Enter");
+  await day.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => document.querySelector(".browse-card-open:enabled, .browse-error") ||
+    (!document.querySelector(".browse-progress") && document.querySelector(".browse-empty")));
+  if (await page.locator(".browse-error").count()) throw new Error();
+  if (!await page.locator(".browse-card-open:enabled").count()) return { empty: 1 };
+  return { ms: await page.evaluate((since) => performance.now() - since, start) };
 }
 
 // Check the candidate on a previous date to avoid concurrent live uploads.

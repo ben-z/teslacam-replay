@@ -291,8 +291,13 @@ It picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
 844 × 390. The Saved link should make zero archive requests. The bookmark
 check reopens a Recent bookmark, measures the first presented frame and
-reports whether its day was revalidated without loading any catalogs. Stages can
-be skipped if there is no suitable second clip or earlier day. To repeat
+reports whether its day was revalidated without loading any catalogs.
+On the small screen, the browser then opens Recent and chooses the
+previous available day, plays its first recording and seeks forward.
+These `previous` rows cover a mature date even if the current date
+has just started. The listing comparison runs later so it cannot warm
+the UI test. Stages can be skipped if there is no suitable second clip
+or earlier day. To repeat
 this against a local fixture set `REPLAY_JOURNEY=true` and
 `TESLACAM_URL=http://127.0.0.1:3001` when running
 `node test/live-performance.mjs`.

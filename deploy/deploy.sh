@@ -8,6 +8,8 @@ readonly UUID_PATTERN='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 readonly MANIFEST="$SCRIPT_DIR/kubernetes/application.yaml"
+# shellcheck source=private-probe.sh
+source "$SCRIPT_DIR/private-probe.sh"
 
 require_variable() {
   local task_name="$1"
@@ -82,6 +84,14 @@ if grep -q '__[A-Z_]*__' "$task_rendered_manifest"; then
   exit 1
 fi
 
+task_hostname="${TESLACAM_URL#https://}"
+task_existing_ingress="$(kubectl -n "$APP_NAMESPACE" get "ingress/$APP_INGRESS" --ignore-not-found -o json)"
+if task_existing_ip="$(private_ingress_ip "$task_hostname" <<<"$task_existing_ingress")"; then
+  private_baseline "$TESLACAM_URL" "$task_existing_ip"
+else
+  echo "No matching private Ingress address for a pre-rollout baseline."
+fi
+
 kubectl apply \
   --server-side \
   --force-conflicts \
@@ -94,18 +104,17 @@ kubectl \
   --type=merge \
   --patch '{"spec":{"parameters":{"userAssignedIdentityID":null}}}'
 
-task_hostname="${TESLACAM_URL#https://}"
 task_ingress_ready=false
 for task_attempt in {1..60}; do
   task_ingress="$(kubectl -n "$APP_NAMESPACE" get "ingress/$APP_INGRESS" -o json)"
   jq -e --arg host "$task_hostname" \
     '.spec.ingressClassName == "tailnet" and [.spec.rules[].host] == [$host]' \
     <<<"$task_ingress" >/dev/null
-  if task_private_ip="$(jq -er \
-    '[.status.loadBalancer.ingress[]?.ip | select(. != null)] |
-     select(length == 1) | .[0] |
-     select(test("^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\."))' \
-    <<<"$task_ingress")"; then
+  if jq -e '[.status.loadBalancer.ingress[]?.ip | select(. != null)] | length == 1' <<<"$task_ingress" >/dev/null; then
+    task_private_ip="$(private_ingress_ip "$task_hostname" <<<"$task_ingress")" || {
+      echo "Ingress did not advertise a valid Tailscale IPv4 address." >&2
+      exit 1
+    }
     task_ingress_ready=true
     break
   fi
@@ -116,15 +125,6 @@ if [[ "$task_ingress_ready" != true ]]; then
   echo "Ingress did not advertise a Tailscale address." >&2
   exit 1
 fi
-python3 - "$task_private_ip" <<'PYIP'
-import ipaddress
-import sys
-
-address = ipaddress.ip_address(sys.argv[1])
-if address not in ipaddress.ip_network("100.64.0.0/10"):
-    raise SystemExit(f"Ingress advertised a non-Tailscale IPv4 address: {address}")
-PYIP
-
 task_dns_ready=false
 for task_attempt in {1..60}; do
   if python3 - "$task_hostname" "$task_private_ip" <<'PYDNS'
@@ -158,18 +158,23 @@ kubectl \
   --timeout=15m &
 task_rollout_pid=$!
 task_checks=0
-task_misses=0
+task_transport_failures=0
+task_http_failures=0
 while kill -0 "$task_rollout_pid" 2>/dev/null; do
   task_checks=$((task_checks + 1))
-  if ! curl --disable --silent --noproxy "$task_hostname" \
-    --resolve "$task_hostname:443:$task_private_ip" --max-time 3 \
-    --output /dev/null --write-out '%{http_code}' "$TESLACAM_URL/api/version" | grep -qx 200; then
-    task_misses=$((task_misses + 1))
-  fi
+  case "$(private_status "$TESLACAM_URL" "$task_private_ip")" in
+    200) ;;
+    000) task_transport_failures=$((task_transport_failures + 1)) ;;
+    *) task_http_failures=$((task_http_failures + 1)) ;;
+  esac
   sleep 1
 done
 wait "$task_rollout_pid"
+task_misses=$((task_transport_failures + task_http_failures))
 echo "Private HTTPS during rollout: $task_checks checks, $task_misses failed."
+if ((task_misses > 0)); then
+  echo "::warning::Rollout samples had $task_transport_failures transport failures and $task_http_failures HTTP errors."
+fi
 
 task_live_app_image="$(kubectl -n "$APP_NAMESPACE" get "deployment/$APP_NAME" \
   -o jsonpath='{.spec.template.spec.containers[?(@.name=="teslacam-replay")].image}')"

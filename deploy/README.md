@@ -109,12 +109,18 @@ Anyone who already knows that revision could derive the same key, so
 keep this endpoint behind the app's usual access controls. Remove
 `CLOCK_HANDOFF_ORIGIN` to restore the normal disk cache.
 
+Before applying the manifest, the workflow checks whether an existing
+private Ingress has the configured host and a valid Tailscale address.
+If it does, the runner tries to reach that gateway over HTTPS. The first
+HTTP response establishes a baseline, even if an old release is unhealthy.
+After 30 transport failures a warning allows recovery to continue.
+
 During rollout, the workflow samples the version endpoint over separate
-TLS connections to the validated private IP. The summary counts failed
-samples, including any period without a previous service during an initial
-installation. It does not retry those samples. Rollout errors and the final
-verification gates still fail the deployment. A successful sample alone
-cannot establish uninterrupted playback.
+TLS connections to the validated private IP. A warning distinguishes
+failed transfers from non-200 responses. The samples have no retries.
+Rollout errors and the final verification gates still fail the deployment.
+One runner's connectivity alone cannot establish continuous availability
+or an outage for other viewers.
 
 For rollback, dispatch the current `main` workflow with the previously deployed
 immutable images and application SHA. This uses the current routing and
