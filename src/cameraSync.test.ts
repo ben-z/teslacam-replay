@@ -19,6 +19,47 @@ function grid() {
 }
 
 describe("multi-camera recovery", () => {
+  it("resumes a fast refill at the chosen speed only once per recovery window", () => {
+    const { sync, cameras } = grid();
+    function sample(now: number, stalled: boolean) {
+      for (const camera of cameras) {
+        camera.readyState = stalled ? 2 : 4;
+        camera.buffered.end = () => stalled ? 1.02 : 2.8;
+      }
+      sync.pace(cameras, 2, now);
+    }
+    sample(200, true);
+    expect(sync.holding).toBe(true);
+    sample(800, false);
+    expect(sync.holding).toBe(false);
+    sample(1000, false);
+    expect(sync.rate).toBe(2);
+    sample(1600, true);
+    expect(sync.holding).toBe(true);
+    sample(1800, false);
+    expect(sync.rate).toBe(1);
+    sample(9800, false);
+    expect(sync.rate).toBe(2);
+  });
+
+  it("requires every angle and a prompt refill to retry the chosen speed", () => {
+    for (const late of [false, true]) {
+      const { sync, cameras } = grid();
+      for (const camera of cameras) {
+        camera.readyState = 2;
+        camera.buffered.end = () => 1.03;
+      }
+      sync.pace(cameras, 2, 100);
+      for (const camera of cameras) {
+        camera.readyState = 4;
+        camera.buffered.end = () => 5;
+      }
+      sync.pace(late ? cameras : cameras.slice(1), 2, late ? 800 : 400, cameras.length);
+      expect(sync.rate).toBe(1);
+      expect(sync.holding).toBe(false);
+    }
+  });
+
   it("keeps selected speed through frame drops while playback stays aligned", () => {
     const { sync, cameras } = grid();
     cameras[0].currentTime += 0.09;

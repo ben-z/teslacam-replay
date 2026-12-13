@@ -8,10 +8,10 @@ import { setTimeout as delay } from "node:timers/promises";
 
 // Exercise the real Drive client, MP4 clock reader and FFmpeg paths without
 // needing Drive credentials or shipping recordings with the test.
-export async function startDrive(directory, { minutes = 0, latency = 0, previews = 0 } = {}) {
+export async function startDrive(directory, { minutes = 0, latency = 0, previews = 0, videoSize = "320x180" } = {}) {
   const movie = join(directory, "test.mp4");
   execFileSync("ffmpeg", [
-    "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12",
+    "-loglevel", "error", "-f", "lavfi", "-i", `testsrc2=size=${videoSize}:rate=12`,
     "-f", "lavfi", "-i", "anullsrc=cl=stereo:r=44100", "-t", "30",
     "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-bf", "0", "-g", "12", "-c:a", "aac",
     "-metadata", "creation_time=2026-11-15T10:00:00Z", movie,

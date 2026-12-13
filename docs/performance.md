@@ -45,8 +45,8 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | Header bytes requested | 10,166,272 | 5,148,672 |
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
-| Lazy player JavaScript, gzip | 174.5 kB | 122.7 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 80.3 kB |
+| Lazy player JavaScript, gzip | 174.5 kB | 123.1 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 80.4 kB |
 
 The library total includes a 6.5 kB startup module. It starts IndexedDB
 and catalog requests during the main bundle download. The main entry
@@ -54,6 +54,13 @@ imports that same module URL and reuses its archive. Keep the two module
 scripts in order. WebKit can defer an async startup module until after
 the larger script. A direct recording link skips catalog discovery.
 The browser test holds the main bundle to verify this behavior.
+
+Selecting a source, date or timeline, or moving to a card, prepares the
+player module. The first playlist request still requires opening a
+recording. Preparing code and fetching the next clip both respect Data
+Saver and 2G connections. A filtered loading indicator covers only that
+source and date or the visible week. The private test returns to All
+before it checks for late errors across the archive.
 
 Opening a Recent bookmark can otherwise require listing a whole date and
 reading every clock after a server restart. A direct link checks IndexedDB
@@ -135,8 +142,10 @@ network, device, cache ages and recording mix.
    synchronization loop. Some decoders stall on every playback rate change.
    When multiple angles run out of data or repeated frame drops cause drift
    at high speed, Grid can hold for up to 1.5 seconds to refill buffers. It
-   reports the temporary 1× rate and retries after eight seconds without
-   further pressure. If several angles exhaust their buffers again at
+   reports the temporary 1× rate. After brief starvation it retries the
+   selected speed if all cameras refill within 650 ms. Decoder pressure,
+   slower refills or another stall require eight seconds without further
+   pressure before retrying. If several angles exhaust their buffers again at
    1×, Grid can hold for up to 800 ms with at least that much playback
    time between holds. A waiting event can trigger a check immediately.
    Pause, Focus and speed changes cancel recovery.
@@ -146,6 +155,22 @@ network, device, cache ages and recording mix.
    download before smaller cameras fetch several fragments ahead. A
    request already in progress can exceed this margin. An empty camera
    can always request its next fragment.
+
+   Grid defaults to Standard. A viewer can choose Data saver for a slower
+   connection. It reuses the same playlist with relative chunk URLs under
+   `grid-v1`. FFmpeg encodes each requested local fragment at up to 512
+   pixels wide and 18 fps, preserving timestamps and copying the audio.
+   An x264 rate limit scales down for small fragments. A one-second
+   transfer can exceed that rate due to the keyframe, audio and framing.
+   No second source download is needed to convert a cached fragment.
+   The tradeoffs are less detail, server CPU and extra latency on a miss.
+   At most three encodes run at once with 15 queued. Viewers share work
+   on a fragment, and leaving cancels unneeded work. A 64 MiB memory
+   cache serves short rewinds. HLS.js buffers up to about four seconds
+   ahead for this mode. Choosing Focus restores the standard stream at
+   the current position. The choice of Grid quality lasts for the tab
+   and is independent of the browser's Data Saver connection flag.
+
    Near the end of a clip, the browser can prepare the following clip's
    playlist and first immutable chunk at low priority. It only prepares
    selected cameras, skips Data Saver and 2G connections and cancels
@@ -157,6 +182,9 @@ network, device, cache ages and recording mix.
    and capture-time metadata require additional space. A production pod
    replacement starts with an empty server cache. Browser snapshots can
    still be revalidated without rereading video headers.
+   The same work queue implementation handles each resource independently.
+   A pending driving data request leaves its queue when its last viewer
+   disconnects. Event headers take priority over queued bulk Recent reads.
 
 ## Measure the deployed app with real recordings
 
@@ -200,12 +228,15 @@ outside the scrolling area. Compare transfers only when the card counts
 match. Each visible preview must finish loading. These visits let Drive
 finish returning images that immediate playback might interrupt.
 
-Finally the extension opens Saved twice in separate empty browser contexts
+Finally the extension opens Saved four times in separate empty browser contexts
 with Chrome's 30 Mbps download limit and 30 ms added latency. Each plays
 1.65 seconds before seeking five seconds, leaving less than half a second
-in a typical one-second fragment. The two Grid checks request 1× and 2×
-respectively. Compare these with each other and with the normal visits.
-They still use real camera files when run against the private deployment.
+in a typical one-second fragment. Each Grid quality is tested at 1× and 2×.
+Data saver readiness includes the time to change the setting. Each run
+starts with an empty browser cache but shares the server cache, so the
+second Data saver run may reuse conversions. Both check the return to
+Focus within 250 ms of the paused position. The private deployment
+provides real camera files for these comparisons.
 
 - **Library** measures navigation to the first enabled card. **Open**
   measures click to player shell, decoded frame and first presented frame.
@@ -228,7 +259,11 @@ They still use real camera files when run against the private deployment.
   transfer bytes and longest transfer cover completed media requests since
   grid selection. A healthy buffer with a high drop rate points to local
   playback pressure. An empty buffer calls for checking segment delivery.
-  `limited` counts samples showing the recovery message. `rateMet` is
+  `previewChunks` and `previewBytes` count only Data saver transfers.
+  `movies` and `previewMovies` count manifest responses reporting a
+  source open. Check upstream logs for the actual number of range reads.
+  `limited` counts samples showing the recovery message, including
+  `holding` samples spent waiting for a refill. `rateMet` is
   one if no recovery was needed and the slowest camera sustained at least
   90% of the selected speed. A synchronized run can
   still miss the selected speed. Check both. Missing alignment, median

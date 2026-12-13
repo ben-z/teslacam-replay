@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore, Component } from "react";
 import type { ReactNode } from "react";
 import { fetchEvent } from "./api";
+import { canPrefetch } from "./connection";
 import { archiveEvents, RecordingArchive } from "./recordingArchive";
 import { archiveDayKey, type ArchiveDay, type ArchiveDayKey, type RecordingType } from "./archive";
 import { EventBrowser } from "./components/EventBrowser";
@@ -10,7 +11,7 @@ import { compareRecordingOrder } from "./events";
 const loadPlayer = () => import("./components/Player");
 function preloadPlayer() {
   // Fetch the player chunk on deliberate interaction, never the video itself.
-  if (!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) {
+  if (canPrefetch()) {
     void loadPlayer().catch(() => { /* Opening the recording will surface an error. */ });
   }
 }

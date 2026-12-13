@@ -1,0 +1,107 @@
+import { EventEmitter } from "node:events";
+import type { FileHandle } from "node:fs/promises";
+import { PassThrough } from "node:stream";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GridPreviews } from "./grid-preview.js";
+
+const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
+vi.mock("node:child_process", () => ({ spawn }));
+
+class Encoder extends EventEmitter {
+  readonly stdout = new PassThrough();
+  readonly kill = vi.fn(() => this.emit("close", null));
+
+  finish(bytes: string, code = 0) {
+    this.stdout.end(bytes);
+    this.emit("close", code);
+  }
+}
+
+const file = { fd: 42 } as FileHandle;
+let encoders: Encoder[];
+beforeEach(() => {
+  encoders = [];
+  spawn.mockReset().mockImplementation(() => {
+    const encoder = new Encoder();
+    encoders.push(encoder);
+    return encoder;
+  });
+});
+
+describe("on-demand grid fragments", () => {
+  it("shares one local file conversion and cancels only when all subscribers leave", async () => {
+    const previews = new GridPreviews();
+    const viewers = [new AbortController(), new AbortController()];
+    const pending = Promise.allSettled(viewers.map((viewer) => previews.read("source", file, 500_000, viewer.signal)));
+    await vi.waitFor(() => expect(encoders).toHaveLength(1));
+    expect(spawn).toHaveBeenCalledWith("ffmpeg", expect.arrayContaining(["pipe:0", "pipe:1", "-copyts"]),
+      expect.objectContaining({ stdio: [file.fd, "pipe", "ignore"], timeout: 15000 }));
+    viewers[0].abort();
+    expect(encoders[0].kill).not.toHaveBeenCalled();
+    viewers[1].abort();
+    expect(encoders[0].kill).toHaveBeenCalledOnce();
+    expect((await pending).map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+    const next = previews.read("source", file, 500_000, new AbortController().signal);
+    await vi.waitFor(() => expect(encoders).toHaveLength(2));
+    encoders[1].finish("grid");
+    expect(await next).toEqual(Buffer.from("grid"));
+  });
+
+  it.each([[4_000, 96_000], [60_000, 120_000], [2_000_000, 500_000]])(
+    "limits preview bitrate for a %i byte input",
+    async (bytes, rate) => {
+      const previews = new GridPreviews();
+      const pending = previews.read("clip", file, bytes, new AbortController().signal);
+      await vi.waitFor(() => expect(encoders).toHaveLength(1));
+      const args = spawn.mock.calls[0][1] as string[];
+      expect(args[args.indexOf("-maxrate") + 1]).toBe(String(rate));
+      expect(args[args.indexOf("-bufsize") + 1]).toBe(String(rate / 2));
+      encoders[0].finish("grid");
+      await pending;
+    },
+  );
+
+  it("bounds work and discards a cancelled seek without starting FFmpeg", async () => {
+    const previews = new GridPreviews();
+    const viewers = Array.from({ length: 19 }, () => new AbortController());
+    const pending = Promise.allSettled(viewers.map(({ signal }, index) => previews.read(String(index), file, 500_000, signal)));
+    await vi.waitFor(() => expect(encoders).toHaveLength(3));
+    for (const controller of viewers.slice(3)) controller.abort();
+    for (const encoder of encoders) encoder.finish("grid");
+    const results = await pending;
+    expect(encoders).toHaveLength(3);
+    expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(3);
+    expect(results.at(-1)).toMatchObject({ status: "rejected", reason: { message: expect.stringContaining("busy") } });
+  });
+
+  it("retains recently requested fragments within the byte budget", async () => {
+    const previews = new GridPreviews(6);
+    const signal = new AbortController().signal;
+    const load = async (name: string) => {
+      const count = encoders.length;
+      const read = previews.read(name, file, 500_000, signal);
+      await vi.waitFor(() => expect(encoders).toHaveLength(count + 1));
+      encoders[count].finish(name);
+      expect(await read).toEqual(Buffer.from(name));
+    };
+    await load("one");
+    await load("two");
+    expect(await previews.read("one", file, 500_000, signal)).toEqual(Buffer.from("one"));
+    await load("new");
+    expect(await previews.read("one", file, 500_000, signal)).toEqual(Buffer.from("one"));
+    await load("two");
+    expect(encoders).toHaveLength(4);
+  });
+
+  it("rejects failed, empty and oversized output and never caches it", async () => {
+    const previews = new GridPreviews();
+    for (const [text, code] of [["partial", 1], ["", 0], ["x".repeat(4 * 1024 * 1024 + 1), 0]] as const) {
+      const count = encoders.length;
+      const read = previews.read("repeated", file, 500_000, new AbortController().signal);
+      await vi.waitFor(() => expect(encoders).toHaveLength(count + 1));
+      encoders[count].finish(text, code);
+      await expect(read).rejects.toThrow("Cannot encode");
+    }
+    expect(encoders[2].kill).toHaveBeenCalledOnce();
+  });
+});

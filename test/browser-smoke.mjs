@@ -20,7 +20,7 @@ assert(existsSync("dist/index.html"), "Build the frontend with npm run build fir
 const cache = await mkdtemp(join(tmpdir(), "replay-browser-"));
 let drive, server, browser;
 try {
-  drive = await startDrive(cache, { minutes: 3, previews: 24 });
+  drive = await startDrive(cache, { minutes: 3, previews: 24, videoSize: "640x360" });
   server = await startReplay(cache, drive);
   browser = await browserType.launch({ executablePath });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US", timezoneId: "Asia/Tokyo" });
@@ -75,6 +75,10 @@ try {
   try {
     await card.first().waitFor();
     assert(!requests.some((path) => path.startsWith("/api/archive/SavedClips/")));
+    const prepared = page.waitForResponse("**/assets/Player-*.js");
+    await button("Saved").click();
+    assert.ok((await prepared).ok());
+    assert(!requests.some((path) => path.startsWith("/api/hls/")), "Filtering should prepare only the player code");
     await card.first().click();
     await page.waitForFunction(() => document.querySelector("video")?.readyState >= 3);
     assert(!requests.some((path) => /^\/api\/events\/[^/]+\/[^/]+$/.test(path)), "A single complete folder should play immediately");
@@ -125,7 +129,7 @@ try {
   await button("Keyboard shortcuts").click();
   await button("Close keyboard shortcuts").click();
   await shortcuts.waitFor({ state: "hidden" });
-  for (const [width, height] of [[320, 568], [390, 844], [600, 810], [844, 390], [1280, 800]]) {
+  async function checkControls(width, height) {
     await page.setViewportSize({ width, height });
     const overflow = await page.evaluate(() => [...document.querySelectorAll("main button, main select")]
       .filter((control) => {
@@ -142,6 +146,9 @@ try {
         return clipped;
       }).map((button) => button.ariaLabel ?? button.innerText));
     assert.deepEqual(overflow, [], "Controls should fit " + width + "x" + height);
+  }
+  for (const [width, height] of [[320, 568], [390, 844], [600, 810], [844, 390], [1280, 800]]) {
+    await checkControls(width, height);
   }
   await button("Jump to time").click();
   await page.getByLabel("Recorded local time").fill("2026-07-01T10:00:45");
@@ -194,8 +201,32 @@ try {
   });
   await button("Pause").click();
   assert(await front.evaluate((video) => video.paused));
+  const gridQuality = page.getByLabel("Grid quality");
+  assert.equal(await gridQuality.inputValue(), "standard");
+  const pausedAt = await front.evaluate((video) => video.currentTime);
+  await gridQuality.selectOption("preview");
+  await page.waitForFunction((pausedAt) => {
+    const angles = [...document.querySelectorAll("video")];
+    return angles.length === 6 && angles.every((v) => v.readyState >= 3 && !v.seeking &&
+      v.videoWidth === 512 && v.paused && Math.abs(v.currentTime - pausedAt) < 0.25);
+  }, pausedAt);
+  assert(requests.some((path) => path.includes("/grid-v1/") && path.endsWith(".ts")));
+  await accessibility("Grid");
+  for (const [width, height] of [[320, 568], [390, 844], [844, 390], [1280, 800]]) {
+    await checkControls(width, height);
+  }
+  await page.getByLabel("Playback speed").selectOption("1");
+  await button("Play").click();
+  await page.waitForFunction((pausedAt) => {
+    const times = [...document.querySelectorAll("video")].map((video) => video.currentTime);
+    return Math.min(...times) > pausedAt + 1 && Math.max(...times) - Math.min(...times) < 0.15;
+  }, pausedAt);
+  await button("Pause").click();
   await button("Focus Rear camera").press("Enter");
-  await page.waitForFunction(() => document.querySelector('video[aria-label="Rear camera"]')?.readyState >= 2);
+  await page.waitForFunction(() => {
+    const rear = document.querySelector('video[aria-label="Rear camera"]');
+    return rear?.readyState >= 2 && rear.videoWidth === 640;
+  });
   assert.equal(await page.getByLabel("Focused camera").inputValue(), "back");
   await button("Back to browse").click();
   await card.waitFor();
@@ -209,6 +240,9 @@ try {
   await page.goto(origin + "/#/event/SavedClips/2026-07-01_10-00-00");
   await front.waitFor();
   assert(!requests.some((path) => catalogs.includes(path)), "Direct playback should skip the library");
+  await button("Grid").click();
+  assert.equal(await gridQuality.inputValue(), "preview", "Reuse the selected Grid quality in this tab");
+  await gridQuality.selectOption("standard");
 
   // The previously visited Recent day should play even while Drive checks
   // its revision. A failed check must leave playback and a retry available.

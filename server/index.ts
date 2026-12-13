@@ -19,10 +19,11 @@ import { createGDriveLiteFromEnv, type DriveThumbnailSource } from "./gdrive-lit
 import { basicAuthConfigFromEnv, isBasicAuthAuthorized } from "./basic-auth.js";
 import { SharedDownload } from "./in-flight.js";
 import { WorkPool } from "./work-pool.js";
+import { GridPreviews } from "./grid-preview.js";
 import { readVideo, MAX_TELEMETRY_BYTES } from "./video-read.js";
 import { assertArchiveDate, isRecordingType, RECORDING_TYPES } from "../src/archive.js";
 import { recordingWallTimeMs } from "../src/playback.js";
-import { ALL_CAMERAS, HLS_CHUNK_NAME, type DashcamEvent as PublicDashcamEvent } from "../src/types.js";
+import { ALL_CAMERAS, GRID_PREVIEW_PATH, HLS_CHUNK_NAME, type DashcamEvent as PublicDashcamEvent } from "../src/types.js";
 
 const appOrigin = process.env.APP_ORIGIN;
 if (appOrigin !== undefined) {
@@ -369,7 +370,7 @@ app.get("/api/video/:type/:eventId/:segment/telemetry", async (c) => {
 
   try {
     const result = await pendingTelemetry.run(cacheKey, c.req.raw.signal, async (signal) => {
-      const release = await telemetryReaders.acquire();
+      const release = await telemetryReaders.acquire({ signal });
       if (!release) throw new HTTPException(503, { message: "Driving data is busy. Retry shortly." });
       try {
         signal.throwIfAborted();
@@ -397,8 +398,13 @@ app.get("/api/video/:type/:eventId/:segment/telemetry", async (c) => {
 
 // --- HLS streaming ---
 
+const previews = new GridPreviews();
+const playlistBase = "/api/hls/:type/:eventId/:segment/:camera";
+const previewBase = `${playlistBase}/:variant{${GRID_PREVIEW_PATH}}` as const;
+
 // Manifest route: triggers lazy segmentation, then serves .m3u8
-app.get("/api/hls/:type/:eventId/:segment/:camera/stream.m3u8", async (c) => {
+// The identical playlist resolves relative chunk names under the selected path.
+app.on("GET", [`${playlistBase}/stream.m3u8`, `${previewBase}/stream.m3u8`], async (c) => {
   const { type, eventId, segment, camera } = c.req.param();
   const startPosition = Number(c.req.query("start") ?? 0);
   if (!validMedia(type, eventId, segment, camera) || !Number.isSafeInteger(startPosition) || startPosition < 0) {
@@ -432,7 +438,7 @@ app.get("/api/hls/:type/:eventId/:segment/:camera/stream.m3u8", async (c) => {
 });
 
 // Chunk route: serves .ts segment files from cache
-app.get("/api/hls/:type/:eventId/:segment/:camera/:chunk", async (c) => {
+app.on("GET", [`${playlistBase}/:chunk`, `${previewBase}/:chunk`], async (c) => {
   const { type, eventId, segment, camera, chunk } = c.req.param();
   if (!validMedia(type, eventId, segment, camera) || !HLS_CHUNK_NAME.test(chunk)) {
     return c.json({ error: "Invalid params" }, 400);
@@ -447,12 +453,24 @@ app.get("/api/hls/:type/:eventId/:segment/:camera/:chunk", async (c) => {
     file = await open(path.join(dir, chunk), constants.O_RDONLY | constants.O_NOFOLLOW);
     const fileStat = await file.stat();
     if (!fileStat.isFile()) throw new Error("Invalid HLS chunk");
-    const stream = file.createReadStream();
-    return new Response(Readable.toWeb(stream) as ReadableStream, {
+    const headers = {
+      "Content-Type": "video/mp2t",
+      "Cache-Control": "private, max-age=86400, immutable",
+    };
+    if (c.req.param("variant") === GRID_PREVIEW_PATH) {
+      try {
+        const data = await previews.read(chunk, file, fileStat.size, c.req.raw.signal);
+        return new Response(data, { headers: { ...headers, "Content-Length": String(data.length) } });
+      } catch {
+        return c.json({ error: "Grid preview unavailable. Try standard quality." }, 503);
+      } finally {
+        await file.close();
+      }
+    }
+    return new Response(Readable.toWeb(file.createReadStream()) as ReadableStream, {
       headers: {
+        ...headers,
         "Content-Length": String(fileStat.size),
-        "Content-Type": "video/mp2t",
-        "Cache-Control": "private, max-age=86400, immutable",
       },
     });
   } catch (error) {

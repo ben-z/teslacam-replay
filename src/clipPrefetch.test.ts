@@ -22,6 +22,16 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("preparing the next video", () => {
+  it("keeps data saver active across file changes", async () => {
+    request.mockImplementation(async (url: string | URL | Request) => String(url).includes("stream.m3u8")
+      ? new Response("#EXTM3U\n" + name)
+      : new Response("video", { headers: { "Content-Length": "5" } }));
+    const cancel = prepareNextClip(event, clip, null, true);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+    for (const [url] of request.mock.calls) expect(String(url)).toContain("/grid-v1/");
+    cancel?.();
+  });
+
   it("fetches a fresh playlist and only the first immutable fragment for the focused camera", async () => {
     const response = new Response("video", { headers: { "Content-Length": "5" } });
     request.mockResolvedValueOnce(new Response("#EXTM3U\r\n#EXTINF:1,\r\n" + name + "\r\nchunk_0123456789abcdef_001.ts"))

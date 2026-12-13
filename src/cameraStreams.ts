@@ -5,12 +5,14 @@ import type { CameraAngle } from "./types";
 // A cold manifest may wait for server-side segmentation.
 const HLS_LOAD_TIMEOUT_MS = 120_000;
 const BUFFER_SECONDS = 10;
+const PREVIEW_SECONDS = 4;
 const GRID_HEADROOM_SECONDS = 0.65;
 
 interface Source {
   url: string;
   eventKey: string;
   timestamp: string;
+  preview: boolean;
   startPosition: number;
 }
 
@@ -38,12 +40,12 @@ export class CameraStreams {
         if (hls && !video.ended) least = Math.min(least, bufferedAhead(video));
       }
     }
-    for (const { hls } of this.active.values()) {
+    for (const { hls, preview } of this.active.values()) {
       if (!hls) continue;
       // HLS.js normally takes the larger of its byte and time targets.
       // Use time alone while catching up. Keep the decoder's hard cap.
-      hls.config.maxBufferSize = least < 2 ? 0 : Hls.DefaultConfig.maxBufferSize;
-      hls.config.maxBufferLength = least < 2 ? least + GRID_HEADROOM_SECONDS : BUFFER_SECONDS;
+      hls.config.maxBufferSize = least < 2 || preview ? 0 : Hls.DefaultConfig.maxBufferSize;
+      hls.config.maxBufferLength = least < 2 ? least + GRID_HEADROOM_SECONDS : preview ? PREVIEW_SECONDS : BUFFER_SECONDS;
     }
   };
 
@@ -77,8 +79,8 @@ export class CameraStreams {
       const hls = new Hls({
         startPosition: source.startPosition,
         progressive: source.focused && source.startPosition === 0,
-        maxBufferLength: BUFFER_SECONDS,
-        maxMaxBufferLength: 30,
+        maxBufferLength: source.preview ? PREVIEW_SECONDS : BUFFER_SECONDS,
+        maxMaxBufferLength: source.preview ? PREVIEW_SECONDS : 30,
         manifestLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
         levelLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
         fragLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,

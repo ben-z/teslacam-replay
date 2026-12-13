@@ -15,8 +15,8 @@ const folders = ["SavedClips", "SentryClips", "RecentClips"].map((name) => ({
 const recording = "2026-10-22_12-00-00";
 const created = "2026-10-22T12:00:00Z";
 execFileSync("ffmpeg", [
-  "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=12",
-  "-t", "4", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-bf", "0", "-g", "12",
+  "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=36",
+  "-t", "4", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-bf", "0", "-g", "36",
   "-metadata", "creation_time=" + created, "/tmp/smoke.mp4",
 ]);
 const movie = await readFile("/tmp/smoke.mp4");
@@ -131,6 +131,21 @@ assert.equal(media.headers.get("Cache-Control"), "private, max-age=86400, immuta
 assert.deepEqual(Buffer.from(await media.arrayBuffer()), transportBytes);
 const reads = ranges.length;
 assert.equal(await (await request(base + "stream.m3u8")).text(), manifest);
+const { GRID_PREVIEW_PATH } = await import("/app/src/types.ts");
+const preview = base + GRID_PREVIEW_PATH + "/";
+assert.equal(await (await request(preview + "stream.m3u8")).text(), manifest);
+const compact = await request(preview + chunk);
+const reduced = Buffer.from(await compact.arrayBuffer());
+assert(reduced.length < transportBytes.length, "Data saver enlarged the test fragment");
+assert.equal(compact.headers.get("Content-Length"), String(reduced.length));
+assert.equal(compact.headers.get("Cache-Control"), "private, max-age=86400, immutable");
+const info = JSON.parse(execFileSync("ffprobe", [
+  "-loglevel", "error", "-f", "mpegts", "-select_streams", "v:0", "-count_frames",
+  "-show_entries", "stream=width,height,nb_read_frames", "-of", "json", "pipe:0",
+], { input: reduced }));
+assert.deepEqual(info.streams[0], { width: 512, height: 288, nb_read_frames: "18" });
+assert.deepEqual(Buffer.from(await (await request(preview + chunk)).arrayBuffer()), reduced);
+assert.deepEqual(Buffer.from(await (await request(base + chunk)).arrayBuffer()), transportBytes);
 assert.equal(ranges.length, reads, "A cached playlist reread the movie");
 console.log("Packaged application, archive validation, frontend encodings and real FFmpeg playback and caching passed.");
 process.exit(0);
