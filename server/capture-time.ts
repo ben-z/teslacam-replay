@@ -3,14 +3,16 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { DriveFileSource } from "./gdrive-lite.js";
 import { sourceIdentity } from "./source-identity.js";
+import { InFlight } from "./in-flight.js";
+import { countHeaderRange } from "./server-timing.js";
 
 // Small windows avoid downloading video data while following MP4 box headers.
 // The total budget bounds remote IO even for a malformed chain of boxes.
-const HEADER_CONFIG = { windowBytes: 4096, tailBytes: 48 * 1024, maximumReadBytes: 64 * 1024 } as const;
+const HEADER_CONFIG = { windowBytes: 4096, tailBytes: 48 * 1024, maximumReadBytes: 64 * 1024, sampleSize: 8 } as const;
 const MP4_EPOCH_MS = Date.UTC(1904, 0, 1);
 
 type ReadRange = (source: DriveFileSource, start: number, end: number) => Promise<Buffer>;
-type ReadOptions = { readRange?: ReadRange; preferTail?: boolean };
+type ReadOptions = { readRange?: ReadRange; preferTail?: boolean; bulk?: boolean };
 
 // The same camera usually produces similarly sized, trailing movie boxes.
 // Learn where to look, never what time to return. Stop probing when the
@@ -23,32 +25,34 @@ class MovieLocations {
   }
 
   observe(bytesFromEnd: number): void {
-    const band = Math.ceil(bytesFromEnd / HEADER_CONFIG.windowBytes) * HEADER_CONFIG.windowBytes;
-    this.recent.push(band);
+    this.recent.push(bytesFromEnd);
     if (this.recent.length > 64) this.recent.shift();
   }
 
   predict(): number | undefined {
     if (this.learning) return;
-    const counts = new Map<number, number>();
-    for (const band of this.recent) {
-      if (band === 0) continue;
-      const count = (counts.get(band) ?? 0) + 1;
-      if (count > this.recent.length / 2) return band;
-      counts.set(band, count);
+    // Center the probe on the densest cluster, even if it straddles a
+    // block boundary. Reserve space through the version 1 track header.
+    const width = HEADER_CONFIG.windowBytes - (8 + 120 + 8);
+    const offsets = this.recent.filter((n) => n > 0).sort((a, b) => a - b);
+    let result, best = this.recent.length / 2;
+    for (let left = 0, right = 0; right < offsets.length; right++) {
+      while (offsets[right] - offsets[left] > width) left++;
+      const count = right - left + 1;
+      if (count <= best) continue;
+      best = count;
+      result = Math.max(HEADER_CONFIG.windowBytes, Math.floor((offsets[left] + offsets[right] + width) / 2));
     }
+    return result;
   }
 }
 
 export class CaptureTimeReader {
-  private readonly pending = new Map<string, Promise<number>>();
+  private readonly pending = new InFlight<number>();
   private readonly locations = new MovieLocations();
+  private readonly samples = new Set<Promise<number>>();
 
   constructor(private readonly readRange: ReadRange, private readonly cacheDirectory: string) {}
-
-  get learning(): boolean {
-    return this.locations.learning;
-  }
 
   async read(source: DriveFileSource, options: ReadOptions = {}): Promise<number> {
     if (!source.id || !Number.isSafeInteger(source.sizeBytes) || source.sizeBytes! < 8) {
@@ -58,16 +62,12 @@ export class CaptureTimeReader {
       throw new Error(`Cannot read capture time for ${source.name}: missing valid source revision`);
     }
     const key = createHash("sha256").update(sourceIdentity(source)).digest("hex");
-    const existing = this.pending.get(key);
-    if (existing) return existing;
-    const promise = this.readCached(source, key, options).catch((cause: unknown) => {
+    return this.pending.run(key, () => this.readCached(source, key, options)).catch((cause: unknown) => {
       throw new Error(`Cannot read capture time for ${source.name}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
-    }).finally(() => this.pending.delete(key));
-    this.pending.set(key, promise);
-    return promise;
+    });
   }
 
-  private async readCached(source: DriveFileSource, key: string, { readRange = this.readRange, preferTail = false }: ReadOptions): Promise<number> {
+  private async readCached(source: DriveFileSource, key: string, options: ReadOptions): Promise<number> {
     const file = path.join(this.cacheDirectory, `${key}.json`);
     try {
       let parsed: unknown;
@@ -83,12 +83,30 @@ export class CaptureTimeReader {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const captureTimeMs = await readMovieCreationTime(source, readRange, this.locations, preferTail);
+    const captureTimeMs = await this.readRemote(source, options);
     await mkdir(this.cacheDirectory, { recursive: true });
     const temporary = `${file}.${randomUUID()}.tmp`;
     await writeFile(temporary, JSON.stringify(captureTimeMs));
     await rename(temporary, file);
     return captureTimeMs;
+  }
+
+  private async readRemote(source: DriveFileSource, { readRange = this.readRange, preferTail = false, bulk }: ReadOptions) {
+    // Only actual cache misses teach us the layout. Share a small sample
+    // across pages and days and let the rest start as soon as it is useful.
+    // An interactive recording never waits on a bulk scan.
+    if (bulk && source.sizeBytes! > HEADER_CONFIG.windowBytes) {
+      while (this.locations.learning && this.samples.size >= HEADER_CONFIG.sampleSize) {
+        // A sample error belongs to that file and its caller.
+        await Promise.race(this.samples).catch(() => {});
+      }
+      if (this.locations.learning) {
+        const sample = readMovieCreationTime(source, readRange, this.locations, true);
+        this.samples.add(sample);
+        try { return await sample; } finally { this.samples.delete(sample); }
+      }
+    }
+    return readMovieCreationTime(source, readRange, this.locations, preferTail);
   }
 }
 
@@ -137,6 +155,7 @@ async function readMovieCreationTime(
       const end = Math.min(limit, offset + Math.max(length, HEADER_CONFIG.windowBytes)) - 1;
       const requested = end - offset + 1;
       if (readBytes + requested > HEADER_CONFIG.maximumReadBytes) throw new Error("MP4 headers exceed the capture-time read budget");
+      countHeaderRange(requested, readBytes === 0);
       window = await readRange(source, offset, end);
       if (window.length !== requested) throw new Error(`Truncated MP4 range: expected ${requested} bytes, received ${window.length}`);
       windowStart = offset;

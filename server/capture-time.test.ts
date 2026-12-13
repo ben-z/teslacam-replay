@@ -98,6 +98,54 @@ describe("original MP4 creation time", () => {
     expect(last.readRange).toHaveBeenCalledTimes(1);
   });
 
+  it("learns across 4 KiB boundaries instead of splitting nearby clocks into unrelated bands", async () => {
+    const files = Array.from({ length: 8 }, (_, i) => trailingFixture(i, 30_000_000, i % 2 ? 20_400 : 20_300));
+    const reader = new CaptureTimeReader((file, start, end) =>
+      files[Number(file.id)].readRange(file, start, end), cacheDirectory);
+    for (const [i, file] of files.entries()) {
+      expect(await reader.read(file.source)).toBe(CAPTURE_TIME + i * 1000);
+      if (i >= 4) expect(file.readRange).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("shares a small learning sample across concurrent bulk reads, even after a cached first page", async () => {
+    const files = Array.from({ length: 72 }, (_, i) => trailingFixture(i));
+    const read = (file: DriveFileSource, start: number, end: number) => files[Number(file.id)].readRange(file, start, end);
+    const warm = new CaptureTimeReader(read, cacheDirectory);
+    for (const file of files.slice(0, 8)) await warm.read(file.source);
+    const reader = new CaptureTimeReader(read, cacheDirectory);
+    const clocks = await Promise.all(files.map((file) => reader.read(file.source, { bulk: true })));
+    expect(clocks).toEqual(files.map((_, i) => CAPTURE_TIME + i * 1000));
+    const reads = files.slice(8).flatMap((file) => file.readRange.mock.calls);
+    expect(reads).toHaveLength(64);
+    const samples = reads.filter(([, start, end]) => end - start + 1 > 4096);
+    expect(samples.length).toBeGreaterThanOrEqual(4);
+    expect(samples.length).toBeLessThanOrEqual(11);
+    expect(samples.every(([, start, end]) => end - start + 1 <= 48 * 1024)).toBe(true);
+  });
+
+  it("does not strand other pages or interactive opens when a learning sample fails", async () => {
+    const files = Array.from({ length: 24 }, (_, i) => trailingFixture(i));
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    let started = 0;
+    const reader = new CaptureTimeReader(async (file, start, end) => {
+      if (file !== files[0].source && ++started <= 8) {
+        await gate;
+        throw new Error("Provider error");
+      }
+      return files[Number(file.id)].readRange(file, start, end);
+    }, cacheDirectory);
+    const pending = Promise.allSettled(files.slice(1).map((file) => reader.read(file.source, { bulk: true })));
+    try {
+      await vi.waitFor(() => expect(started).toBe(8));
+      expect(await reader.read(files[0].source, { preferTail: true })).toBe(CAPTURE_TIME);
+    } finally { finish(); }
+    const results = await pending;
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(8);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(15);
+  });
+
   it.each([true, false])("retains the bounded fallback for unrecognized layouts (fast start %s)", async (fastStart) => {
     const file = fixture(box("moov", movieHeader(1, CAPTURE_TIME), true), 12_000_000, fastStart);
     const reader = new CaptureTimeReader(file.readRange, cacheDirectory);

@@ -10,27 +10,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { open, readFile } from "fs/promises";
 import path from "path";
 import { Readable } from "stream";
-import {
-  scanEventFolder,
-  getClipSource,
-  getEventThumbnail,
-  type DashcamEvent,
-  type EventType,
-} from "./scan.js";
+import { getEventThumbnail, type DashcamEvent, type EventType } from "./scan.js";
+import { createRecordingLibrary, EVENT_FOLDER_PATTERN } from "./recording-library.js";
 import { extractTelemetryFromBuffer, type TelemetryData } from "./sei.js";
 import { ensureHlsSegments, hlsManifestPath, hlsCacheDir, touchHlsCache } from "./hls.js";
-import { createGDriveLiteFromEnv, DriveNotFoundError, type DriveEntry, type DriveFileSource, type DriveThumbnailSource } from "./gdrive-lite.js";
+import { createGDriveLiteFromEnv, type DriveThumbnailSource } from "./gdrive-lite.js";
 import { basicAuthConfigFromEnv, isBasicAuthAuthorized } from "./basic-auth.js";
-import { RecentArchive } from "./recent-archive.js";
-import { RecordingIndex } from "./recording-index.js";
-import { archiveRevision, type DayRead } from "./archive-revision.js";
-import { compareRecordingOrder, mergeRecentFragments } from "../src/events.js";
-import { oldestArchiveDate } from "./archive-date-bounds.js";
-import { mapLimit } from "./map-limit.js";
-import { InFlight, SharedDownload } from "./in-flight.js";
+import { SharedDownload } from "./in-flight.js";
 import { WorkPool } from "./work-pool.js";
 import { readVideo, MAX_TELEMETRY_BYTES } from "./video-read.js";
-import { assertArchiveDate, isDayETag, RECORDING_TYPES } from "../src/archive.js";
+import { assertArchiveDate, isRecordingType, RECORDING_TYPES } from "../src/archive.js";
 import { recordingWallTimeMs } from "../src/playback.js";
 import { ALL_CAMERAS, type DashcamEvent as PublicDashcamEvent } from "../src/types.js";
 
@@ -48,8 +37,7 @@ async function verifyDrive(): Promise<void> {
   try {
     await drive.healthCheck();
     const rootEntries = (await drive.listRoot()).files;
-    const expected = ["SavedClips", "SentryClips", "RecentClips"];
-    const found = expected.filter((name) => rootEntries.some((entry) => entry.name === name));
+    const found = RECORDING_TYPES.filter((name) => rootEntries.some((entry) => entry.name === name));
     if (found.length === 0) {
       console.warn("Warning: No TeslaCam folders (SavedClips, SentryClips, RecentClips) found.");
       console.warn("Check that gdrive-serve-lite is serving the TeslaCam folder root.");
@@ -64,7 +52,6 @@ async function verifyDrive(): Promise<void> {
 }
 
 await verifyDrive();
-const recentArchive = new RecentArchive(drive);
 
 const app = new Hono();
 const basicAuth = basicAuthConfigFromEnv();
@@ -97,7 +84,7 @@ app.get("/api/version", (c) => c.json({ version: appVersion }));
 app.use("/api/*", async (c, next) => {
   const parts = c.req.path.split("/");
   const type = parts[3] === "page" ? c.req.query("type") : parts[3];
-  if (type !== "SavedClips" && type !== "SentryClips" && type !== "RecentClips") return next();
+  if (!isRecordingType(type)) return next();
   let route: "catalog" | "day" | "page" | "recording" | undefined;
   if (parts[2] === "archive") {
     if (parts.length === 4) route = "catalog";
@@ -144,7 +131,7 @@ if (appOrigin !== undefined) {
 }
 app.use("/api/*", async (c, next) => {
   const path = c.req.path;
-  if (!path.startsWith("/api/archive/") && !path.startsWith("/api/events/") && !path.endsWith("/stream.m3u8")) {
+  if (path !== "/api/archive" && !path.startsWith("/api/archive/") && !path.startsWith("/api/events/") && !path.endsWith("/stream.m3u8")) {
     return next();
   }
   const timing = new RequestTiming();
@@ -159,89 +146,11 @@ const EVENT_FOLDER_ORDER_BY = process.env.GDRIVE_EVENT_ORDER_BY ?? "name desc";
 if (EVENT_FOLDER_ORDER_BY !== "name desc") {
   throw new Error("GDRIVE_EVENT_ORDER_BY must be 'name desc' for chronological archive paging");
 }
-const EVENT_FOLDER_PATTERN = /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/;
-
-const eventIndex = new RecordingIndex();
-const pendingEventScans = new InFlight<DashcamEvent | null>();
-const pendingCatalogs = new InFlight<FolderCatalog>();
-const pendingDays = new InFlight<DayRead>();
-
-interface FolderCatalog {
-  token: string;
-  expires: number;
-  dates: string[];
-  byDay: Map<string, DriveEntry[]>;
-}
-
-// Retain only the latest listing per source. A browser can explicitly reuse
-// it for the following day reads within Drive-lite's default listing TTL.
-const folderCatalogs = new Map<EventType, FolderCatalog>();
-const CATALOG_REUSE_MS = 30_000;
+const library = createRecordingLibrary(drive, EVENT_PAGE_SCAN_CONCURRENCY);
 
 function positiveInt(raw: string | undefined, fallback: number): number {
   const parsed = Number(raw);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function mergeEvent(existing: DashcamEvent, incoming: DashcamEvent): DashcamEvent {
-  const clipsByTimestamp = new Map(existing.clips.map((clip) => [clip.timestamp, clip]));
-  for (const clip of incoming.clips) {
-    const prev = clipsByTimestamp.get(clip.timestamp);
-    if (!prev) {
-      clipsByTimestamp.set(clip.timestamp, clip);
-      continue;
-    }
-    clipsByTimestamp.set(clip.timestamp, {
-      ...prev,
-      ...clip,
-      cameras: Array.from(new Set([...prev.cameras, ...clip.cameras])),
-      sourceByCamera: {
-        ...prev.sourceByCamera,
-        ...clip.sourceByCamera,
-      },
-      thumbnailSource: clip.cameras.includes("front") ? clip.thumbnailSource : prev.thumbnailSource,
-      durationSec: Math.max(prev.durationSec, clip.durationSec),
-    });
-  }
-  const clips = Array.from(clipsByTimestamp.values())
-    .sort((a, b) => a.captureTimeMs - b.captureTimeMs);
-  const cameraCount = new Set(clips.flatMap((clip) => clip.cameras)).size;
-  return {
-    ...existing,
-    ...incoming,
-    id: existing.id,
-    timestamp: clips[0].timestamp.replace("_", "T").replace(/-(\d{2})-(\d{2})$/, ":$1:$2"),
-    clips,
-    totalDurationSec: clips.reduce((sum, clip) => sum + clip.durationSec, 0),
-    cameraCount,
-  };
-}
-
-function rememberEvents(events: DashcamEvent[], mode: "page" | "snapshot"): DashcamEvent[] {
-  // Compatibility pages and single-recording refreshes can contain partial
-  // Recent sessions. Matching timestamps cannot cross a Recent date folder.
-  const touched: { day: Map<string, DashcamEvent>; id: string }[] = [];
-  for (const event of events) {
-    const day = eventIndex.partition(event.type, event.id);
-    touched.push({ day, id: event.id });
-    if (event.type !== "RecentClips") {
-      day.set(event.id, event);
-      continue;
-    }
-    const canonical = [...new Set(day.values())];
-    const known = day.get(event.id);
-    const fragment = known ? { ...event, id: known.id } : event;
-    const { merged, originalIds } = mergeRecentFragments(canonical, fragment, mode === "page"
-      ? mergeEvent
-      : (first, snapshot) => ({ ...snapshot, id: first.id }));
-    originalIds.push(event.id);
-    const absorbedIds = new Set(originalIds);
-    for (const [alias, previous] of day) {
-      if (absorbedIds.has(previous.id)) day.set(alias, merged);
-    }
-    for (const id of originalIds) day.set(id, merged);
-  }
-  return [...new Set(touched.map(({ day, id }) => day.get(id)!))];
 }
 
 function thumbnailVersion(thumbnail: DriveThumbnailSource): string {
@@ -277,192 +186,28 @@ function publicEvents(events: DashcamEvent[]): PublicDashcamEvent[] {
   return events.map(publicEvent);
 }
 
-async function eventFolders(type: "SavedClips" | "SentryClips"): Promise<DriveEntry[]> {
-  const root = await drive.resolvePath(`/${type}`, "folder");
-  const entries = (await drive.listFolder(drive.folderRef(root))).files;
-  const folders = entries.filter((entry) => drive.isFolder(entry) && EVENT_FOLDER_PATTERN.test(entry.name));
-  const names = new Set<string>();
-  for (const folder of folders) {
-    recordingWallTimeMs(folder.name);
-    if (names.has(folder.name)) throw new Error(`Duplicate ${type} recording folder: ${folder.name}`);
-    names.add(folder.name);
-  }
-  return folders;
-}
-
-function archiveCatalog(type: EventType): Promise<FolderCatalog> {
-  return pendingCatalogs.run(type, async () => {
-    const expires = Date.now() + CATALOG_REUSE_MS;
-    const folders = type === "RecentClips" ? await recentArchive.dateFolders() : await eventFolders(type);
-    const byDay = new Map<string, DriveEntry[]>();
-    for (const folder of folders) {
-      const date = folder.name.slice(0, 10);
-      if (!byDay.has(date)) byDay.set(date, []);
-      byDay.get(date)!.push(folder);
-    }
-    eventIndex.retain(type, byDay);
-    const catalog = { token: randomUUID(), expires, dates: [...byDay.keys()].sort().reverse(), byDay };
-    folderCatalogs.set(type, catalog);
-    return catalog;
-  });
-}
-
-async function scanFolder(type: "SavedClips" | "SentryClips", folder: DriveEntry, listed?: DriveEntry[]) {
-  const ref = drive.folderRef(folder);
-  const files = listed ?? (await drive.listFolder(ref)).files;
-  // A refresh may observe a replacement during an older scan. Only share
-  // scans of the same listing so an ETag never describes different clips.
-  return pendingEventScans.run(JSON.stringify([type, folder.name, ref, files]),
-    () => scanEventFolder(drive, type, folder, files));
-}
-
-function archiveDay(type: EventType, date: string, token?: string, previous?: string): Promise<DayRead> {
-  const catalog = folderCatalogs.get(type);
-  const reuse = catalog && catalog.token === token && Date.now() < catalog.expires && catalog.byDay.has(date);
-  const known = reuse ? catalog : undefined;
-  const validator = isDayETag(previous) ? previous : undefined;
-  return pendingDays.run(`${type}/${date}/${known?.token ?? ""}/${validator ?? ""}`,
-    () => eventIndex.readDay(type, date, () => readDay(type, date, known, validator)));
-}
-
-async function readDay(type: EventType, date: string, catalog?: FolderCatalog, previous?: string): Promise<DayRead> {
-  if (type === "RecentClips") return recentArchive.snapshot(date, catalog?.byDay.get(date)?.[0], previous);
-  const folders = (catalog ?? await archiveCatalog(type)).byDay.get(date) ?? [];
-  if (folders.length === 0) throw new HTTPException(404, { message: `${type} archive day not found` });
-  // On cold loads, continue scanning each folder as soon as its list arrives.
-  // A return visit can validate the entire day without reading a single MP4.
-  const groups = await mapLimit(folders, EVENT_PAGE_SCAN_CONCURRENCY, async (folder) => {
-    const { files } = await drive.listFolder(drive.folderRef(folder));
-    const event = previous ? null : await scanFolder(type, folder, files);
-    return { folder, files, event };
-  });
-  const etag = archiveRevision(type, date, groups);
-  if (etag && previous === etag) return { events: null, etag };
-  const scanned = previous
-    ? await mapLimit(groups, EVENT_PAGE_SCAN_CONCURRENCY, ({ folder, files }) => scanFolder(type, folder, files))
-    : groups.map(({ event }) => event);
-  return { events: scanned.filter((event): event is DashcamEvent => event !== null).sort(compareRecordingOrder), etag };
-}
-
-async function getEventPage(
-  type: EventType,
-  pageToken: string | undefined,
-  limit: number
-): Promise<{ events: DashcamEvent[]; nextPageToken?: string; nextPageDate: string | null }> {
-  if (type === "RecentClips") {
-    const page = await recentArchive.page(pageToken);
-    return { ...page, events: rememberEvents(page.events, "page") };
-  }
-
-  const folder = await drive.resolvePath(`/${type}`, "folder");
-  const page = await drive.listFolderPage(drive.folderRef(folder), {
-    type: "folders",
-    pageToken,
-    pageSize: Math.min(1000, limit),
-    limit: Math.min(1000, limit),
-    orderBy: EVENT_FOLDER_ORDER_BY,
-  });
-  const folders = page.files.filter((entry) =>
-    drive.isFolder(entry) && EVENT_FOLDER_PATTERN.test(entry.name)
-  );
-  const scanned = await mapLimit(
-    folders,
-    EVENT_PAGE_SCAN_CONCURRENCY,
-    (entry) => scanFolder(type, entry)
-  );
-  const events = scanned
-    .filter((event): event is DashcamEvent => Boolean(event))
-    .sort(compareRecordingOrder);
-  rememberEvents(events, "snapshot");
-  return {
-    events,
-    nextPageToken: page.nextPageToken,
-    nextPageDate: page.nextPageToken ? oldestArchiveDate(folders.map((entry) => entry.name)) : null,
-  };
-}
-
-async function findEvent(type: string, id: string): Promise<DashcamEvent | null> {
-  const indexed = eventIndex.get(type, id);
-  if (indexed) return indexed;
-
-  if (type === "SavedClips" || type === "SentryClips") {
-    return readEventFolder(type, id);
-  }
-
-  if (type === "RecentClips") {
-    const event = await recentArchive.findEvent(id);
-    if (!event) return null;
-    const [canonical] = rememberEvents([event], "page");
-    eventIndex.partition(type, id).set(id, canonical);
-    return canonical;
-  }
-
-  return null;
-}
-
-async function readEventFolder(type: "SavedClips" | "SentryClips", id: string): Promise<DashcamEvent | null> {
-  let folder: DriveEntry;
-  try {
-    folder = await drive.resolvePath(`/${type}/${id}`, "folder");
-  } catch (error) {
-    if (!(error instanceof DriveNotFoundError)) throw error;
-    eventIndex.remove(type, id);
-    return null;
-  }
-  const event = await scanFolder(type, folder);
-  if (event) rememberEvents([event], "snapshot");
-  else eventIndex.remove(type, id);
-  return event;
-}
-
-async function findClipSource(
-  type: string,
-  eventId: string,
-  segment: string,
-  camera: string
-): Promise<DriveFileSource | null> {
-  const indexed = eventIndex.get(type, eventId);
-  const indexedSource = indexed ? getClipSource(indexed, segment, camera) : null;
-  if (indexedSource) return indexedSource;
-  if (type === "RecentClips") return recentArchive.findClipSource(segment, camera);
-
-  if (indexed || (type !== "SavedClips" && type !== "SentryClips")) return null;
-  return resolveFile(`/${type}/${eventId}/${segment}-${camera}.mp4`);
-}
-
-async function resolveFile(path: string) {
-  try {
-    return drive.fileSource(await drive.resolvePath(path, "file"));
-  } catch (error) {
-    if (error instanceof DriveNotFoundError) return null;
-    throw error;
-  }
-}
-
-async function findThumbnail(type: EventType, id: string, segment?: string) {
-  const event = eventIndex.get(type, id);
-  if (event) return getEventThumbnail(event);
-  // The browser can retain a day across server restarts. Fetch only its
-  // exact preview instead of reading every video header to redraw one card.
-  if (type !== "RecentClips") return resolveFile(`/${type}/${id}/thumb.png`);
-  if (segment) return recentArchive.findThumbnail(segment);
-  // Older clients don't identify the first clip with a native preview.
-  const legacy = await findEvent(type, id);
-  return legacy ? getEventThumbnail(legacy) : undefined;
-}
-
 // --- Validation ---
 const SAFE_PARAM = /^[\w-]+$/;
 function validateParams(...params: string[]): boolean {
   return params.every((p) => SAFE_PARAM.test(p));
 }
 
-function validRecording(type: string, id: string): type is EventType {
-  return isEventType(type) && EVENT_FOLDER_PATTERN.test(id);
+function validTimestamp(value: string) {
+  if (!EVENT_FOLDER_PATTERN.test(value)) return false;
+  try {
+    recordingWallTimeMs(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-function validMedia(type: string, id: string, segment: string, camera: string): boolean {
-  return validRecording(type, id) && EVENT_FOLDER_PATTERN.test(segment)
+function validRecording(type: string, id: string): type is EventType {
+  return isRecordingType(type) && validTimestamp(id);
+}
+
+function validMedia(type: string, id: string, segment: string, camera: string): type is EventType {
+  return validRecording(type, id) && validTimestamp(segment)
     && ALL_CAMERAS.some((name) => name === camera)
     && (type !== "RecentClips" || id.slice(0, 10) === segment.slice(0, 10));
 }
@@ -476,29 +221,34 @@ app.get("/api/status", (c) => {
   });
 });
 
-function isEventType(type: string): type is EventType {
-  return RECORDING_TYPES.some((supported) => supported === type);
-}
+app.get("/api/archive", (c) => {
+  c.header("Cache-Control", "private, no-store");
+  const current = library.preview();
+  return c.json({
+    catalogs: current.map(({ type, dates }) => ({ type, dates })),
+    days: current.map(({ type, date, events, etag }) => ({ type, date, events: publicEvents(events), etag })),
+  });
+});
 
 app.get("/api/archive/:type", async (c) => {
   const { type } = c.req.param();
-  if (!isEventType(type)) return c.json({ error: "Invalid event type" }, 400);
+  if (!isRecordingType(type)) return c.json({ error: "Invalid event type" }, 400);
   c.header("Cache-Control", "no-cache");
-  const catalog = await archiveCatalog(type);
+  const catalog = await library.archiveCatalog(type);
   c.header("X-Archive-Catalog", catalog.token);
   return c.json({ type, dates: catalog.dates });
 });
 
 app.get("/api/archive/:type/:date", async (c) => {
   const { type, date } = c.req.param();
-  if (!isEventType(type)) return c.json({ error: "Invalid event type" }, 400);
+  if (!isRecordingType(type)) return c.json({ error: "Invalid event type" }, 400);
   try {
     assertArchiveDate(date);
   } catch {
     return c.json({ error: "Invalid archive date" }, 400);
   }
   c.header("Cache-Control", "no-cache");
-  const { events, etag } = await archiveDay(type, date, c.req.query("catalog"), c.req.header("If-None-Match"));
+  const { events, etag } = await library.archiveDay(type, date, c.req.query("catalog"), c.req.header("If-None-Match"));
   if (etag) c.header("ETag", etag);
   if (events === null) return c.body(null, 304);
   return c.json({ type, date, events: publicEvents(events) });
@@ -507,14 +257,14 @@ app.get("/api/archive/:type/:date", async (c) => {
 // Already-open clients from the previous release still page through this route.
 app.get("/api/events/page", async (c) => {
   c.header("Cache-Control", "no-cache");
-  const type = c.req.query("type") as EventType | undefined;
-  if (type !== "SavedClips" && type !== "SentryClips" && type !== "RecentClips") {
+  const type = c.req.query("type");
+  if (!isRecordingType(type)) {
     return c.json({ error: "Invalid event type" }, 400);
   }
 
   const limit = Math.min(1000, positiveInt(c.req.query("limit"), EVENT_PAGE_SIZE));
   try {
-    const page = await getEventPage(type, c.req.query("pageToken") || undefined, limit);
+    const page = await library.getEventPage(type, c.req.query("pageToken") || undefined, limit);
     return c.json({
       type,
       events: publicEvents(page.events),
@@ -534,15 +284,7 @@ app.get("/api/events/:type/:id", async (c) => {
   const refresh = c.req.query("refresh");
   if (refresh !== undefined && refresh !== "1") return c.json({ error: "Invalid refresh flag" }, 400);
   c.header("Cache-Control", "no-cache");
-  let event: DashcamEvent | null;
-  if (!refresh) event = await findEvent(type, id);
-  else if (type === "SavedClips" || type === "SentryClips") event = await readEventFolder(type, id);
-  else if (type === "RecentClips") {
-    const snapshot = await recentArchive.findEvent(id);
-    event = snapshot ? rememberEvents([snapshot], "snapshot")[0] : null;
-    if (event) eventIndex.partition(type, id).set(id, event);
-    else eventIndex.remove(type, id);
-  } else event = null;
+  const event = await library.findEvent(type, id, refresh === "1");
   if (!event) return c.json({ error: "Event not found" }, 404);
   return c.json(publicEvent(event));
 });
@@ -553,7 +295,7 @@ app.get("/api/events/:type/:id/thumbnail", async (c) => {
   if (!validRecording(type, id) || (segment !== undefined && (type !== "RecentClips" || !validMedia(type, id, segment, "front")))) {
     return c.json({ error: "Invalid params" }, 400);
   }
-  const source = await findThumbnail(type, id, segment);
+  const source = await library.findThumbnail(type, id, segment);
   if (!source) return c.json({ error: "Thumbnail not found" }, 404);
 
   const endPreview = timeDrive("preview");
@@ -603,15 +345,12 @@ app.get("/api/video/:type/:eventId/:segment/telemetry", async (c) => {
     return c.json({ error: "Invalid params" }, 400);
   }
 
-  // Older clients do not send the preferred source angle.
   if (!camera) {
-    const event = type === "RecentClips" ? eventIndex.get(type, eventId) : await findEvent(type, eventId);
-    if (!event && type !== "RecentClips") return c.json({ error: "Event not found" }, 404);
-    const clip = event?.clips.find((cl) => cl.timestamp === segment);
-    if (!clip && type !== "RecentClips") return c.json({ error: "Segment not found" }, 404);
-    camera = clip?.cameras.includes("front") ? "front" : clip?.cameras[0] ?? "front";
+    const result = await library.telemetryCamera(type, eventId, segment);
+    if ("error" in result) return c.json(result, 404);
+    camera = result.camera;
   }
-  const source = await findClipSource(type, eventId, segment, camera);
+  const source = await library.findClipSource(type, eventId, segment, camera);
   if (!source) return c.json({ error: "Video source not found" }, 404);
   if (source.sizeBytes && source.sizeBytes > MAX_TELEMETRY_BYTES) {
     return c.json({ error: "Video exceeds the driving data size limit" }, 413);
@@ -662,7 +401,7 @@ app.get("/api/hls/:type/:eventId/:segment/:camera/stream.m3u8", async (c) => {
     return c.json({ error: "Invalid params" }, 400);
   }
 
-  const source = await findClipSource(type, eventId, segment, camera);
+  const source = await library.findClipSource(type, eventId, segment, camera);
   if (!source) return c.json({ error: "Video not found" }, 404);
   if (!source.sizeBytes || !Number.isSafeInteger(source.sizeBytes) || source.sizeBytes < 0) {
     return c.json({ error: "Video size is missing or invalid" }, 502);

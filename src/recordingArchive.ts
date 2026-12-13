@@ -1,5 +1,5 @@
-import { fetchArchiveCatalog, fetchArchiveDay } from "./api";
-import { archiveDayKey, RECORDING_TYPES, type ArchiveCatalogs, type ArchiveDays, type ArchiveDayKey, type RecordingType, type SavedArchive } from "./archive";
+import { fetchArchiveCatalog, fetchArchiveDay, fetchArchivePreview } from "./api";
+import { archiveDayKey, RECORDING_TYPES, type ArchiveCatalogs, type ArchiveDay, type ArchiveDays, type ArchiveDayKey, type RecordingType, type SavedArchive } from "./archive";
 import { readRecordingCache, writeArchiveCatalog, writeArchiveDay } from "./recordingCache";
 import { replaceEventSnapshot } from "./events";
 import type { DashcamEvent } from "./types";
@@ -28,6 +28,7 @@ export class RecordingArchive {
   };
   private readonly listeners = new Set<() => void>();
   private readonly requests = new Map<string, Promise<void>>();
+  private readonly previews = new WeakSet<ArchiveDay>();
   private started: Promise<void> | undefined;
 
   getSnapshot = (): ArchiveState => this.state;
@@ -68,6 +69,20 @@ export class RecordingArchive {
       this.update({ cacheError: `Could not restore saved recordings: ${error instanceof Error ? error.message : String(error)}` });
     }
     this.update({ restored: true });
+    if (!Object.keys(this.state.days).length && this.state.pending.size) void this.restorePreview();
+  }
+
+  // A fresh profile has no IndexedDB snapshot. A warm server may already
+  // know these days. Never delay the live requests or overwrite their results.
+  private async restorePreview(): Promise<void> {
+    try {
+      const saved = await fetchArchivePreview();
+      if (!saved.days.length || !this.state.pending.size) return;
+      for (const day of saved.days) this.previews.add(day);
+      this.mergeSaved(saved);
+    } catch {
+      // Older servers may not offer a preview. The live reads own errors.
+    }
   }
 
   private async restore(): Promise<void> {
@@ -147,6 +162,8 @@ export class RecordingArchive {
       const details = this.state.details.filter((event) => event.type !== key.type || event.id.slice(0, 10) !== key.date
         || !detailsAtStart.includes(event));
       if (existing === day) {
+        // A validated server preview has never been saved on this device.
+        if (this.previews.delete(day)) this.persist(writeArchiveDay(day));
         if (details.length !== this.state.details.length) this.update({ details });
         return;
       }

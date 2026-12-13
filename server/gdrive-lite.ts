@@ -232,15 +232,11 @@ export class GDriveLiteClient {
     });
   }
 
-  get learningCaptureLayout(): boolean {
-    return this.captureTimes.learning;
-  }
-
   async captureTime(file: DriveEntry, bulk = false): Promise<number> {
     const source = this.fileSource(file);
     this.streamSource(source);
     return this.captureTimes.read(source, bulk
-      ? { readRange: (file, start, end) => this.readRange(file, start, end, true) }
+      ? { bulk: true, readRange: (file, start, end) => this.readRange(file, start, end, true) }
       : { preferTail: true });
   }
 

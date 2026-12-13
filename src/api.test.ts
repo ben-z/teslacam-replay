@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchArchiveCatalog, fetchArchiveDay, fetchEvent } from "./api";
+import { fetchArchiveCatalog, fetchArchiveDay, fetchArchivePreview, fetchEvent } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 const key = { type: "RecentClips", date: "2026-11-01" } as const;
@@ -10,6 +10,23 @@ function reply(data: unknown, status: number) {
 }
 
 describe("archive resource API", () => {
+  it("accepts only complete, revalidatable preview days matching their newest catalog dates", async () => {
+    const catalogs = [{ type: key.type, dates: [key.date] }];
+    const day = { ...key, events: [], etag: 'W/"archive-1-' + "a".repeat(43) + '"' };
+    const content = { catalogs, days: [day] };
+    const fetch = reply(content, 200);
+    expect(await fetchArchivePreview()).toEqual(content);
+    expect(fetch).toHaveBeenCalledWith("/api/archive", { cache: "no-store" });
+    for (const invalid of [
+      {}, { catalogs, days: [] }, { catalogs, days: [{ ...day, etag: "" }] },
+      { catalogs, days: [{ ...day, date: "2026-10-31" }] }, { catalogs, days: [{ ...day, events: [{}] }] },
+      { catalogs: [...catalogs, ...catalogs], days: [day, day] },
+    ]) {
+      reply(invalid, 200);
+      await expect(fetchArchivePreview()).rejects.toThrow();
+    }
+  });
+
   it("fetches independently addressed catalogs and days without browser HTTP cache", async () => {
     const fetch = reply({ type: "RecentClips", dates: ["2026-11-01", "2026-10-31"] }, 200);
     expect((await fetchArchiveCatalog("RecentClips")).dates).toHaveLength(2);

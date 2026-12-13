@@ -34,7 +34,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isRecordingType(value: unknown): value is RecordingType {
+export function isRecordingType(value: unknown): value is RecordingType {
   return RECORDING_TYPES.includes(value as RecordingType);
 }
 

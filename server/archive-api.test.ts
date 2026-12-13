@@ -183,6 +183,44 @@ function hls(segment: string, camera: string): string {
 describe("conditional archive days", () => {
   const date = "2026-10-02";
   const id = date + "_10-00-00";
+  it("offers only recent, complete days from the existing index with public fields and no upstream work", async () => {
+    const type = "SavedClips";
+    provider.add(type, true);
+    provider.add(type + "/" + id, true);
+    const file = provider.add(`${type}/${id}/${id}-front.mp4`);
+    file.resourceKey = "private-camera-key";
+    await start();
+    const preview = async () => {
+      const before = provider.requests.length;
+      const res = await request("/api/archive");
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(provider.requests).toHaveLength(before);
+      return res.json();
+    };
+    const empty = { catalogs: [], days: [] };
+    expect(await preview()).toEqual(empty);
+    await request("/api/archive/" + type);
+    await request(`/api/events/${type}/${id}`);
+    expect(await preview()).toEqual(empty);
+    const path = `/api/archive/${type}/${date}`;
+    const day = await request(path);
+    const saved = await preview();
+    expect(saved).toEqual({ catalogs: [{ type, dates: [date] }], days: [{ ...await day.json(), etag: day.headers.get("ETag") }] });
+    expect(JSON.stringify(saved)).not.toMatch(/sourceByCamera|private-camera-key|drive\.test|file-\d/);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 301_000);
+    try {
+      expect(await preview()).toEqual(empty);
+    } finally { now.mockRestore(); }
+    await request(`/api/events/${type}/${id}?refresh=1`);
+    expect(await preview()).toEqual(empty);
+    await request(path);
+    expect(await preview()).toEqual(saved);
+    provider.remove(`${type}/${id}`);
+    await request("/api/archive/" + type);
+    expect(await preview()).toEqual(empty);
+  });
+
   it.each(["RecentClips", "SavedClips", "SentryClips"])("revalidates %s from a complete listing without reading media", async (type) => {
     const recent = type === "RecentClips";
     if (!recent) provider.add(type, true);
@@ -547,6 +585,43 @@ describe("RecentClips archive API", () => {
     const requestsBefore = provider.requests.length;
     expect((await request(`/api/events/RecentClips/${segments[1]}`)).status).toBe(200);
     expect(provider.requests).toHaveLength(requestsBefore);
+  });
+
+  it("replaces the entire Recent partition when an older client reloads its page", async () => {
+    const date = "2026-10-02";
+    const folder = `RecentClips/${date}`;
+    const early = date + "_10-00-00";
+    const late = date + "_10-01-00";
+    provider.add(folder, true);
+    provider.add(`${folder}/${early}-front.mp4`);
+    provider.add(`${folder}/${late}-front.mp4`);
+    provider.add(`${folder}/${late}-back.mp4`);
+    await start();
+    expect((await page()).events[0].id).toBe(early);
+    provider.remove(`${folder}/${early}-front.mp4`);
+    provider.remove(`${folder}/${late}-back.mp4`);
+    const current = await page();
+    expect(current.events).toMatchObject([{ id: late, clips: [{ timestamp: late, cameras: ["front"] }] }]);
+    expect((await request(`/api/events/RecentClips/${early}`)).status).toBe(404);
+    expect((await request(hls(late, "back"))).status).toBe(404);
+  });
+
+  it("indexes all sessions from a bookmark scan and replaces them together after a split", async () => {
+    const date = "2026-10-02";
+    const folder = `RecentClips/${date}`;
+    const [first, bridge, last, other] = ["10-00", "10-02", "10-04", "18-00"].map((time) => `${date}_${time}-00`);
+    provider.add(folder, true);
+    for (const id of [first, bridge, last, other]) provider.add(`${folder}/${id}-front.mp4`);
+    await start();
+    const bookmark = (id: string, suffix = "") => request(`/api/events/RecentClips/${id}${suffix}`);
+    expect((await (await bookmark(last)).json()).id).toBe(first);
+    const count = provider.requests.length;
+    expect((await (await bookmark(other)).json()).id).toBe(other);
+    expect(provider.requests).toHaveLength(count);
+    provider.remove(`${folder}/${bridge}-front.mp4`);
+    expect((await (await bookmark(last, "?refresh=1")).json()).id).toBe(last);
+    expect((await (await bookmark(first)).json()).clips).toHaveLength(1);
+    expect((await bookmark(bridge)).status).toBe(404);
   });
 
   it("retains session aliases and private sources while refresh replaces removed cameras", async () => {
@@ -1188,6 +1263,8 @@ describe("date-partitioned recording archive", () => {
     const id = "2026-10-22_12-00-00";
     provider.requests.length = 0;
     for (const route of [
+      "/api/events/RecentClips/2026-02-30_12-00-00",
+      `/api/hls/SavedClips/${id}/2026-10-22_25-00-00/front/stream.m3u8`,
       `/api/hls/RecentClips/${id}/${id}/unknown/stream.m3u8`,
       `/api/hls/SavedClips/${id}/unknown/front/stream.m3u8`,
       `/api/events/RecentClips/${id}/thumbnail?segment=2026-10-21_12-00-00`,

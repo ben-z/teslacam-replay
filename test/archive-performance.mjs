@@ -65,10 +65,31 @@ try {
 
   browser = await chromium.launch({ executablePath: chrome });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  // Hold network reads so the measured cards can only come from IndexedDB.
+  // Keep all live catalog and date checks pending. A new browser should
+  // be able to start with the existing server index without touching Drive.
+  let previews = 0;
+  page.on("request", (request) => { if (request.url() === origin + "/api/archive") previews++; });
   await page.route("**/api/archive/**", () => {});
+  lists = reads = bytes = wholeMovies = 0;
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      if (!performance.getEntriesByName("first-recording").length && document.querySelector(".browse-card-open:enabled")) {
+        performance.mark("first-recording");
+      }
+      if (document.querySelector(".browse-scope")?.textContent.includes("4800 recordings loaded")) {
+        performance.mark("full-history");
+        observer.disconnect();
+      }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
   await page.goto(origin, { waitUntil: "domcontentloaded" });
-  await page.locator(".browse-scope").waitFor();
+  await page.waitForFunction(() => performance.getEntriesByName("first-recording").length);
+  const previewMs = await page.evaluate(() => Math.round(performance.getEntriesByName("first-recording")[0].startTime));
+  assert.equal(previews, 1);
+  assert.equal(lists + reads + wholeMovies, 0);
+  console.log("Fresh browser, existing server index, live catalogs held: " + previewMs + " ms");
+  // Subsequent visits should only use IndexedDB while catalogs are held.
   await page.evaluate(async () => {
     const db = await new Promise((resolve, reject) => {
       const request = indexedDB.open("teslacam-replay-recordings", 2);
@@ -103,18 +124,6 @@ try {
     });
     db.close();
   });
-  await page.addInitScript(() => {
-    const observer = new MutationObserver(() => {
-      if (!performance.getEntriesByName("first-recording").length && document.querySelector(".browse-card-open")) {
-        performance.mark("first-recording");
-      }
-      if (document.querySelector(".browse-scope")?.textContent.includes("4800 recordings loaded")) {
-        performance.mark("full-history");
-        observer.disconnect();
-      }
-    });
-    observer.observe(document, { childList: true, subtree: true });
-  });
   const runs = [];
   for (let run = 1; run <= 3; run++) {
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -130,6 +139,7 @@ try {
     }, run));
     assert.equal(await page.locator(".timeline-day").count(), 7);
   }
+  assert.equal(previews, 1, "Existing browser history should skip the server preview");
   console.log("Chromium restore of 120 days and 144,000 clips, with live catalogs held");
   console.table(runs);
 } finally {
