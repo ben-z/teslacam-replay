@@ -81,4 +81,22 @@ JSON
 response=404
 if result="$(source ./check-availability.sh)"; then exit 1; fi
 [[ "$result" == *"missing=30"* ]]
+# Server preflight can include the other manifest objects. A missing
+# restart policy must block deployment even when image digests match.
+deployment='{"kind":"Deployment","metadata":{"name":"teslacam-replay"},"spec":{"template":{"spec":{
+  "containers":[{"name":"teslacam-replay","image":"example/app"}],
+  "initContainers":[{"name":"gdrive-serve-lite","image":"example/drive","restartPolicy":"Always"}]
+}}}}'
+pod_matches() {
+  jq -es --arg app example/app --arg gateway example/drive -f check-pod.jq >/dev/null
+}
+pod_matches <<<"$deployment"
+printf '%s\n' "$deployment" '{"kind":"Service"}' | pod_matches
+jq '{kind:"List",items:[{kind:"Service"},.]}' <<<"$deployment" | pod_matches
+for filter in 'del(.spec.template.spec.initContainers[0].restartPolicy)' \
+  '.spec.template.spec.initContainers[0].image = "old"' \
+  '.spec.template.spec.containers[0].image = "old"' \
+  '.metadata.name = "other"'; do
+  if jq "$filter" <<<"$deployment" | pod_matches; then exit 1; fi
+done
 echo "Passed private endpoint checks."

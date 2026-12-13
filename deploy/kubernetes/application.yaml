@@ -75,6 +75,36 @@ spec:
         runAsUser: 65532
         seccompProfile:
           type: RuntimeDefault
+      # Start the loopback proxy first and keep it alive through app drain.
+      initContainers:
+        - name: gdrive-serve-lite
+          restartPolicy: Always
+          image: __GDRIVE_IMAGE__
+          imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          args:
+            - --remote
+            - gdrive-ro:/teslacam1
+            - --addr
+            - 127.0.0.1:8765
+            - --config
+            - /mnt/secrets-store/rclone.conf
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: secrets
+              mountPath: /mnt/secrets-store
+              readOnly: true
       containers:
         - name: teslacam-replay
           image: __APP_IMAGE__
@@ -149,38 +179,6 @@ spec:
               mountPath: /cache
             - name: tmp
               mountPath: /tmp
-        - name: gdrive-serve-lite
-          image: __GDRIVE_IMAGE__
-          imagePullPolicy: Always
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
-            readOnlyRootFilesystem: true
-          # Keep the loopback proxy available while the app drains.
-          lifecycle:
-            preStop:
-              sleep:
-                seconds: 15
-          args:
-            - --remote
-            - gdrive-ro:/teslacam1
-            - --addr
-            - 127.0.0.1:8765
-            - --config
-            - /mnt/secrets-store/rclone.conf
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
-          volumeMounts:
-            - name: secrets
-              mountPath: /mnt/secrets-store
-              readOnly: true
       volumes:
         - name: cache
           emptyDir:
