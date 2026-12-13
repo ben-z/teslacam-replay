@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
+import { RECORDING_SOURCES } from "./recordingSources";
 import type Hls from "hls.js/light";
 import { CameraStreams } from "../cameraStreams";
 import { hlsManifestUrl } from "../api";
@@ -11,12 +12,13 @@ import { useTelemetry } from "../useTelemetry";
 import { TelemetryOverlay } from "./TelemetryOverlay";
 import { Icon } from "./Icon";
 import { DrivingDataPanel } from "./DrivingDataPanel";
-import { hasReachedPlaybackEnd, playbackBoundary, playbackParticipants, playbackTimeline, recordingWallTimeMs, recordingClockAt, recordingSegmentAt, recordingTimeCandidates, formatUtcOffset, type CompletedDurations } from "../playback";
+import { hasReachedPlaybackEnd, playbackBoundary, playbackParticipants, playbackTimeline, recordingWallTimeMs, recordingSegmentAt, recordingTimeCandidates, type CompletedDurations } from "../playback";
 import { OpeningImage } from "./OpeningImage";
 import { RecordingNavigation } from "./RecordingNavigation";
 import { PlayerShortcuts } from "./PlayerShortcuts";
 import { GridQuality, useGridQuality } from "./GridQuality";
-import { formatPlaybackTime as formatTime, RECORDING_NAVIGATION } from "../recordingNavigation";
+import { PlaybackControls } from "./PlaybackControls";
+import { RECORDING_NAVIGATION } from "../recordingNavigation";
 import "./Player.css";
 
 interface Props {
@@ -38,15 +40,8 @@ interface Props {
 type Layout = "grid" | "focus";
 
 const SYNC_INTERVAL = 200; // ms - how often to check sync
-const SPEED_OPTIONS = [0.5, 1, 1.5, 2];
 const NEXT_SEGMENT_PREFETCH_WINDOW = 15; // seconds before boundary
 
-const WALL_CLOCK_FORMATTER = new Intl.DateTimeFormat("en-US", {
-  hour: "numeric",
-  minute: "2-digit",
-  second: "2-digit",
-  timeZone: "UTC",
-});
 const HEADER_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",
@@ -55,12 +50,6 @@ const HEADER_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
   minute: "2-digit",
   timeZone: "UTC",
 });
-
-const BADGE_MAP = {
-  SentryClips: { label: "Sentry", color: "var(--sentry-color)" },
-  RecentClips: { label: "Recent", color: "var(--recent-color)" },
-  SavedClips: { label: "Saved", color: "var(--saved-color)" },
-} as const;
 
 export function Player({ event, engine, archiveNotice, initialTime, cardImage, onBack, onPosition, onRefresh, refreshing, refreshError, onNavigate, hasPrev, hasNext }: Props) {
   const recordingTitleRef = useRef<HTMLHeadingElement>(null);
@@ -696,6 +685,7 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
   // Pausing, seeking out of range or changing the view cancels pending work.
   const mediaEnd = segmentOffsets[segmentIdx] + (participantDuration ?? Infinity);
   const boundary = Math.min(mediaEnd, segmentOffsets[segmentIdx + 1]);
+  const footageEnd = segmentIdx === event.clips.length - 1 && mediaEnd < totalDuration ? mediaEnd : null;
   const upcoming = isPlaying && !segmentLoading && boundary - displayTime <= NEXT_SEGMENT_PREFETCH_WINDOW
     ? event.clips[segmentIdx + 1] : undefined;
   const focused = layout === "focus" ? focusCamera : null;
@@ -751,6 +741,10 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
   // Cleanup on unmount
   useEffect(() => () => streams.clear(), [streams]);
 
+  function skip(direction: -1 | 1) {
+    seekTo(live.current.displayTime + direction * RECORDING_NAVIGATION.seekStepSec);
+  }
+
   function stepSegment(direction: -1 | 1) {
     const index = live.current.segmentIdx + direction;
     const offsets = segmentOffsetsRef.current;
@@ -790,7 +784,7 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
       event.preventDefault();
       const direction = key === "ArrowLeft" ? -1 : 1;
       if (event.shiftKey) stepSegment(direction);
-      else seekTo(live.current.displayTime + direction * RECORDING_NAVIGATION.seekStepSec);
+      else skip(direction);
     } else if (!event.repeat) {
       if (key === "f") selectView(layout === "focus" ? "grid" : "focus");
       if (key === "m") toggleMute();
@@ -800,15 +794,16 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
     }
   }
 
-  const recordedClock = event.clips.length ? recordingClockAt(event.clips, displayTime) : null;
-  const wallClockDisplay = recordedClock === null ? null
-    : `${WALL_CLOCK_FORMATTER.format(recordedClock.wallTimeMs)} ${formatUtcOffset(recordedClock.utcOffsetMs)}`;
+  const timelineProps = {
+    clips: event.clips, total: totalDuration, position: displayTime, estimated: timeline.estimated,
+    triggers: triggerTimesGlobal, footageEnd, onSeek: seekTo,
+  };
   const headerDateDisplay = useMemo(
     () => HEADER_DATE_FORMATTER.format(recordingWallTimeMs(event.timestamp)),
     [event.timestamp]
   );
 
-  const { label: badgeLabel, color: badgeColor } = BADGE_MAP[event.type];
+  const { label: badgeLabel, color: badgeColor } = RECORDING_SOURCES[event.type];
 
   function refreshRecording() {
     if (refreshing) return;
@@ -1091,104 +1086,28 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
 
       {event.clips.length > 0 && totalDuration > 0 && <RecordingNavigation
         key={eventKey}
-        clips={event.clips}
-        total={totalDuration}
-        position={displayTime}
+        {...timelineProps}
         seekTarget={seekTarget}
         offsets={segmentOffsets}
         durations={timeline.durations}
         completed={completedSegments}
-        triggers={triggerTimesGlobal}
         loading={segmentLoading}
-        estimated={timeline.estimated}
-        footageEnd={segmentIdx === event.clips.length - 1 && participantDuration !== null && segmentOffsets[segmentIdx] + participantDuration < totalDuration ? segmentOffsets[segmentIdx] + participantDuration : null}
-        onSeek={seekTo}
       />}
 
-      {/* Transport controls */}
-      <div className="player-controls">
-        <button
-          onClick={togglePlay}
-          className="player-play-btn"
-          disabled={allCamerasFailed || participantCameras.length === 0}
-          aria-label={isPlaying ? "Pause" : "Play"}
-        >
-          {isPlaying ? (
-            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-              <rect x="6" y="4" width="4" height="16" />
-              <rect x="14" y="4" width="4" height="16" />
-            </svg>
-          ) : (
-            <Icon name="play" size={19} />
-          )}
-        </button>
-
-        <button
-          onClick={toggleMute}
-          className="player-mute-btn"
-          disabled={!audioAvailable}
-          aria-label={audioAvailable ? (isMuted ? "Unmute" : "Mute") : "Audio is available only when the Front camera is active"}
-          title={audioAvailable ? (isMuted ? "Unmute (M)" : "Mute (M)") : "Audio is available only when the Front camera is active"}
-        >
-          {isMuted ? (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0014 8.3v1.5a3 3 0 010 4.4v1.5a4.5 4.5 0 002.5-3.7z"/>
-              <path d="M2 2l20 20" stroke="currentColor" strokeWidth="2" fill="none"/>
-            </svg>
-          ) : (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0014 8.3v1.5a3 3 0 010 4.4v1.5a4.5 4.5 0 002.5-3.7zM14 3.2v1.5a8.5 8.5 0 010 14.6v1.5a10 10 0 000-17.6z"/>
-            </svg>
-          )}
-        </button>
-
-        {triggerTimesGlobal.map((time) => {
-          const offset = formatUtcOffset(recordingClockAt(event.clips, time).utcOffsetMs);
-          const label = triggerTimesGlobal.length > 1 ? `Jump to possible event moment ${offset}` : "Jump to event moment";
-          return <button key={time} onClick={() => seekTo(time)} className="player-trigger-btn" title={label} aria-label={label}>
-            Event{triggerTimesGlobal.length > 1 ? ` ${offset}` : ""}
-          </button>;
-        })}
-
-        <span className="player-time">
-          <span>{formatTime(displayTime)} / {timeline.estimated ? "~" : ""}{formatTime(totalDuration)}</span>
-          {wallClockDisplay && (
-            <span className="player-wall-clock" title="Recorded local time"> {wallClockDisplay}</span>
-          )}
-        </span>
-
-        {event.clips.length > 1 && <div className="player-segment-group" role="group" aria-label="Segment navigation">
-          <span className="player-nav-label">Clips</span>
-          <button
-            className="player-segment-btn"
-            disabled={segmentIdx === 0}
-            onClick={() => stepSegment(-1)}
-            title="Previous segment (Shift+Left)"
-            aria-label="Previous segment"
-          >
-            <Icon name="previous" />
-          </button>
-          <span className="player-segment" aria-label={`Segment ${segmentIdx + 1} of ${event.clips.length}`}>
-            {segmentIdx + 1}/{event.clips.length}
-          </span>
-          <button
-            className="player-segment-btn"
-            disabled={segmentIdx >= event.clips.length - 1}
-            onClick={() => stepSegment(1)}
-            title="Next segment (Shift+Right)"
-            aria-label="Next segment"
-          >
-            <Icon name="next" />
-          </button>
-        </div>}
-
-        <label className="player-speed-group">
-          <span>Speed</span>
-          <select className="player-speed-select" aria-label="Playback speed" value={playbackRate} onChange={(e) => changeRate(Number(e.target.value))}>
-            {SPEED_OPTIONS.map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
-          </select>
-        </label>
-      </div>
+      <PlaybackControls
+        {...timelineProps}
+        index={segmentIdx}
+        playing={isPlaying}
+        playable={!allCamerasFailed && participantCameras.length > 0}
+        muted={isMuted}
+        audioAvailable={audioAvailable}
+        rate={playbackRate}
+        onPlay={togglePlay}
+        onMute={toggleMute}
+        onSkip={skip}
+        onSegment={stepSegment}
+        onRate={changeRate}
+      />
       {showTelemetry && <DrivingDataPanel frame={inRecordingGap ? null : currentTelemFrame} data={telemetryData} loading={telemetryLoading} error={telemetryError} available={telemetryAvailable} />}
     </main>
   );

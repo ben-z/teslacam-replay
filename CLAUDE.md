@@ -35,6 +35,8 @@ src/                    # Frontend (React + TypeScript)
   useTelemetry.ts       # Custom hook for telemetry frame syncing
   components/
     Player.tsx          # Multi-camera synchronized video player
+    PlaybackControls.tsx # Transport, event times, speed and clip selection
+    recordingSources.ts # Source labels and colors for library, timeline and player
     EventBrowser.tsx    # Event list with filtering, search, pagination
     ArchiveDatePicker.tsx # Direct archive date and week selection
     Timeline.tsx        # Wall-clock coverage by day and UTC offset

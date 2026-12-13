@@ -48,10 +48,10 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | Header bytes requested | 10,166,272 | 5,148,672 |
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
-| Lazy player JavaScript, gzip | 174.5 kB | 125.4 kB |
+| Lazy player JavaScript, gzip | 174.5 kB | 125.8 kB |
 | Initial library JavaScript, gzip | 74.1 kB | 83.3 kB |
 
-The player total includes 18.0 kB of controls and 107.4 kB of HLS.js.
+The player total includes 18.4 kB of controls and 107.4 kB of HLS.js.
 Browsers with MediaSource (including managed or prefixed variants) request
 both modules in parallel. Native-only playback skips HLS.js. The library
 loads neither until preparing to open a recording.
@@ -518,9 +518,11 @@ only a numeric match flag, timings and status. No vehicle data is logged.
 It picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
 844 × 390. The Saved link should make zero archive requests. On a long
-enough clip the `resume` check then seeks five seconds ahead and reloads
-again. It checks the timeline and the decoded camera independently and
-reports only their offsets from the requested position. The browser
+enough clip the `resume` check uses the five-second forward button and
+reloads again. It checks the timeline and the decoded camera independently
+and reports only their offsets from the requested position. The `backstep`
+check uses the matching back button and verifies the paused media, slider,
+disabled button at the start and unchanged link. The browser
 stores the capture time in that history entry on seeks and pauses and
 approximately every two seconds during playback. Rapid seeks are
 coalesced to stay below browser history limits. The bookmark

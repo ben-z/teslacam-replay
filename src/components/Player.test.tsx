@@ -307,6 +307,39 @@ describe("opening at a selected recording time", () => {
 
 
 describe("seeking across recording gaps and missing cameras", () => {
+  it("steps across clips and back using the same clock as the arrow keys", async () => {
+    await open(recording(["2026-10-21_20-00-00", "2026-10-21_20-01-00"], ["front"]), 58);
+    const next = container.querySelector<HTMLButtonElement>('[aria-label="Forward 5 seconds"]')!;
+    const previous = container.querySelector<HTMLButtonElement>('[aria-label="Back 5 seconds"]')!;
+    await act(async () => next.click());
+    expect(position()).toBe(63);
+    expect(instances.at(-1)!.video!.currentTime).toBe(3);
+    expect(instances.at(-1)!.url).toContain("20-01-00/front");
+    await act(async () => previous.click());
+    expect(position()).toBe(58);
+    expect(instances.at(-1)!.video!.currentTime).toBe(58);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" })); });
+    expect(position()).toBe(63);
+    expect(container.querySelector('[aria-label="Play"]')).not.toBeNull();
+  });
+
+  it("clamps consecutive taps to the available footage, even if another camera is longer", async () => {
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 0);
+    const next = container.querySelector<HTMLButtonElement>('[aria-label="Forward 5 seconds"]')!;
+    const previous = container.querySelector<HTMLButtonElement>('[aria-label="Back 5 seconds"]')!;
+    expect(previous.disabled).toBe(true);
+    await act(async () => instances[0].complete(8));
+    await act(async () => { next.click(); next.click(); });
+    expect(position()).toBe(8);
+    expect(next.disabled).toBe(true);
+    expect(previous.disabled).toBe(false);
+    await act(async () => { previous.click(); previous.click(); });
+    expect(position()).toBe(0);
+    expect(previous.disabled).toBe(true);
+    expect(next.disabled).toBe(false);
+    expect(instances).toHaveLength(1);
+  });
+
   it("replaces a pending playlist with one that can reach the new seek position", async () => {
     await open(recording(["2026-10-21_20-00-00"], ["front"]), 0);
     const before = instances[0];

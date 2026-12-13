@@ -1,23 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { EventClip } from "../types";
 import { formatUtcOffset, recordingClockAt, recordingOffsetMs, recordingTimeCandidates, recordingWallTimeMs } from "../playback";
-import { formatPlaybackTime, RECORDING_NAVIGATION, recordingViewport } from "../recordingNavigation";
+import { formatPlaybackTime, RECORDING_NAVIGATION, recordingViewport, type RecordingTimelineProps } from "../recordingNavigation";
 import { Icon } from "./Icon";
 import "./RecordingNavigation.css";
 
-interface Props {
-  clips: EventClip[];
-  total: number;
-  position: number;
+interface Props extends RecordingTimelineProps {
   seekTarget: { time: number };
   offsets: number[];
   durations: number[];
   completed: boolean[];
-  triggers: number[];
   loading: boolean;
-  estimated: boolean;
-  footageEnd: number | null;
-  onSeek: (seconds: number) => void;
 }
 
 const CLOCK = new Intl.DateTimeFormat("en-US", {
