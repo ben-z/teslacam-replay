@@ -1373,6 +1373,49 @@ describe("date-partitioned recording archive", () => {
     expect((await newest).status).toBe(200);
   });
 
+  it.each([
+    ["detail", "day"], ["page", "day"], ["day", "detail"], ["detail", "detail"],
+  ] as const)("does not let a slow %s restore a camera removed in a newer %s", async (first, second) => {
+    const id = "2026-10-22_12-00-00";
+    const folder = "SavedClips/" + id;
+    const routes = {
+      detail: "/api/events/" + folder + "?refresh=1",
+      day: "/api/archive/SavedClips/2026-10-22",
+      page: "/api/events/page?type=SavedClips",
+    };
+    provider.add("SavedClips", true);
+    provider.add(folder, true);
+    for (const camera of ["front", "back"]) provider.add(folder + "/" + id + "-" + camera + ".mp4");
+    const metadata = provider.add(folder + "/event.json");
+    provider.reads.set(metadata.id, { body: JSON.stringify({ timestamp: "2026-10-22T12:00:00" }), status: 200 });
+    await start();
+    let release!: () => void, reading!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { reading = resolve; });
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const response = await provider.fetch(input, init);
+      if (new URL(input instanceof Request ? input.url : input).pathname.endsWith("/event.json")) {
+        reading();
+        await held;
+      }
+      return response;
+    });
+    const slow = request(routes[first]);
+    await started;
+    provider.remove(folder + "/event.json");
+    provider.remove(folder + "/" + id + "-back.mp4");
+    try {
+      expect((await request(routes[second])).status).toBe(200);
+    } finally {
+      release();
+    }
+    expect((await slow).status).toBe(200);
+    const before = provider.requests.length;
+    const result = await request("/api/events/" + folder);
+    expect((await result.json()).clips[0].cameras).toEqual(["front"]);
+    expect(provider.requests).toHaveLength(before);
+  });
+
   it("replaces a Saved day's removed recordings and cameras in the recording index", async () => {
     provider.add("SavedClips", true);
     const ids = ["2026-10-22_12-00-00", "2026-10-22_14-00-00"];

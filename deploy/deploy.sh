@@ -190,10 +190,11 @@ task_frontend_response="$("${task_curl[@]}" --fail --output "$task_temp_dir/fron
   --write-out '%{http_code} %{remote_ip}' "$TESLACAM_URL/")"
 read -r task_frontend_status task_frontend_ip <<<"$task_frontend_response"
 require_private_peer "$task_frontend_ip"
-if [[ "$task_frontend_status" != "200" ]] || ! grep -Fq '<div id="root"></div>' "$task_temp_dir/frontend.html"; then
+if [[ "$task_frontend_status" != "200" ]]; then
   echo "Expected the frontend to load without a password, got HTTP $task_frontend_status." >&2
   exit 1
 fi
+bash "$SCRIPT_DIR/check-frontend.sh" "$task_temp_dir/frontend.html"
 
 task_api_ip="$("${task_curl[@]}" --fail \
   --dump-header "$task_temp_dir/status.headers" \

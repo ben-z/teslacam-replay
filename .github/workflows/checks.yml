@@ -23,6 +23,8 @@ jobs:
       - run: npm test
       - run: npx tsc --noEmit
       - run: npm run build
+      - name: Verify the frontend with the deployment check
+        run: bash deploy/check-frontend.sh dist/index.html
       - name: Check playback and accessibility in Chrome
         timeout-minutes: 4
         run: |

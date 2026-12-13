@@ -13,7 +13,8 @@ const dayKey = (type: string, date: string) => type + "/" + date.slice(0, 10);
  * back to exact Drive resolution, including after a server restart. */
 export class RecordingIndex {
   private days = new Map<string, Recordings>();
-  private reads = new Map<string, symbol>();
+  // A null scope covers the entire day. Event scopes can be read independently.
+  private reads = new Map<string, Map<string | null, symbol>>();
 
   constructor(private readonly capacity = 32) {}
 
@@ -23,14 +24,15 @@ export class RecordingIndex {
     if (this.days.size > this.capacity) this.days.delete(this.days.keys().next().value!);
   }
 
-  /** Only event folders can be read independently of the full day. */
-  remember(event: DashcamEvent): void {
-    if (event.type === "RecentClips") throw new Error("Recent recordings require a complete archive day");
-    const key = dayKey(event.type, event.id);
-    const day = this.days.get(key) ?? new Recordings();
-    day.complete = undefined;
-    day.set(event.id, event);
-    this.save(key, day);
+  readEvent(type: Exclude<EventType, "RecentClips">, id: string, load: () => Promise<DashcamEvent | null>) {
+    const key = dayKey(type, id);
+    return this.read(key, id, load, (event) => {
+      if (!event) return this.remove(type, id);
+      const day = this.days.get(key) ?? new Recordings();
+      day.complete = undefined;
+      day.set(id, event);
+      this.save(key, day);
+    });
   }
 
   get(type: string, id: string): DashcamEvent | undefined {
@@ -66,44 +68,59 @@ export class RecordingIndex {
     }
   }
 
-  async readDay(type: EventType, date: string, read: () => Promise<DayRead>): Promise<DayRead> {
-    const key = dayKey(type, date);
+  /** Publish only if no newer read owns this scope. A full scan supersedes
+   * all older reads. Updating a single event invalidates an older full
+   * scan but leaves other folders on the same date independent. */
+  private async read<T>(key: string, scope: string | null, load: () => Promise<T>, publish: (value: T) => void): Promise<T> {
+    const active = this.reads.get(key) ?? new Map<string | null, symbol>();
+    if (scope === null) active.clear();
     const token = Symbol();
-    this.reads.set(key, token);
+    active.set(scope, token);
+    this.reads.set(key, active);
+    const current = () => this.reads.get(key) === active && active.get(scope) === token;
     try {
-      const result = await read();
-      // Catalogs and day scans can finish out of order. An older response
-      // must not restore a deleted date or replace a newer complete snapshot.
-      if (this.reads.get(key) === token) {
-        if (result.events === null) {
-          // The browser can have a newer snapshot than this server.
-          const indexed = this.days.get(key);
-          if (indexed?.complete?.etag === result.etag) {
-            indexed.checkedAt = Date.now();
-            this.save(key, indexed);
-          } else this.days.delete(key);
-          return result;
-        }
-        const day = new Recordings();
-        day.complete = result;
-        day.checkedAt = Date.now();
-        for (const event of result.events) {
-          day.set(event.id, event);
-          if (type === "RecentClips") {
-            for (const clip of event.clips) day.set(clip.timestamp, event);
-          }
-        }
-        if (day.size) this.save(key, day);
-        else this.days.delete(key);
+      const result = await load();
+      if (current()) {
+        if (scope !== null) active.delete(null);
+        publish(result);
       }
       return result;
     } catch (error) {
-      if (this.reads.get(key) === token && error instanceof HTTPException && error.status === 404) {
+      if (scope === null && current() && error instanceof HTTPException && error.status === 404) {
         this.days.delete(key);
       }
       throw error;
     } finally {
-      if (this.reads.get(key) === token) this.reads.delete(key);
+      if (current()) {
+        active.delete(scope);
+        if (!active.size) this.reads.delete(key);
+      }
     }
+  }
+
+  readDay(type: EventType, date: string, load: () => Promise<DayRead>): Promise<DayRead> {
+    const key = dayKey(type, date);
+    return this.read(key, null, load, (result) => {
+      if (result.events === null) {
+        // The browser can have a newer snapshot than this server.
+        const indexed = this.days.get(key);
+        if (indexed?.complete?.etag === result.etag) {
+          indexed.checkedAt = Date.now();
+          this.save(key, indexed);
+        } else this.days.delete(key);
+        return;
+      }
+      const day = new Recordings();
+      day.complete = result;
+      day.checkedAt = Date.now();
+      for (const event of result.events) {
+        day.set(event.id, event);
+        if (type === "RecentClips") {
+          for (const clip of event.clips) day.set(clip.timestamp, event);
+        }
+      }
+      if (day.size) this.save(key, day);
+      else this.days.delete(key);
+    });
   }
 }
