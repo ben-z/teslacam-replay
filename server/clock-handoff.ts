@@ -87,6 +87,7 @@ export class ClockHandoff {
         const record = data.subarray(offset, offset + RECORD);
         this.entries.set(record.subarray(0, ID).toString("hex"), { record, inherited: true });
       }
+      return size / RECORD;
     } catch {
       // The first deployment, a timeout or an unavailable peer starts cold.
     }

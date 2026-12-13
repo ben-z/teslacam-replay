@@ -239,13 +239,13 @@ if [[ "$task_foreign_status" != "403" ]]; then
 fi
 
 # A successful sidecar health check alone does not verify access to the
-# archive. Check only catalogs over the same private HTTPS connection. Keep
-# dates out of the log and support rollback to images predating this API.
+# archive. Request the catalogs and let the app prepare small previews if
+# clocks survived the rollout. Keep dates and recording details out of CI.
 if [[ "${VERIFY_ARCHIVE:-false}" == true ]]; then
   for task_source in SavedClips SentryClips RecentClips; do
     task_catalog_response="$("${task_curl[@]}" --fail --compressed --max-time 60 --retry 1 \
       --output "$task_temp_dir/catalog.json" --write-out '%{remote_ip} %{time_total}' \
-      "$TESLACAM_URL/api/archive/$task_source")"
+      "$TESLACAM_URL/api/archive/$task_source?prepare=1")"
     read -r task_catalog_ip task_elapsed <<<"$task_catalog_response"
     require_private_peer "$task_catalog_ip"
     if ! jq -e --arg source "$task_source" '

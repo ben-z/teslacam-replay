@@ -54,7 +54,8 @@ async function verifyDrive(): Promise<void> {
   }
 }
 
-await Promise.all([verifyDrive(), clockPeer && clocks?.restore(clockPeer)]);
+const [, inheritedClocks] = await Promise.all([verifyDrive(), clockPeer && clocks?.restore(clockPeer)]);
+const startupPreviews = new Set(inheritedClocks ? ["SavedClips", "SentryClips"] : []);
 
 const app = new Hono();
 const basicAuth = basicAuthConfigFromEnv();
@@ -244,6 +245,11 @@ app.get("/api/archive/:type", async (c) => {
   if (!isRecordingType(type)) return c.json({ error: "Invalid event type" }, 400);
   c.header("Cache-Control", "no-cache");
   const catalog = await library.archiveCatalog(type);
+  if (c.req.query("prepare") === "1" && type !== "RecentClips" && startupPreviews.delete(type)) {
+    // Keep readiness, catalog validation and interactive requests independent
+    // of this one bounded, metadata-only attempt per source.
+    void library.preparePreview(type, catalog);
+  }
   c.header("X-Archive-Catalog", catalog.token);
   return c.json({ type, dates: catalog.dates });
 });

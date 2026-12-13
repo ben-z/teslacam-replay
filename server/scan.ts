@@ -20,7 +20,7 @@ export interface DashcamEvent extends Omit<PublicDashcamEvent, "hasThumbnail" | 
 export interface TeslacamDrive {
   listFolder(folder: DriveFolderRef): Promise<DriveList>;
   readText(file: DriveEntry): Promise<string>;
-  captureTime(file: DriveEntry): Promise<number>;
+  captureTime(file: DriveEntry, mode?: "cached"): Promise<number>;
   fileSource(file: DriveEntry): DriveFileSource;
   thumbnailSource(file: DriveEntry): DriveThumbnailSource | undefined;
   folderRef(file: DriveEntry): DriveFolderRef;
@@ -37,6 +37,7 @@ export async function scanEventFolder(
   type: "SavedClips" | "SentryClips",
   folder: DriveEntry,
   listedFiles?: DriveEntry[],
+  clockMode?: "cached",
 ): Promise<DashcamEvent | null> {
   const files = listedFiles ?? (await drive.listFolder(drive.folderRef(folder))).files;
 
@@ -47,9 +48,12 @@ export async function scanEventFolder(
 
   if (segmentMap.size === 0 && !eventJson && !thumbnail) return null;
 
+  const segments = readSegments(drive, segmentMap, clockMode);
+  // Skip even the metadata download on a speculative cache miss.
+  if (clockMode === "cached") await segments;
   const [eventMeta, clips] = await Promise.all([
     readEventMetadata(drive, type, folder, eventJson),
-    readSegments(drive, segmentMap),
+    segments,
   ]);
 
   return {
@@ -156,6 +160,7 @@ export async function scanRecentClips(
 async function readSegments(
   drive: Pick<TeslacamDrive, "fileSource" | "thumbnailSource" | "captureTime">,
   segments: Map<string, Map<string, DriveEntry>>,
+  clockMode?: "cached",
 ): Promise<EventClip[]> {
   const entries = [...segments.entries()];
   // One camera's movie header establishes the capture clock for its segment.
@@ -164,7 +169,7 @@ async function readSegments(
   const clips = await mapLimit(entries, CAPTURE_CONFIG.concurrency, async ([timestamp, cameraFiles]): Promise<EventClip> => {
     recordingWallTimeMs(timestamp);
     const cameras = sortCameras([...cameraFiles.keys()]);
-    const captureTimeMs = await drive.captureTime(cameraFiles.get(cameras[0])!);
+    const captureTimeMs = await drive.captureTime(cameraFiles.get(cameras[0])!, clockMode);
     if (!Number.isSafeInteger(captureTimeMs)) throw new Error(`Invalid capture time: ${timestamp}`);
     const clip: EventClip = {
       timestamp, captureTimeMs, cameras,

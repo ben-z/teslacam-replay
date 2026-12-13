@@ -237,12 +237,12 @@ export class GDriveLiteClient {
     return response;
   }
 
-  async captureTime(file: DriveEntry, bulk = false): Promise<number> {
+  async captureTime(file: DriveEntry, mode?: "bulk" | "cached"): Promise<number> {
     const source = this.fileSource(file);
     this.streamSource(source);
-    return this.captureTimes.read(source, bulk
+    return this.captureTimes.read(source, mode === "bulk"
       ? { bulk: true, readRange: (file, start, end) => this.readRange(file, start, end, true) }
-      : { preferTail: true });
+      : { preferTail: true, cachedOnly: mode === "cached" });
   }
 
   private async readRange(source: DriveFileSource, start: number, end: number, bulk = false): Promise<Buffer> {
