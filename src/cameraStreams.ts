@@ -1,6 +1,5 @@
 import Hls, { type FragBufferedData } from "hls.js/light";
-import { bufferedAhead, SYNC_THRESHOLD } from "./cameraSync";
-import { prepareGridChunk } from "./clipPrefetch";
+import { bufferedAhead, cameraSeekTime, SYNC_THRESHOLD } from "./cameraSync";
 import type { CameraAngle } from "./types";
 
 // A cold manifest may wait for server-side segmentation.
@@ -9,6 +8,8 @@ const BUFFER_SECONDS = 10;
 const PREVIEW_SECONDS = 4;
 const GRID_HEADROOM_SECONDS = 0.65;
 const GRID_SWITCH_LIMIT_MS = 2_500;
+const GRID_REFILL_SECONDS = 1.5;
+const GRID_REFILL_LIMIT_MS = 750;
 
 interface Source {
   url: string;
@@ -25,29 +26,6 @@ interface Stream extends Source {
   recentTransfers?: number[];
 }
 
-function prepareShortSeek(hls: Hls, stream: Stream) {
-  hls.once(Hls.Events.FRAG_LOADING, (_, { frag }) => {
-    const remaining = frag.end - stream.startPosition;
-    if (remaining <= 0 || remaining >= 0.6 || typeof frag.sn !== "number") return;
-    const details = hls.latestLevelDetails;
-    // Don't compete with ongoing segmentation on a growing playlist.
-    if (!details || details.live) return;
-    const nextNumber = frag.sn + 1;
-    const nextUrl = details.fragments.find((item) => item.sn === nextNumber)?.url;
-    if (!nextUrl) return;
-    const prepared = prepareGridChunk(stream.url, nextUrl);
-    if (!prepared) return;
-    hls.once(Hls.Events.DESTROYING, prepared.cancel);
-    // HLS.js leaves the original URL intact when this hook doesn't open
-    // the request. Consume only this fragment, once, including on retry.
-    hls.config.xhrSetup = (xhr, url) => {
-      if (url !== nextUrl) return;
-      hls.config.xhrSetup = undefined;
-      return prepared.attach(xhr);
-    };
-  });
-}
-
 /** One live attachment per camera. The attachment is also the generation
  * token for callbacks, since retries can have exactly the same URL. */
 export class CameraStreams {
@@ -58,12 +36,12 @@ export class CameraStreams {
     return this.active.get(camera);
   }
 
-  // If even the faster of two consecutive Focus transfers needs half
-  // its playback time, adding three or more angles risks an early stall.
-  // Ignore the initial server wait, which can include opening a movie.
+  // A large Focus view can reasonably use twice an equal share. If two
+  // of the last three bodies exceeded that budget, start the grid small.
+  // A short fragment or a slow response header cannot decide on its own.
   tightBandwidth(camera: CameraAngle, angles: number, rate: number) {
-    const samples = this.get(camera)?.recentTransfers;
-    return angles >= 4 && samples?.length === 2 && Math.min(...samples) * rate >= 0.5;
+    const samples = this.get(camera)?.recentTransfers ?? [];
+    return angles >= 4 && samples.filter((fraction) => fraction * rate >= 2 / angles).length >= 2;
   }
 
   // Small side-camera fragments can finish several requests while Front
@@ -80,10 +58,28 @@ export class CameraStreams {
       if (!hls) continue;
       // HLS.js normally takes the larger of its byte and time targets.
       // Use time alone while catching up. Keep the decoder's hard cap.
-      hls.config.maxBufferSize = least < 2 || preview ? 0 : Hls.DefaultConfig.maxBufferSize;
-      hls.config.maxBufferLength = least < 2 ? least + GRID_HEADROOM_SECONDS : preview ? PREVIEW_SECONDS : BUFFER_SECONDS;
+      // Converted fragments are small. As soon as everyone has a second
+      // of data, let the encoders work ahead independently.
+      const catchingUp = least < (preview ? 1 : 2);
+      hls.config.maxBufferSize = catchingUp || preview ? 0 : Hls.DefaultConfig.maxBufferSize;
+      hls.config.maxBufferLength = catchingUp ? least + GRID_HEADROOM_SECONDS : preview ? PREVIEW_SECONDS : BUFFER_SECONDS;
     }
   };
+
+  // A camera mid-seek may have no decoded frame to sample but still
+  // has a live playback request. Pause the entire group, including it.
+  pause(hold?: { position: number; rate: number }) {
+    for (const { video } of this.active.values()) {
+      video.pause();
+      if (!hold || video.ended) continue;
+      video.playbackRate = hold.rate;
+      // Replace an older, unfinished seek once on entering a hold.
+      // The playback tick leaves the new seek alone until it settles.
+      if (video.readyState >= 1 && Math.abs(video.currentTime - hold.position) > SYNC_THRESHOLD) {
+        video.currentTime = cameraSeekTime(hold.position, Number.isFinite(video.duration) ? video.duration : undefined);
+      }
+    }
+  }
 
   release(camera: CameraAngle) {
     const stream = this.get(camera);
@@ -124,7 +120,6 @@ export class CameraStreams {
       });
       stream.hls = hls;
       hls.on(Hls.Events.FRAG_BUFFERED, this.balanceBuffers);
-      if (source.preview && source.startPosition > 0) prepareShortSeek(hls, stream);
       // A camera can present the first keyframe before the whole fragment
       // arrives. Leave later fragments intact for efficient buffered seeks.
       if (source.focused) {
@@ -134,7 +129,7 @@ export class CameraStreams {
           const { first, end } = frag.stats.loading;
           const transfers = stream.recentTransfers ??= [];
           transfers.push((end - first) / (1_000 * frag.duration));
-          if (transfers.length > 2) transfers.shift();
+          if (transfers.length > 3) transfers.shift();
         });
       }
       hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -167,10 +162,24 @@ export class CameraStreams {
     this.pendingStart = undefined;
   }
 
-  // A single ready camera is enough for normal playback. When changing
-  // quality mid-Grid all sources were replaced. Let them refill together
-  // so one fast conversion cannot drag the others past the chosen moment.
-  whenReady(cameras: CameraAngle[], together: boolean, notify: () => void) {
+  // A seek can leave just the tail of a fragment on several cameras.
+  // At high speed it runs out before the next conversions can finish.
+  needsRefill(cameras: CameraAngle[]) {
+    let short = 0;
+    for (const camera of cameras) {
+      const stream = this.get(camera);
+      if (!stream?.hls || !stream.preview || !this.ready(camera)) continue;
+      const { video } = stream;
+      if (video.ended || video.seeking || video.duration - video.currentTime <= GRID_REFILL_SECONDS) continue;
+      if (bufferedAhead(video) < GRID_REFILL_SECONDS && ++short >= 2) return true;
+    }
+    return false;
+  }
+
+  // On a quality switch the first ready camera starts the deadline.
+  // For high-speed Play it starts at the click, even if no data arrives.
+  whenReady(cameras: CameraAngle[], mode: "first" | "switch" | "refill", notify: () => void) {
+    const target = mode === "refill" ? GRID_REFILL_SECONDS : 0.5;
     this.cancelStart();
     let deadline: number | undefined;
     const start = () => {
@@ -180,11 +189,11 @@ export class CameraStreams {
     };
     const ready = () => {
       if (this.pendingStart !== cancel) return;
-      if (!together || cameras.every((camera) => {
+      if (mode === "first" || cameras.every((camera) => {
         const video = this.get(camera)?.video;
         if (!video || video.ended) return true;
         if (video.seeking || video.readyState < 3 || !this.ready(camera)) return false;
-        return bufferedAhead(video) >= 0.5 || video.duration - video.currentTime <= 0.5;
+        return bufferedAhead(video) >= target || video.duration - video.currentTime <= target;
       })) start();
       else deadline ??= window.setTimeout(start, GRID_SWITCH_LIMIT_MS);
     };
@@ -194,6 +203,7 @@ export class CameraStreams {
       for (const cleanup of cleanups) cleanup?.();
     };
     this.pendingStart = cancel;
+    if (mode === "refill") deadline = window.setTimeout(start, GRID_REFILL_LIMIT_MS);
   }
 
   private watch(camera: CameraAngle, notify: () => void) {

@@ -10,7 +10,6 @@ interface HlsDouble {
   url: string;
   config: { progressive?: boolean; maxBufferLength: number; maxBufferSize?: number };
   fragmentLoaded: (ms?: number) => void;
-  loading: (end: number, live?: boolean) => void;
   destroyed: boolean;
   video: HTMLVideoElement | null;
   queuedFailure: () => () => void;
@@ -25,13 +24,13 @@ vi.mock("hls.js/light", () => ({
     static isSupported = () => !runtime.native;
     static DefaultConfig = { maxBufferSize: 60_000_000 };
     static Events = {
-      ERROR: "error", LEVEL_LOADED: "levelLoaded", FRAG_LOADING: "fragLoading",
-      FRAG_LOADED: "fragLoaded", FRAG_BUFFERED: "fragBuffered", DESTROYING: "destroying",
+      ERROR: "error", LEVEL_LOADED: "levelLoaded",
+      FRAG_LOADED: "fragLoaded", FRAG_BUFFERED: "fragBuffered",
     };
     url = "";
     destroyed = false;
     video: HTMLVideoElement | null = null;
-    latestLevelDetails: { url: string; live: boolean; totalduration: number; fragments?: { sn: number; url: string }[] } | null = null;
+    latestLevelDetails: { url: string; live: boolean; totalduration: number } | null = null;
     handlers = new Map<string, Set<(event: string, data: unknown) => void>>();
     constructor(public config: HlsDouble["config"]) { instances.push(this); }
     loadSource(url: string) { this.url = new URL(url, location.href).href; }
@@ -44,22 +43,12 @@ vi.mock("hls.js/light", () => ({
       this.handlers.get(event)!.add(callback);
     }
     off(event: string, callback: (event: string, data: unknown) => void) { this.handlers.get(event)?.delete(callback); }
-    once(event: string, callback: (event: string, data: unknown) => void) {
-      const handler = (_: string, data: unknown) => { this.off(event, handler); callback(event, data); };
-      this.on(event, handler);
-    }
-    loading(end: number, live = false) {
-      const fragments = [{ sn: 13, url: new URL("chunk_0123456789abcdef_013.ts", this.url).href }];
-      this.latestLevelDetails = { url: this.url, live, totalduration: 60, fragments };
-      for (const callback of this.handlers.get("fragLoading") ?? []) callback("fragLoading", { frag: { sn: 12, end } });
-    }
     fragmentLoaded(ms = 1) {
       const frag = { duration: 1, stats: { loading: { first: 2000, end: 2000 + ms } } };
       for (const callback of this.handlers.get("fragLoaded") ?? []) callback("fragLoaded", { frag });
     }
     destroy() {
       this.destroyed = true;
-      for (const callback of this.handlers.get("destroying") ?? []) callback("destroying", {});
       this.handlers.clear();
     }
     queuedFailure() {
@@ -177,7 +166,9 @@ describe("opening at a selected recording time", () => {
     { samples: [530, 510], count: 6, rate: 1, saver: true },
     { samples: [700, 20], count: 6, rate: 1, saver: false },
     { samples: [650], count: 4, rate: 2, saver: false },
-    { samples: [800, 700, 100], count: 6, rate: 1, saver: false },
+    { samples: [540, 190, 390], count: 6, rate: 1, saver: true },
+    { samples: [540, 190, 390], count: 4, rate: 1, saver: false },
+    { samples: [800, 700, 100, 100], count: 6, rate: 1, saver: false },
     { samples: [700, 700], count: 2, rate: 1, saver: false },
     { samples: [300, 300], count: 4, rate: 2, saver: true },
     { samples: [700, 700], count: 6, rate: 2, saver: false, manual: true },
@@ -196,30 +187,6 @@ describe("opening at a selected recording time", () => {
       expect(position()).toBe(7);
       expect(sessionStorage.getItem("teslacam-grid-quality")).toBe(manual ? "standard" : null);
     });
-
-  it("prepares one short seek on a complete Grid playlist and cancels it on return to Focus", async () => {
-    const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("video"));
-    await open(recording(["2026-10-21_20-00-00"], ["front", "back", "left_pillar"]), 12.7);
-    const toggle = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
-    await toggle();
-    const quality = container.querySelector<HTMLSelectElement>('[aria-label="Grid quality"]')!;
-    await act(async () => {
-      quality.value = "preview";
-      quality.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    const [short, growing, long] = instances.filter((entry) => !entry.destroyed);
-    growing.loading(13, true);
-    long.loading(13.8);
-    expect(request).not.toHaveBeenCalled();
-    short.loading(13);
-    short.loading(13);
-    expect(request).toHaveBeenCalledOnce();
-    const [url, options] = request.mock.calls[0];
-    expect(String(url)).toBe(new URL("chunk_0123456789abcdef_013.ts", short.url).href);
-    expect(options?.signal?.aborted).toBe(false);
-    await toggle();
-    expect(options?.signal?.aborted).toBe(true);
-  });
 
   it("identifies the repeated hour even when a recording stays within one offset", async () => {
     const event = recording(["2026-11-01_01-01-34"], ["front"]);
@@ -344,12 +311,13 @@ describe("media clock synchronization", () => {
     expect(container.querySelector('[aria-label="Pause"]')).not.toBeNull();
   });
 
-  it.each(["Retry 2×", "Try Data saver", "slow camera", "pause", "auto", "auto pause", "auto failure"])("preserves playback intent during Grid recovery (%s)", async (scenario) => {
+  it.each(["Retry 2×", "Try Data saver", "slow camera", "pause", "pending seek", "auto", "auto pause", "auto failure"])("preserves playback intent during Grid recovery (%s)", async (scenario) => {
     vi.useFakeTimers();
     if (!scenario.startsWith("auto")) sessionStorage.setItem("teslacam-grid-quality", "standard");
     runtime.native = true;
     vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
-    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 0);
+    const cameras = scenario === "pending seek" ? ["front", "back", "left_repeater"] : ["front", "back"];
+    await open(recording(["2026-10-21_20-00-00"], cameras), 0);
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
     const videos = [...container.querySelectorAll("video")];
     let ready = false;
@@ -374,10 +342,26 @@ describe("media clock synchronization", () => {
     // Two empty buffers are visible when the first waiting event fires.
     // Freeze together before the next clock tick, without seeking for a small gap.
     videos[1].currentTime = 0.09;
+    if (scenario === "pending seek") {
+      expect(videos[2].paused).toBe(false);
+      videos[2].currentTime = 0.5;
+      Object.defineProperties(videos[2], {
+        seeking: { configurable: true, get: () => !ready },
+        readyState: { configurable: true, get: () => ready ? 4 : 1 },
+      });
+    }
     act(() => { videos[0].dispatchEvent(new Event("waiting")); });
     expect(videos[1].currentTime).toBe(0.09);
     expect(container.querySelector(".player-sync-status")?.textContent).toContain("Buffering");
     expect(videos.every((video) => video.paused)).toBe(true);
+    if (scenario === "pending seek") {
+      expect(videos[2].currentTime).toBe(0);
+      ready = true;
+      act(() => { videos[0].dispatchEvent(new Event("canplay")); });
+      act(() => vi.advanceTimersByTime(200));
+      expect(videos.every((video) => !video.paused && video.playbackRate === 2)).toBe(true);
+      return;
+    }
     if (scenario.startsWith("auto")) {
       const quality = container.querySelector<HTMLSelectElement>('[aria-label="Grid quality"]')!;
       act(() => vi.advanceTimersByTime(600));
@@ -507,6 +491,38 @@ describe("media clock synchronization", () => {
     expect(rear.playbackRate).toBe(2);
   });
 
+  it("aligns on pause and leaves a paused decoder alone even if it reports an approximate frame", async () => {
+    vi.useFakeTimers();
+    runtime.native = true;
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 0);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    const videos = [...container.querySelectorAll("video")];
+    for (const v of videos) {
+      let paused = true;
+      Object.defineProperties(v, {
+        readyState: { configurable: true, value: 4 },
+        paused: { configurable: true, get: () => paused },
+        currentSrc: { configurable: true, get: () => v.src },
+      });
+      v.play = async () => { paused = false; };
+      v.pause = () => { paused = true; };
+      act(() => { v.dispatchEvent(new Event("canplay")); });
+    }
+    const [front, rear] = videos;
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!;
+    await act(async () => toggle.click());
+    front.currentTime = 2.35;
+    rear.currentTime = 2;
+    await act(async () => toggle.click());
+    expect(rear.currentTime).toBe(2.35);
+    const seek = vi.fn();
+    Object.defineProperty(rear, "currentTime", { configurable: true, get: () => 2.1, set: seek });
+    act(() => vi.advanceTimersByTime(6_000));
+    expect(seek).not.toHaveBeenCalled();
+    expect(position()).toBe(2.35);
+  });
+
   it("uses the media position through delayed ticks, stalls and a pause between ticks", async () => {
     vi.useFakeTimers();
     runtime.native = true;
@@ -599,6 +615,65 @@ describe("camera stream lifetime", () => {
     const grid = instances.filter((hls) => !hls.destroyed);
     expect(grid).toHaveLength(2);
     expect(grid.every((hls) => hls.config.progressive === false)).toBe(true);
+  });
+
+  it.each([
+    "refill", "deadline", "pause", "one angle", "normal speed", "standard", "near end", "focus",
+  ])("starts a short Grid fragment at the right moment (%s)", async (scenario) => {
+    vi.useFakeTimers();
+    sessionStorage.setItem("teslacam-grid-quality", scenario === "standard" ? "standard" : "preview");
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 0);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    const grid = instances.filter((hls) => !hls.destroyed);
+    expect(grid).toHaveLength(2);
+    const buffers = [0.26, scenario === "one angle" ? 2.2 : 0.26];
+    await act(async () => grid.forEach((hls, i) => {
+      Object.defineProperties(hls.video!, {
+        readyState: { configurable: true, value: 4 },
+        duration: { configurable: true, value: scenario === "near end" ? 0.26 : 60 },
+        buffered: { configurable: true, value: { length: 1, start: () => 0, end: () => buffers[i] } },
+      });
+      hls.complete(60);
+      hls.buffered();
+    }));
+    if (scenario !== "normal speed") {
+      const speed = container.querySelector<HTMLSelectElement>('[aria-label="Playback speed"]')!;
+      await act(async () => { speed.value = "2"; speed.dispatchEvent(new Event("change", { bubbles: true })); });
+    }
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+    play.mockClear();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!.click());
+    if (["one angle", "normal speed", "standard", "near end"].includes(scenario)) {
+      expect(play).toHaveBeenCalledTimes(2);
+      return;
+    }
+    expect(play).not.toHaveBeenCalled();
+    if (scenario === "focus") {
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+      play.mockClear();
+      await act(async () => vi.advanceTimersByTimeAsync(800));
+      expect(play).not.toHaveBeenCalled();
+      expect(container.querySelector(".player-timeline-loading")).not.toBeNull();
+      return;
+    }
+    buffers[0] = 2.2;
+    await act(async () => grid[0].buffered());
+    expect(play).not.toHaveBeenCalled();
+    if (scenario === "pause") {
+      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pause"]')!.click());
+    }
+    if (scenario === "deadline") {
+      await act(async () => vi.advanceTimersByTimeAsync(750));
+    } else {
+      buffers[1] = 1.1;
+      await act(async () => grid[1].buffered());
+      expect(play).not.toHaveBeenCalled();
+      expect(grid.map(({ config }) => config.maxBufferLength)).toEqual([4, 4]);
+      buffers[1] = 2.2;
+      await act(async () => grid[1].buffered());
+    }
+    expect(play).toHaveBeenCalledTimes(scenario === "pause" ? 0 : 2);
+    expect(container.querySelector(".player-timeline-loading")).toBeNull();
   });
 
   it("carries the decoded position across camera and quality changes between sync ticks", async () => {

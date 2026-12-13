@@ -79,6 +79,9 @@ function resources(mediaOnly) {
       status: entry.responseStatus, cached: Number(!entry.transferSize && entry.responseStatus === 200),
       transfer: entry.transferSize,
     };
+    if (key === "Chunk" && entry.transferSize && entry.responseStatus === 200) {
+      values.body = entry.responseEnd - entry.responseStart;
+    }
     // A cached response can replay Server-Timing from an earlier request.
     for (const metric of entry.transferSize ? entry.serverTiming : []) {
       if (["up-list", "up-header", "up-media", "up-metadata"].includes(metric.name)) {
@@ -128,7 +131,9 @@ function resources(mediaOnly) {
 async function summarize(page, prefix, mediaOnly) {
   const rows = await page.evaluate(resources, mediaOnly);
   for (const [key, entries] of Object.entries(rows)) {
+    const bodies = entries.flatMap((e) => e.body === undefined ? [] : [e.body]).sort((a, b) => a - b);
     report(prefix + "-" + key, {
+      ...(bodies.length ? { bodyMin: bodies[0], bodyMedian: bodies[Math.floor(bodies.length / 2)], bodyMax: bodies.at(-1) } : {}),
       ...entries[0], requests: entries.length,
       cacheHits: entries.filter((entry) => entry.cached).length,
       transfers: entries.filter((entry) => entry.transfer > 0).length,
@@ -172,7 +177,7 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
   });
   const samples = [], buffers = [];
   let aligned = 0, waiting = 0, seeking = 0, low = 0, synchronized = 0, seeks = 0, stalls = 0;
-  let limited = 0, holding = 0;
+  let limited = 0, holding = 0, filling = 0;
   const listeners = new AbortController();
   for (const angle of angles) {
     angle.addEventListener("seeking", () => seeks++, { signal: listeners.signal });
@@ -188,6 +193,7 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
     if (ahead < 250) low++;
     const recovery = document.querySelector(".player-sync-status");
     if (recovery) limited++;
+    if (document.querySelector(".player-timeline-loading") && angles.every((v) => v.paused)) filling++;
     if (recovery?.dataset.recovery === "buffering") holding++;
     if (angles.some((v) => v.seeking)) seeking++;
     if (angles.some((v) => v.paused || v.seeking || v.readyState < 3)) waiting++;
@@ -217,6 +223,11 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
   // A browser cache hit can repeat the original response's conversion time.
   const metrics = previews.filter((entry) => entry.transferSize).flatMap((entry) => entry.serverTiming);
   const durations = (name) => metrics.filter((m) => m.name === name).map((m) => m.duration);
+  // One high-resolution camera can be the limiting factor even with
+  // short median queue and conversion times across the whole grid.
+  const front = deliveries.filter((entry) => new URL(entry.name).pathname.includes("/front/grid-v1/")
+    && entry.serverTiming.some((m) => m.name === "grid-encode"));
+  const frontTiming = (name) => front.flatMap((entry) => entry.serverTiming.filter((m) => m.name === name).map((m) => m.duration));
   const encodes = durations("grid-encode");
   const queues = durations("grid-queue");
   // Count manifests that opened a source movie, ignoring cached Server-Timing.
@@ -228,12 +239,14 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
   return {
     elapsed, aligned, waiting, driftMedian: median(samples), driftMax: samples.at(-1),
     failed: document.querySelectorAll(".player-video-error").length,
-    cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls, limited, holding,
+    cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls, limited, holding, filling,
     initialBuffer, bufferMedian: median(buffers), low, progress, rateMet,
     frames, dropped, smallStart, smallEnd: small(),
     movies: movies.length, previewMovies: movies.filter((entry) => new URL(entry.name).pathname.includes("/grid-v1/")).length,
     encodes: encodes.length, encodeMedian: median(encodes) ?? 0, encodeMax: Math.max(0, ...encodes),
     queueMedian: median(queues) ?? 0, queueMax: Math.max(0, ...queues),
+    frontNew: front.length, frontDelivery: median(front.map((entry) => entry.duration)) ?? 0,
+    frontQueue: median(frontTiming("grid-queue")) ?? 0, frontEncode: median(frontTiming("grid-encode")) ?? 0,
     previewHits: durations("grid-cache").length, previewJoins: durations("grid-join").length,
     previewChunks: previews.length, previewBytes: previews.reduce((sum, entry) => sum + entry.transferSize, 0),
     chunks: requests.length, bytes: requests.reduce((sum, entry) => sum + entry.transferSize, 0),
