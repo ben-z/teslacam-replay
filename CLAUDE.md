@@ -22,7 +22,7 @@ src/                    # Frontend (React + TypeScript)
   recordingArchive.ts   # Client catalogs, day snapshots, requests and recovery
   cameraSync.ts         # Multi-camera clock correction and overload recovery
   cameraStreams.ts      # One active HLS or native video attachment per camera
-  clipPrefetch.ts       # Low-priority preparation for the next video file
+  clipPrefetch.ts       # Low-priority preparation for the next file or nearby Grid fragment
   api.ts                # API client (events, HLS, telemetry)
   types.ts              # Shared TypeScript interfaces
   useTelemetry.ts       # Custom hook for telemetry frame syncing

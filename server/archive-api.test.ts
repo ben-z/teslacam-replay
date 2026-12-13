@@ -288,6 +288,69 @@ describe("conditional archive days", () => {
     expect((await refresh()).revision).toBeUndefined();
   });
 
+  it("checks changed Recent clocks while later pages load and reuses verified clocks without disk reads", async () => {
+    const folder = "RecentClips/" + date;
+    const day = provider.add(folder, true);
+    const first = provider.add(folder + "/" + date + "_10-02-00-front.mp4");
+    provider.add(folder + "/" + date + "_10-01-00-front.mp4");
+    provider.add(folder + "/" + date + "_10-00-00-front.mp4");
+    await start();
+    const route = "/api/archive/" + folder;
+    const snapshot = await request(route);
+    const tag = snapshot.headers.get("ETag")!;
+    expect(snapshot.status).toBe(200);
+    await rm(path.join(testDirectory, "capture-time"), { recursive: true, force: true });
+    provider.headerReads.length = 0;
+    first.md5Checksum = "e".repeat(32);
+    const changed = provider.captureTimes.get(first.id)! + 1000;
+    provider.captureTimes.set(first.id, changed);
+    let resume!: () => void;
+    const laterPage = new Promise<void>((resolve) => { resume = resolve; });
+    let waiting = false;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.searchParams.get("folderId") === day.id && url.searchParams.has("pageToken")) {
+        waiting = true;
+        await laterPage;
+      }
+      return provider.fetch(input, init);
+    });
+    const pending = request(route, { headers: { "If-None-Match": tag } });
+    try {
+      await vi.waitFor(() => expect(waiting && provider.headerReads.length > 0).toBe(true));
+    } finally {
+      resume();
+    }
+    const updated = await pending;
+    expect(updated.status).toBe(200);
+    expect(updated.headers.get("ETag")).not.toBe(tag);
+    expect((await updated.json()).events[0].clips[2].captureTimeMs).toBe(changed);
+    expect(provider.headerReads.every(({ url }) => url.pathname.includes(first.id))).toBe(true);
+
+    // A different browser can still have the exact current listing.
+    // If the old version reappears, let its validator win without I/O.
+    delete first.md5Checksum;
+    provider.headerReads.length = 0;
+    const previous = await request(route, { headers: { "If-None-Match": tag } });
+    expect(previous.status).toBe(304);
+    expect(provider.headerReads).toHaveLength(0);
+  });
+
+  it("uses a newly arrived Front clock even if a different angle was already timed", async () => {
+    const folder = "RecentClips/" + date;
+    provider.add(folder, true);
+    provider.add(folder + "/" + id + "-back.mp4");
+    await start();
+    const route = "/api/archive/" + folder;
+    const snapshot = await request(route);
+    const first = provider.add(folder + "/" + id + "-front.mp4");
+    const changed = provider.captureTimes.get(first.id)! + 5000;
+    provider.captureTimes.set(first.id, changed);
+    const update = await request(route, { headers: { "If-None-Match": snapshot.headers.get("ETag")! } });
+    expect(update.status).toBe(200);
+    expect((await update.json()).events[0].clips[0].captureTimeMs).toBe(changed);
+  });
+
   it.each(["RecentClips", "SavedClips", "SentryClips"])("revalidates %s from a complete listing without reading media", async (type) => {
     const recent = type === "RecentClips";
     if (!recent) provider.add(type, true);
@@ -913,8 +976,12 @@ describe("RecentClips archive API", () => {
     const failedExtraction = await request(route);
     expect(failedExtraction.status).toBe(502);
     expect(await failedExtraction.json()).toEqual({ error: "Invalid SEI payload" });
-    expect(await (await request(route)).json()).toEqual({ hasSei: false });
-    expect(await (await request(route)).json()).toEqual({ hasSei: false });
+    const first = await request(route);
+    expect(await first.json()).toEqual({ hasSei: false });
+    expect(first.headers.get("Server-Timing")).toContain("movie-read;dur=");
+    const cached = await request(route);
+    expect(await cached.json()).toEqual({ hasSei: false });
+    expect(cached.headers.get("Server-Timing")).not.toContain("movie-read");
     expect(extractTelemetryFromBuffer).toHaveBeenCalledTimes(2);
     camera.modifiedTime = "2026-10-02T11:00:00Z";
     expect((await request(`/api/events/SavedClips/${id}?refresh=1`)).status).toBe(200);

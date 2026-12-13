@@ -30,7 +30,10 @@ try {
   });
   const timings = [];
   let etag;
-  for (const stage of ["cold", "repeat", "validated"]) {
+  for (const stage of ["cold", "repeat", "validated", "changed"]) {
+    if (stage === "changed") {
+      drive.replaceClock("RecentClips/2026-11-15/2026-11-15_00-00-00-front.mp4", Date.UTC(2026, 10, 15, 0, 0, 1));
+    }
     lists = reads = bytes = wholeMovies = 0;
     const start = performance.now();
     const catalog = await fetch(origin + "/api/archive/RecentClips");
@@ -38,12 +41,17 @@ try {
     const { dates } = await catalog.json();
     const hint = catalog.headers.get("X-Archive-Catalog");
     const route = origin + "/api/archive/RecentClips/" + dates[0] + "?catalog=" + hint;
-    const response = await fetch(route, { headers: stage === "validated" ? { "If-None-Match": etag } : {} });
+    const conditional = stage === "validated" || stage === "changed";
+    const response = await fetch(route, { headers: conditional ? { "If-None-Match": etag } : {} });
     const body = await response.text();
     timings.push({ stage, elapsedMs: Math.round(performance.now() - start), lists, reads, bytes, responseBytes: Buffer.byteLength(body) });
     assert.equal(wholeMovies, 0, "Browsing must never read a complete movie");
     assert.equal(lists, 1 + Math.ceil(minutes * 6 / 1000), "Expected one catalog listing and one pass over the day");
-    if (stage !== "cold") assert.equal(reads, 0);
+    if (stage === "repeat" || stage === "validated") assert.equal(reads, 0);
+    if (stage === "changed") {
+      assert.notEqual(response.headers.get("ETag"), etag);
+      assert(reads > 0 && reads <= 2, "Only the changed clock should need a header probe");
+    }
     if (stage === "validated") {
       assert.equal(response.status, 304);
       assert.equal(body, "");
@@ -56,7 +64,8 @@ try {
     const clips = JSON.parse(body).events.flatMap((event) => event.clips);
     assert.equal(clips.length, minutes);
     for (const [i, clip] of clips.entries()) {
-      assert.equal(clip.captureTimeMs, Date.UTC(2026, 10, 15, 0, i));
+      const seconds = stage === "changed" && i === 0 ? 1 : 0;
+      assert.equal(clip.captureTimeMs, Date.UTC(2026, 10, 15, 0, i, seconds));
       assert.equal(clip.cameras.length, 6);
     }
   }

@@ -351,6 +351,32 @@ describe("Drive listing completeness", () => {
     return { promise, resolve };
   }
 
+  it("shares only identical page reads and rechecks a page while older clocks are pending", async () => {
+    const listed = heldPage();
+    const clocks = heldPage();
+    const fetch = vi.fn().mockImplementation(async () => {
+      await listed.promise;
+      return Response.json({ folderId: "date", files: [file] });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const drive = new GDriveLiteClient({ baseUrl: "http://drive.test" });
+    const folder = { id: "date" };
+    const first = drive.visitPages(folder, () => clocks.promise);
+    const all = drive.listFolder(folder);
+    const other = drive.listFolderPage(folder, { pageToken: "next" });
+    const otherKey = drive.listFolder({ ...folder, resourceKey: "key" });
+    listed.resolve();
+    try {
+      await Promise.all([all, other, otherKey]);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect((await drive.listFolder(folder)).files).toHaveLength(1);
+      expect(fetch).toHaveBeenCalledTimes(4);
+    } finally {
+      clocks.resolve();
+      await first;
+    }
+  });
+
   it("overlaps page work without allowing a large date to queue an unbounded scan", async () => {
     const fetch = vi.fn().mockImplementation(async () => {
       const page = fetch.mock.calls.length;

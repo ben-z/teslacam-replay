@@ -10,6 +10,7 @@ interface HlsDouble {
   url: string;
   config: { progressive?: boolean; maxBufferLength: number; maxBufferSize?: number };
   fragmentLoaded: () => void;
+  loading: (end: number, live?: boolean) => void;
   destroyed: boolean;
   video: HTMLVideoElement | null;
   queuedFailure: () => () => void;
@@ -23,11 +24,14 @@ vi.mock("hls.js/light", () => ({
   default: class {
     static isSupported = () => !runtime.native;
     static DefaultConfig = { maxBufferSize: 60_000_000 };
-    static Events = { ERROR: "error", LEVEL_LOADED: "levelLoaded", FRAG_LOADED: "fragLoaded", FRAG_BUFFERED: "fragBuffered" };
+    static Events = {
+      ERROR: "error", LEVEL_LOADED: "levelLoaded", FRAG_LOADING: "fragLoading",
+      FRAG_LOADED: "fragLoaded", FRAG_BUFFERED: "fragBuffered", DESTROYING: "destroying",
+    };
     url = "";
     destroyed = false;
     video: HTMLVideoElement | null = null;
-    latestLevelDetails: { url: string; live: boolean; totalduration: number } | null = null;
+    latestLevelDetails: { url: string; live: boolean; totalduration: number; fragments?: { sn: number; url: string }[] } | null = null;
     handlers = new Map<string, Set<(event: string, data: unknown) => void>>();
     constructor(public config: HlsDouble["config"]) { instances.push(this); }
     loadSource(url: string) { this.url = new URL(url, location.href).href; }
@@ -40,14 +44,23 @@ vi.mock("hls.js/light", () => ({
       this.handlers.get(event)!.add(callback);
     }
     off(event: string, callback: (event: string, data: unknown) => void) { this.handlers.get(event)?.delete(callback); }
-    once(event: string, callback: () => void) {
-      const handler = () => { this.off(event, handler); callback(); };
+    once(event: string, callback: (event: string, data: unknown) => void) {
+      const handler = (_: string, data: unknown) => { this.off(event, handler); callback(event, data); };
       this.on(event, handler);
+    }
+    loading(end: number, live = false) {
+      const fragments = [{ sn: 13, url: new URL("chunk_0123456789abcdef_013.ts", this.url).href }];
+      this.latestLevelDetails = { url: this.url, live, totalduration: 60, fragments };
+      for (const callback of this.handlers.get("fragLoading") ?? []) callback("fragLoading", { frag: { sn: 12, end } });
     }
     fragmentLoaded() {
       for (const callback of this.handlers.get("fragLoaded") ?? []) callback("fragLoaded", {});
     }
-    destroy() { this.destroyed = true; this.handlers.clear(); }
+    destroy() {
+      this.destroyed = true;
+      for (const callback of this.handlers.get("destroying") ?? []) callback("destroying", {});
+      this.handlers.clear();
+    }
     queuedFailure() {
       const callbacks = Array.from(this.handlers.get("error") ?? []);
       return () => callbacks.forEach((callback) => callback("error", { fatal: true }));
@@ -89,6 +102,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   vi.useRealTimers();
   container.remove();
+  sessionStorage.removeItem("teslacam-grid-quality");
   vi.restoreAllMocks();
 });
 
@@ -133,6 +147,30 @@ describe("opening at a selected recording time", () => {
     expect(active()).toHaveLength(2);
     expect(active().every((hls) => !hls.url.includes("/grid-v1/"))).toBe(true);
     expect(position()).toBeCloseTo(12.5);
+  });
+
+  it("prepares one short seek on a complete Grid playlist and cancels it on return to Focus", async () => {
+    const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("video"));
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back", "left_pillar"]), 12.7);
+    const toggle = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    await toggle();
+    const quality = container.querySelector<HTMLSelectElement>('[aria-label="Grid quality"]')!;
+    await act(async () => {
+      quality.value = "preview";
+      quality.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const [short, growing, long] = instances.filter((entry) => !entry.destroyed);
+    growing.loading(13, true);
+    long.loading(13.8);
+    expect(request).not.toHaveBeenCalled();
+    short.loading(13);
+    short.loading(13);
+    expect(request).toHaveBeenCalledOnce();
+    const [url, options] = request.mock.calls[0];
+    expect(String(url)).toBe(new URL("chunk_0123456789abcdef_013.ts", short.url).href);
+    expect(options?.signal?.aborted).toBe(false);
+    await toggle();
+    expect(options?.signal?.aborted).toBe(true);
   });
 
   it("identifies the repeated hour even when a recording stays within one offset", async () => {

@@ -115,6 +115,15 @@ export async function startDrive(directory, { minutes = 0, latency = 0, previews
       "Content-Type": file.mimeType, "Content-Length": end - start + 1, "Accept-Ranges": "bytes",
     }).end(bytes);
   });
+  // Replace one generated movie in place, just as a refresh can keep
+  // the Drive ID and file size but receive a new capture time.
+  server.replaceClock = (path, created) => {
+    const file = byPath.get(path);
+    const entry = files.get(file?.url);
+    assert(entry?.created && created !== entry.created);
+    file.modifiedTime = new Date(created).toISOString();
+    entry.created = created;
+  };
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   return server;

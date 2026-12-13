@@ -133,7 +133,8 @@ if (appOrigin !== undefined) {
 }
 app.use("/api/*", async (c, next) => {
   const path = c.req.path;
-  if (path !== "/api/archive" && !path.startsWith("/api/archive/") && !path.startsWith("/api/events/") && !path.endsWith("/stream.m3u8")) {
+  if (path !== "/api/archive" && !path.startsWith("/api/archive/") && !path.startsWith("/api/events/") &&
+      !path.endsWith("/stream.m3u8") && !path.endsWith("/telemetry")) {
     return next();
   }
   const timing = new RequestTiming();
@@ -374,12 +375,15 @@ app.get("/api/video/:type/:eventId/:segment/telemetry", async (c) => {
       if (!release) throw new HTTPException(503, { message: "Driving data is busy. Retry shortly." });
       try {
         signal.throwIfAborted();
-        const res = await drive.fetchSource(source, signal);
-        if (!res.ok) {
-          await res.body?.cancel();
-          throw new Error(`Cannot read video for vehicle data: HTTP ${res.status}`);
-        }
-        const data = await extractTelemetryFromBuffer(await readVideo(res));
+        const endRead = timeDrive("movie-read");
+        const movie = await drive.fetchSource(source, signal).then(async (res) => {
+          if (!res.ok) {
+            await res.body?.cancel();
+            throw new Error(`Cannot read video for vehicle data: HTTP ${res.status}`);
+          }
+          return readVideo(res);
+        }).finally(endRead);
+        const data = await extractTelemetryFromBuffer(movie);
         const value: TelemetryResult = data
           ? { hasSei: true, frameTimesMs: data.frameTimesMs, frames: data.frames }
           : NO_SEI;
@@ -471,7 +475,8 @@ app.on("GET", [`${playlistBase}/:chunk`, `${previewBase}/:chunk`], async (c) => 
     };
     if (c.req.param("variant") === GRID_PREVIEW_PATH) {
       try {
-        const data = await previews.read(chunk, file, fileStat.size, c.req.raw.signal);
+        const background = c.req.header("X-Playback-Prefetch") === "1";
+        const data = await previews.read(chunk, file, fileStat.size, c.req.raw.signal, background);
         return new Response(data, { headers: { ...headers, "Content-Length": String(data.length) } });
       } catch {
         return c.json({ error: "Grid preview unavailable. Try standard quality." }, 503);

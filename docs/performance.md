@@ -20,6 +20,9 @@ generates one H.264/AAC movie, varies the MP4 creation times, and simulates
   After a restart those listings can supply the exact camera and thumbnail
   locations until a day is replaced or evicted. They never become a
   startup preview without a complete recording scan.
+- **Changed day.** Replace a single Front movie, preserving its name.
+  Check that the revision changes, the new capture time reaches the client
+  and the server needs only the header of that movie.
 - **New viewer, warm server.** Hold live catalogs and check that the first
   card appears from the server index without a Drive read.
 - **Returning viewer.** Populate IndexedDB with 120 days, 4,800 recordings
@@ -45,7 +48,7 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | Header bytes requested | 10,166,272 | 5,148,672 |
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
-| Lazy player JavaScript, gzip | 174.5 kB | 123.1 kB |
+| Lazy player JavaScript, gzip | 174.5 kB | 123.5 kB |
 | Initial library JavaScript, gzip | 74.1 kB | 80.4 kB |
 
 The library total includes a 6.5 kB startup module. It starts IndexedDB
@@ -94,6 +97,19 @@ that could otherwise put a removed recording back in the index.
 The Recent archive always requires a complete day to group recordings.
 The browser test holds all date lists through playback of the first folder
 and checks that reading its full day reuses the camera clocks.
+
+A Recent scan now uses the same paged listing for both conditional and
+ordinary requests. A complete snapshot supplies capture times only for
+matching source revisions of the camera that provided each time. When
+the browser and server have the same snapshot, a changed Front movie
+can start its header read as soon as its page arrives. Later pages can
+load at the same time. A minute without Front waits for all pages so the
+preferred camera is known. After a server restart or when a different
+browser supplies another revision, the server first checks the entire
+listing. An unchanged day needs no camera reads even with an empty cache.
+Readers share in-flight Drive pages by the exact query, including any
+continuation token and resource key. Once a page has arrived it no longer
+blocks another viewer from checking for changes.
 
 The original server comparison used six synthetic cameras with the same
 duration and header layout across the day. Different MP4 layouts may require
@@ -177,6 +193,17 @@ network, device, cache ages and recording mix.
    the current position. The choice of Grid quality lasts for the tab
    and is independent of the browser's Data Saver connection flag.
 
+   When a Data saver seek lands less than 600 ms from a fragment boundary,
+   HLS.js can run out of frames before the next response arrives. On a
+   completed playlist, prepare just the next fragment in parallel at low
+   priority. The server's encoder queue favors visible frames. The browser
+   passes the received bytes to one HLS.js request via a temporary blob URL
+   because some browsers otherwise download the fragment twice. Failure or
+   a five-second timeout leaves the original URL available. Changing the
+   camera or returning to Focus cancels the request. This can increase the
+   time to the first picture when conversion is cold. Native HLS, growing
+   playlists and devices indicating Data Saver or 2G skip this work.
+
    Near the end of a clip, the browser can prepare the following clip's
    playlist and first immutable chunk at low priority. It only prepares
    selected cameras, skips Data Saver and 2G connections and cancels
@@ -216,7 +243,10 @@ the time between two video frame presentations, including one normal frame
 interval. The chunk counters measure requests, total transfer size and
 cache hits for first fragments during this crossing. The test then checks
 the position after Refresh, records whether the active video retained its
-source and counts any new playlists. It picks an earlier date
+source and counts any new playlists. It opens Driving data and measures
+time until the panel shows a result, including any Drive movie read.
+Only timing, status, availability and transfer counts are reported.
+It picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
 844 × 390. The Saved link should make zero archive requests. The bookmark
 check reopens a Recent bookmark, measures the first presented frame and
