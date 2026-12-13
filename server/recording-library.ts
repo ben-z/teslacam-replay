@@ -141,12 +141,11 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
     const scanned = await mapLimit(
       folders,
       scanConcurrency,
-      (entry) => scanFolder(type, entry)
+      (entry) => eventIndex.readEvent(type, entry.name, () => scanFolder(type, entry))
     );
     const events = scanned
       .filter((event): event is DashcamEvent => Boolean(event))
       .sort(compareRecordingOrder);
-    for (const event of events) eventIndex.remember(event);
     return {
       events,
       nextPageToken: page.nextPageToken,
@@ -159,18 +158,16 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
     if (indexed) return indexed;
     if (type === "RecentClips") return recentArchive.findEvent(id);
 
-    let folder: DriveEntry;
-    try {
-      folder = await drive.resolvePath(`/${type}/${id}`, "folder");
-    } catch (error) {
-      if (!(error instanceof DriveNotFoundError)) throw error;
-      eventIndex.remove(type, id);
-      return null;
-    }
-    const event = await scanFolder(type, folder);
-    if (event) eventIndex.remember(event);
-    else eventIndex.remove(type, id);
-    return event;
+    return eventIndex.readEvent(type, id, async () => {
+      let folder: DriveEntry;
+      try {
+        folder = await drive.resolvePath(`/${type}/${id}`, "folder");
+      } catch (error) {
+        if (error instanceof DriveNotFoundError) return null;
+        throw error;
+      }
+      return scanFolder(type, folder);
+    });
   }
 
   async function findClipSource(

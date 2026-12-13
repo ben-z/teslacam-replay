@@ -69,4 +69,37 @@ describe("recording index partitions", () => {
     await scan;
     expect(index.get(type, event.id)).toBeUndefined();
   });
+
+  it("indexes sibling event folders independently even when both finish during a day scan", async () => {
+    const index = new RecordingIndex();
+    const source = "SavedClips";
+    const first = { ...recording(), type: source } as const;
+    const second = { ...first, id: date + "_11-00-00" };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const stale = index.readDay(source, date, async () => { await held; throw new HTTPException(404); });
+    const slow = index.readEvent(source, first.id, async () => { await held; return first; });
+    await index.readEvent(source, second.id, async () => second);
+    release();
+    await expect(stale).rejects.toMatchObject({ status: 404 });
+    await slow;
+    expect(index.get(source, first.id)).toBe(first);
+    expect(index.get(source, second.id)).toBe(second);
+  });
+
+  it("does not publish an outstanding detail after a catalog deletion or a newer removal", async () => {
+    const index = new RecordingIndex();
+    const source = "SentryClips";
+    const event = { ...recording(), type: source } as const;
+    const lookup = () => index.readEvent(source, event.id, async () => event);
+    const old = lookup();
+    index.retain(source, new Map());
+    await old;
+    expect(index.get(source, event.id)).toBeUndefined();
+    await lookup();
+    const slower = lookup();
+    await index.readEvent(source, event.id, async () => null);
+    await slower;
+    expect(index.get(source, event.id)).toBeUndefined();
+  });
 });
