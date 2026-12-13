@@ -181,12 +181,20 @@ Readers share in-flight Drive pages by the exact query, including any
 continuation token and resource key. Once a page has arrived it no longer
 blocks another viewer from checking for changes.
 
-Recent folders are listed newest first so a new Front clock can start
-while the rest of the date loads. After two full pages a second cursor
-starts at the oldest end. On a date previously seen with at least three
-full pages, both requests can start together. The old count only changes
-when to start. It never determines where to stop. The two walks use
-separate provider tokens. A join requires strict ordering and identical
+The Drive client lists Recent files and the Saved and Sentry folder
+catalogs newest first. A new Front clock can start while the rest of the
+date loads. After two full pages a second cursor starts at the oldest end.
+For a previous listing with at least three full pages, both requests can
+start together. A two-page listing with room for at least two overlapping
+names can also start both ends together. The optional page asks for the
+expected remainder plus up to 64 entries to allow for new uploads.
+
+The client remembers sizes for at most 64 folders. For the gateway’s
+default 30-second cache lifetime it keeps the same starting directions
+and page limits so a quick return can hit the exact cached queries.
+Only a complete walk updates the size hint. The hint never determines
+where to stop. The two walks use separate provider tokens. A join
+requires strict ordering and identical
 overlapping files in reverse order, including their metadata. Each walk
 must advance past the end of the other. A duplicate name, an ignored sort,
 a changed overlap or an unavailable second cursor makes the primary walk

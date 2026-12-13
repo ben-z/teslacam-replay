@@ -374,6 +374,45 @@ describe("Drive listing completeness", () => {
     return { promise, resolve };
   }
 
+  it("keeps warm query directions stable and overlaps a known large folder earlier after expiry", async () => {
+    const drive = new GDriveLiteClient({ baseUrl: "http://drive.test" });
+    const files = Array.from({ length: 7446 }, (_, i) => ({ ...file, id: String(i), name: String(i).padStart(4, "0") }));
+    const newest = [...files].reverse();
+    const now = vi.spyOn(Date, "now").mockReturnValue(0);
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const params = new URL(url).searchParams;
+      const offset = Number(params.get("pageToken"));
+      const end = offset + Number(params.get("limit"));
+      const order = params.get("orderBy");
+      calls.push(order + "/" + offset);
+      return Response.json({
+        folderId: "folder", files: (order === "name" ? files : newest).slice(offset, end),
+        nextPageToken: end < files.length ? String(end) : undefined,
+      });
+    });
+    const scan = async (reuseSize = true) => {
+      calls.length = 0;
+      const names: string[] = [];
+      const joined = await drive.visitPages({ id: "folder" }, page => {
+        names.push(...page.files.map(entry => entry.name));
+      }, "recent", { reuseSize });
+      expect(names).toEqual(newest.map(entry => entry.name));
+      expect(calls).toHaveLength(8);
+      return joined;
+    };
+    expect(await scan()).toBe(2446);
+    const cold = [...calls];
+    now.mockReturnValue(29_999);
+    expect(await scan()).toBe(2446);
+    expect(calls).toEqual(cold);
+    now.mockReturnValue(30_000);
+    expect(await scan()).toBe(3446);
+    expect(calls.slice(0, 2)).toEqual(["name desc/0", "name/0"]);
+    expect(await scan(false)).toBe(2446);
+    expect(await scan()).toBe(3446);
+  });
+
   it("shares only identical page reads and rechecks a page while older clocks are pending", async () => {
     const listed = heldPage();
     const clocks = heldPage();

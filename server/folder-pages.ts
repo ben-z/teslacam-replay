@@ -17,8 +17,8 @@ export async function* folderPages(read: ReadPage, orderBy?: string) {
   } while (pageToken);
 }
 
-// Recent filenames use fixed-width, zero-padded numbers and ASCII camera
-// names. Never assume the provider honored the ordering request.
+// Recording folders and filenames use fixed-width, zero-padded times.
+// Never assume the provider honored the ordering request.
 function extend(list: DriveEntry[], files: DriveEntry[], ascending: boolean) {
   if (!files.length) return false;
   for (const file of files) {
@@ -46,7 +46,7 @@ function matchingPrefix(newest: DriveEntry[], oldest: DriveEntry[]) {
   if (ids.size === newest.length + start) return prefix;
 }
 
-/** Read big Recent dates from both ends. Always keep one ordinary cursor
+/** Read large timestamped folders from both ends. Always keep one ordinary cursor
  * advancing to completion until we can prove an exact overlap. The other
  * cursor can be discarded without restarting the scan or publishing a
  * partial day. Never synthesize, split or reuse a Drive page token. */
@@ -54,15 +54,20 @@ export async function* recentPages(
   read: ReadPage, pageSize: number, joined: (count: number) => void, previousSize = 0,
 ) {
   const down = folderPages(read, "name desc");
-  const up = folderPages(read, "name");
   const newest: DriveEntry[] = [];
   const oldest: DriveEntry[] = [];
 
+  // A known two-page listing can finish in one round trip if the
+  // opposite pages overlap by at least two names. An old size can only
+  // start work early. It never cuts off the primary cursor.
+  const canOverlap = previousSize > pageSize && previousSize <= 2 * pageSize - 2;
+  const startTogether = canOverlap || previousSize >= 3 * pageSize;
+  // Cover the expected remainder and a small burst of uploads. Keep
+  // using the same page size on this cursor if the listing has grown.
+  const limit = canOverlap ? Math.min(pageSize, previousSize - pageSize + 64) : pageSize;
+  const up = folderPages(options => read({ ...options, pageSize: limit, limit }), "name");
   while (true) {
-    // Wait for two full pages on an unknown day. A previous large
-    // snapshot can start both cursors immediately. Never use an old
-    // count to stop reading, even if the directory shrank.
-    const pair = previousSize >= 3 * pageSize || newest.length >= 2 * pageSize;
+    const pair = startTogether || newest.length >= 2 * pageSize;
     const reading = down.next();
     const other = pair ? up.next().catch(() => undefined) : undefined;
     let primary;

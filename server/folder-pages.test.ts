@@ -6,12 +6,12 @@ function fixture(count = 74, size = 10, previousSize = 0) {
   const files = Array.from({ length: count }, (_, i) => ({
     id: "camera-" + i, name: String(i).padStart(4, "0") + "-front.mp4", mimeType: "video/mp4",
   }));
-  function read({ pageToken, orderBy }: DriveListPageOptions): DriveList {
+  function read({ pageToken, orderBy, limit = size }: DriveListPageOptions): DriveList {
     const down = orderBy === "name desc";
     const label = down ? "newer" : "older";
     const first = pageToken ? Number(pageToken.split("-").at(-1)) : 0;
     if (pageToken) expect(pageToken).toBe(label + "-" + first);
-    const next = first + size;
+    const next = first + limit;
     return {
       folderId: "folder",
       files: (down ? [...files].reverse() : files).slice(first, next),
@@ -52,6 +52,30 @@ describe("overlapping listings of large Recent folders", () => {
         expect(calls).toHaveBeenCalledTimes(8);
       }
     }
+  });
+
+  it("uses a bounded second page on a known two-page listing and checks the real overlap", async () => {
+    for (const count of [0, 999, 1000, 1001, 1304, 1366, 1367, 1368, 1580, 2100]) {
+      const { files, run } = fixture(count, 1000, 1304);
+      const { visited, merged, calls } = await run();
+      expect(visited).toEqual([...files].reverse());
+      expect(calls.mock.calls[1][0]).toMatchObject({ orderBy: "name", pageSize: 368, limit: 368 });
+      if (count <= 1000) expect(merged).toBe(0);
+      if (count > 1000 && count <= 1366) {
+        expect(calls).toHaveBeenCalledTimes(2);
+        expect(merged).toBe(count - 1000);
+      }
+      if (count >= 1367) expect(calls.mock.calls.some(([opts]) => opts.pageToken === "newer-1000")).toBe(true);
+    }
+  });
+
+  it("keeps the original cursor when a two-page catalog reuses one folder ID under a new name", async () => {
+    const { files, run } = fixture(14, 10, 14);
+    files[1].id = files[13].id;
+    const { visited, merged, calls } = await run();
+    expect(merged).toBe(0);
+    expect(visited).toEqual([...files].reverse());
+    expect(calls).toHaveBeenCalledTimes(3);
   });
 
   it("delivers new files while a slow older page is still pending", async () => {

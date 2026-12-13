@@ -3,7 +3,7 @@ import path from "node:path";
 import { LruCache } from "./lru-cache.js";
 import { folderPages, recentPages, RejectedListOrder } from "./folder-pages.js";
 import type { ClockHandoff } from "./clock-handoff.js";
-import { recordGateway, timeDrive } from "./server-timing.js";
+import { countJoinedFiles, recordGateway, timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
 import { InFlight } from "./in-flight.js";
 import { WorkPool } from "../src/workPool.js";
@@ -12,6 +12,7 @@ import { sourceIdentity } from "./source-identity.js";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
 const PAGE_SIZE = 1000;
+export const GATEWAY_LIST_TTL_MS = 30_000;
 const DEFAULT_LIST_TIMEOUT_MS = 120_000;
 const OPTIONAL_PAGE_TIMEOUT_MS = 5_000;
 const DEFAULT_METADATA_TIMEOUT_MS = 30_000;
@@ -125,6 +126,7 @@ export class GDriveLiteClient {
   private readonly listTimeoutMs: number;
   private readonly metadataTimeoutMs: number;
   private readonly readTimeoutMs: number;
+  private readonly pageHints = new LruCache<{ started: number; hint: number; size: number }>(64);
   private readonly pendingPages = new InFlight<DriveList>();
   private readonly pendingPaths = new InFlight<DriveEntry>();
   private readonly pendingTexts = new InFlight<string>();
@@ -187,8 +189,8 @@ export class GDriveLiteClient {
     return this.listAll({});
   }
 
-  async listFolder(folder: DriveFolderRef): Promise<DriveList> {
-    return this.listAll(folder);
+  async listFolder(folder: DriveFolderRef, order: "default" | "recent" = "default"): Promise<DriveList> {
+    return this.listAll(folder, order);
   }
 
   async listFolderPage(folder: DriveFolderRef, opts: DriveListPageOptions = {}): Promise<DriveList> {
@@ -380,7 +382,7 @@ export class GDriveLiteClient {
     }
   }
 
-  private async listAll(folder: Partial<DriveFolderRef>): Promise<DriveList> {
+  private async listAll(folder: Partial<DriveFolderRef>, order: "default" | "recent" = "default"): Promise<DriveList> {
     const files: DriveEntry[] = [];
     let folderId = folder.id || "";
     let resourceKey = folder.resourceKey || "";
@@ -388,7 +390,7 @@ export class GDriveLiteClient {
       folderId = page.folderId;
       resourceKey = page.resourceKey || resourceKey;
       files.push(...page.files);
-    });
+    }, order);
     return { folderId, resourceKey, files };
   }
 
@@ -397,17 +399,31 @@ export class GDriveLiteClient {
     folder: Partial<DriveFolderRef>,
     visit: (page: DriveList) => Promise<void> | void,
     order: "default" | "recent" = "default",
-    previousSize = 0,
+    { reuseSize = true } = {},
   ): Promise<number> {
+    // The gateway caches exact queries. Reuse the same directions and
+    // limits within its default TTL, even if another upload has arrived.
+    // Only sizes live here. Always request and validate the actual pages.
+    const key = order === "recent" && reuseSize ? folder.id : undefined;
+    const started = Date.now();
+    const prior = key ? this.pageHints.get(key) : undefined;
+    const warm = prior && started < prior.started + GATEWAY_LIST_TTL_MS;
+    const hint = warm ? prior.hint : prior?.size ?? 0;
     const read = (options: DriveListPageOptions) => this.listPage(
-      folder, { ...options, pageSize: PAGE_SIZE, limit: PAGE_SIZE },
+      folder, { pageSize: PAGE_SIZE, limit: PAGE_SIZE, ...options },
       options.orderBy === "name" ? Math.min(this.listTimeoutMs, OPTIONAL_PAGE_TIMEOUT_MS) : this.listTimeoutMs,
     );
     let joined = 0;
     const pages = order === "recent"
-      ? recentPages(read, PAGE_SIZE, (count) => { joined = count; }, previousSize)
+      ? recentPages(read, PAGE_SIZE, (count) => { joined = count; }, hint)
       : folderPages(read);
-    for await (const page of pages) await visit(page);
+    let size = 0;
+    for await (const page of pages) {
+      size += page.files.length;
+      await visit(page);
+    }
+    if (key && !warm) this.pageHints.set(key, { started, hint, size });
+    if (joined) countJoinedFiles(joined);
     return joined;
   }
 

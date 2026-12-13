@@ -20,8 +20,12 @@ try {
   server = await startReplay(cache, drive);
   const origin = "http://127.0.0.1:" + server.address().port;
   let lists = 0, reads = 0, bytes = 0, wholeMovies = 0;
+  const pageRequests = [];
   drive.on("request", (request) => {
-    if (request.url.startsWith("/api/list?")) lists++;
+    if (request.url.startsWith("/api/list?")) {
+      lists++;
+      pageRequests.push(request.url);
+    }
     if (!request.url.startsWith("/file/")) return;
     const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
     if (!range) { wholeMovies++; return; }
@@ -29,12 +33,13 @@ try {
     bytes += Number(range[2]) - Number(range[1]) + 1;
   });
   const timings = [];
-  let etag;
+  let etag, coldPages;
   for (const stage of ["cold", "repeat", "validated", "changed"]) {
     if (stage === "changed") {
       drive.replaceClock("RecentClips/2026-11-15/2026-11-15_00-00-00-front.mp4", Date.UTC(2026, 10, 15, 0, 0, 1));
     }
     lists = reads = bytes = wholeMovies = 0;
+    pageRequests.length = 0;
     const start = performance.now();
     const catalog = await fetch(origin + "/api/archive/RecentClips");
     assert.equal(catalog.status, 200);
@@ -46,7 +51,11 @@ try {
     const body = await response.text();
     const joined = Number(/joined;desc="files=(\d+)"/.exec(response.headers.get("Server-Timing"))?.[1] ?? 0);
     timings.push({ stage, elapsedMs: Math.round(performance.now() - start), lists, joined, reads, bytes, responseBytes: Buffer.byteLength(body) });
-    assert.equal(joined, minutes * 6 - (stage === "cold" ? 5000 : 4000));
+    // Within the list cache lifetime, changing from five newest pages
+    // to four would force a fresh request for the fourth oldest page.
+    assert.equal(joined, minutes * 6 - 5000);
+    if (stage === "cold") coldPages = [...pageRequests].sort();
+    else assert.deepEqual([...pageRequests].sort(), coldPages, "Reuse the exact gateway page queries");
     assert.equal(wholeMovies, 0, "Browsing must never read a complete movie");
     assert.equal(lists, 1 + Math.ceil(minutes * 6 / 1000), "Expected one catalog listing and one pass over the day");
     if (stage === "repeat" || stage === "validated") assert.equal(reads, 0);

@@ -12,7 +12,6 @@ import { mapBatches } from "./map-limit.js";
 import { InFlight } from "./in-flight.js";
 import { RecordingIndex } from "./recording-index.js";
 import { archiveRevision, type DayRead } from "./archive-revision.js";
-import { countJoinedFiles } from "./server-timing.js";
 import { sourceIdentity } from "./source-identity.js";
 import { scanRecentClips, type DashcamEvent } from "./scan.js";
 import { recordingWallTimeMs } from "../src/playback.js";
@@ -155,7 +154,7 @@ export class RecentArchive {
   }
 
   private async readListing(
-    date: DriveEntry, order: "default" | "recent", visit?: (files: DriveEntry[]) => void, previousSize = 0,
+    date: DriveEntry, order: "default" | "recent", visit?: (files: DriveEntry[]) => void,
   ) {
     const byName = new Map<string, DriveEntry>();
     const joined = await this.drive.visitPages(this.drive.folderRef(date), ({ files }) => {
@@ -169,8 +168,7 @@ export class RecentArchive {
       // A later page may supply a different canonical ID with identical
       // bytes. The first copy has already established this name’s clock.
       return added.length ? visit?.(added) : undefined;
-    }, order, previousSize);
-    if (joined) countJoinedFiles(joined);
+    }, order, { reuseSize: !!visit });
     const entries = [...byName.values()];
     const listings = [{ folder: date, files: entries }];
     const etag = archiveRevision("RecentClips", date.name, listings, this.mediaProfile);
@@ -180,10 +178,8 @@ export class RecentArchive {
   private async scanDay(date: DriveEntry, order: { priority: number }, previous?: string): Promise<DayRead> {
     const snapshot = this.index.completeDay("RecentClips", date.name);
     const clocks = new Map<string, { source: DriveFileSource; time: number }>();
-    let previousSize = 0;
     for (const event of snapshot?.events ?? []) {
       for (const clip of event.clips) {
-        previousSize += clip.cameras.length;
         // Only the preferred camera supplied this clock. A new Front for
         // a formerly rear-only minute must establish its own capture time.
         const source = clip.sourceByCamera?.[clip.cameras[0]];
@@ -215,7 +211,7 @@ export class RecentArchive {
         return !known || known.source.id === file.id;
       });
       submit(fronts);
-    }, previousSize);
+    });
     // Keep up to one pool of replacements ready as reads finish. A slow
     // header on one page must not block the next page. The shared Drive
     // pool still limits all outbound reads, including simultaneous dates.
