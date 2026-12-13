@@ -26,6 +26,8 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US", timezoneId: "Asia/Tokyo" });
   page.setDefaultTimeout(15_000);
   const errors = [], requests = [];
+  const dayTiming = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/archive/SavedClips/2026-11-15" && response.status() === 200);
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("request", (request) => requests.push(new URL(request.url()).pathname));
   const button = (name) => page.getByRole("button", { name, exact: true });
@@ -40,6 +42,7 @@ try {
   await page.addScriptTag({ content: axe.source });
   const card = button(/^Open Saved recording/);
   await card.first().waitFor();
+  assert.match((await dayTiming).headers()["server-timing"], /header;dur=[\d.]+;desc="count=[1-9]/);
   await accessibility("Library");
   await button("Saved").click();
   await button(/^Archive date,/).click();
@@ -56,7 +59,10 @@ try {
   await search.fill("no such city");
   await card.waitFor({ state: "hidden" });
   await search.fill("saved by honk");
+  const manifest = page.waitForResponse((response) =>
+    new URL(response.url()).pathname.endsWith("/stream.m3u8") && response.status() === 200);
   await card.click();
+  assert.match((await manifest).headers()["server-timing"], /movie;dur=[\d.]+;desc="count=[1-9]/);
   const front = page.locator('video[aria-label="Front camera"]');
   await page.waitForFunction(() => document.querySelector("video")?.readyState >= 3);
   assert(!requests.some((path) => /^\/api\/events\/[^/]+\/[^/]+$/.test(path)), "Opening a complete day should not scan it again");
