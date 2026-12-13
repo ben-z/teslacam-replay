@@ -152,6 +152,27 @@ export async function measureJourney(page, begin, report) {
   }));
   report(direct);
   if (direct.archive || direct.overflow) throw new Error();
+
+  // Seek within the first file, then verify both the playhead and media
+  // after a real browser reload. Keep the link and capture clock private.
+  begin("resume");
+  const longEnough = await page.evaluate(() => [...document.querySelectorAll("video")]
+    .some((video) => video.currentSrc && video.readyState >= 3 && video.duration > 8));
+  if (!longEnough) return report({ skipped: 1 });
+  const link = page.url();
+  await slider.press("ArrowRight");
+  await page.waitForFunction(() => [...document.querySelectorAll("video")].some((v) =>
+    v.currentSrc && !v.seeking && v.readyState >= 3 && Math.abs(v.currentTime - 5) < 0.2));
+  const position = Number(await slider.getAttribute("aria-valuenow"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await playable();
+  const resumed = await page.evaluate((position) => {
+    const video = [...document.querySelectorAll("video")].find((v) => v.currentSrc && v.readyState >= 3);
+    const value = document.querySelector('[aria-label="Recording position"]').getAttribute("aria-valuenow");
+    return { ms: performance.now(), shift: Math.abs(Number(value) - position) * 1000,
+      media: Math.abs(video.currentTime - position) * 1000, paused: Number(video.paused) };
+  }, position);
+  report({ ...resumed, failed: Number(resumed.shift > 20 || resumed.media > 200 || !resumed.paused || page.url() !== link) });
 }
 
 // Exercise the same keyboard path on a phone-sized library. Wait for

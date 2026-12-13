@@ -22,6 +22,7 @@ interface Props {
   bookmarkNotice?: string;
   initialTime: number;
   onBack: () => void;
+  onPosition?: (event: DashcamEvent, seconds: number) => void;
   onRefresh: (position: () => number, reload: boolean) => void;
   refreshing?: boolean;
   refreshError?: string;
@@ -57,7 +58,7 @@ const BADGE_MAP = {
   SavedClips: { label: "Saved", color: "var(--saved-color)" },
 } as const;
 
-export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, refreshing, refreshError, onNavigate, hasPrev, hasNext }: Props) {
+export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition, onRefresh, refreshing, refreshError, onNavigate, hasPrev, hasNext }: Props) {
   const recordingTitleRef = useRef<HTMLHeadingElement>(null);
   const [dismissedNotice, setDismissedNotice] = useState<string>();
   const [layout, setLayout] = useState<Layout>("focus");
@@ -526,6 +527,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       }
       const localTime = clamped - offsets[newSegIdx];
       setSeekTarget({ time: clamped });
+      onPosition?.(event, clamped);
 
       if (newSegIdx !== live.current.segmentIdx) {
         loadSegment(newSegIdx, localTime, true);
@@ -541,7 +543,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
         });
       }
     },
-    [event.clips, eventKey, loadSegment, totalDuration, playCamera, needsPlaylist]
+    [event, eventKey, loadSegment, totalDuration, playCamera, needsPlaylist, onPosition]
   );
 
   // An explicit seek can precede the final playlist becoming complete.
@@ -566,11 +568,33 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     return live.current.displayTime;
   }, [samplePlayback]);
 
+  // Browser reload can snapshot history before pagehide. Checkpoint
+  // playback occasionally, and save explicit seeks and pauses immediately.
+  useEffect(() => {
+    if (!onPosition || !isPlaying || !event.clips.length) return;
+    const save = () => onPosition(event, currentPosition());
+    const hidden = () => { if (document.hidden) save(); };
+    const checkpoint = setInterval(() => onPosition(event, live.current.displayTime), 2000);
+    window.addEventListener("pagehide", save);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      clearInterval(checkpoint);
+      window.removeEventListener("pagehide", save);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }, [event, isPlaying, onPosition, currentPosition]);
+
+  function leaveRecording() {
+    onPosition?.(event, currentPosition());
+    onBack();
+  }
+
   // Play/Pause
   const togglePlay = useCallback(() => {
     if (participantCamerasRef.current.length === 0) return;
     if (live.current.isPlaying) {
-      currentPosition();
+      const position = currentPosition();
+      onPosition?.(event, position);
       update({ isPlaying: false });
       videoElsRef.current.forEach((v) => v.pause());
     } else {
@@ -590,7 +614,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
         playCamera(cam, v);
       });
     }
-  }, [event.clips, seekTo, playCamera, currentPosition, sync]);
+  }, [event, seekTo, playCamera, currentPosition, sync, onPosition]);
 
   useEffect(() => {
     if (finalDurationKnown && live.current.displayTime > totalDuration) {
@@ -725,7 +749,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       if (document.fullscreenElement === containerRef.current && document.fullscreenElement) {
         event.preventDefault();
         void toggleFullscreen();
-      } else onBack();
+      } else leaveRecording();
     } else if (key === "[" && hasPrev) onNavigate?.(-1);
     else if (key === "]" && hasNext) onNavigate?.(1);
     else if (!allEventCameras.length) return;
@@ -771,7 +795,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
 
   const navigation = (
     <div className="player-nav-group">
-      <button onClick={onBack} className="player-back-btn" aria-label="Back to browse">
+      <button onClick={leaveRecording} className="player-back-btn" aria-label="Back to browse">
         <Icon name="back" /><span>Back</span>
       </button>
       {onNavigate && (hasPrev || hasNext) && (

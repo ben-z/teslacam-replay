@@ -300,7 +300,13 @@ It compares the two complete JSON responses on the runner and reports
 only a numeric match flag, timings and status. No vehicle data is logged.
 It picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
-844 × 390. The Saved link should make zero archive requests. The bookmark
+844 × 390. The Saved link should make zero archive requests. On a long
+enough clip the `resume` check then seeks five seconds ahead and reloads
+again. It checks the timeline and the decoded camera independently and
+reports only their offsets from the requested position. The browser
+stores the capture time in that history entry on seeks and pauses and
+approximately every two seconds during playback. Rapid seeks are
+coalesced to stay below browser history limits. The bookmark
 check reopens a Recent bookmark, measures the first presented frame and
 reports whether its day was revalidated without loading any catalogs.
 On the small screen, the browser then opens Recent and chooses the

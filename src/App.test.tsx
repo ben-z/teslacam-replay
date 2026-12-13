@@ -7,6 +7,7 @@ import type { DashcamEvent } from "./types";
 import { fetchEvent, fetchArchiveCatalog, fetchArchiveDay } from "./api";
 import { readRecordingCache, writeArchiveCatalog, writeArchiveDay } from "./recordingCache";
 import type { ArchiveState } from "./recordingArchive";
+import { createPositionSaver, writeEntry } from "./recordingRoute";
 import type { ArchiveDayKey, RecordingType } from "./archive";
 import { App } from "./App";
 
@@ -24,6 +25,7 @@ interface PlayerProps {
   bookmarkNotice?: string;
   initialTime: number;
   onBack: () => void;
+  onPosition: (event: DashcamEvent, seconds: number) => void;
   onRefresh: (position: () => number, reload: boolean) => void;
   refreshing?: boolean;
   refreshError?: string;
@@ -49,12 +51,13 @@ vi.mock("./components/EventBrowser", () => ({
   },
 }));
 vi.mock("./components/Player", () => ({
-  Player: ({ event, initialTime, bookmarkNotice, refreshing, refreshError, onBack, onRefresh, onNavigate }: PlayerProps) => <div>
+  Player: ({ event, initialTime, bookmarkNotice, refreshing, refreshError, onBack, onPosition, onRefresh, onNavigate }: PlayerProps) => <div>
     {bookmarkNotice}
     {refreshing && "Checking Drive"}
     {refreshError && <>{refreshError}<button onClick={() => onRefresh(() => state.position, false)}>Retry recording</button></>}
     <output data-testid="player" data-recording={event.id} data-start={initialTime} />
     <button onClick={onBack}>Player back</button>
+    <button onClick={() => onPosition(event, state.position)}>Checkpoint</button>
     <button onClick={() => onRefresh(() => state.position, false)}>Refresh recording</button>
     <button onClick={() => onRefresh(() => state.position, true)}>Reload broken stream</button>
     <button onClick={() => onNavigate(1)}>Next recording</button>
@@ -108,8 +111,6 @@ async function open() {
 async function select(event: DashcamEvent, startTime: number | undefined) {
   await act(async () => {
     state.browser!.onSelectEvent(event, [event], startTime);
-    // Hash assignment dispatches hashchange on the next browser task.
-    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
 async function click(label: string) {
@@ -124,6 +125,62 @@ function playerStart() {
 }
 
 describe("calendar playback selection", () => {
+  it("bounds history pressure, saves the last rapid seek and discards a late write after navigation", () => {
+    vi.useFakeTimers();
+    try {
+      writeEntry(selected, { fromLibrary: true });
+      const replace = vi.spyOn(history, "replaceState");
+      const save = createPositionSaver();
+      const start = selected.clips[0].captureTimeMs;
+      save(selected, 5);
+      expect(history.state.captureTimeMs).toBe(start + 5000);
+      for (let i = 6; i <= 245; i++) save(selected, i);
+      expect(replace.mock.calls.length).toBeLessThan(5);
+      vi.advanceTimersByTime(1600);
+      expect(history.state.captureTimeMs).toBe(start + 245000);
+      for (let i = 246; i <= 254; i++) save(selected, i);
+      writeEntry(selected, { fromLibrary: true }, true);
+      vi.advanceTimersByTime(2000);
+      expect(history.state.captureTimeMs).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resumes the capture moment after a reload that regroups Recent, keeping a fresh visit independent", async () => {
+    const fragment = recording("2026-10-21_04-00-00");
+    const joined = { ...selected, clips: [...selected.clips, ...fragment.clips] };
+    vi.mocked(fetchEvent).mockResolvedValueOnce(fragment).mockResolvedValue(joined);
+    await open();
+    await select(fragment, 31);
+    state.position = 98.123;
+    await click("Checkpoint");
+    const hash = `#/event/${fragment.type}/${fragment.id}`;
+    expect(location.hash).toBe(hash);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await open();
+    expect(playerStart()).toBe(4 * 3600 + 98.123);
+    expect(location.hash).toBe(`#/event/${joined.type}/${joined.id}`);
+    await click("Player back");
+    expect(history.back).toHaveBeenCalledOnce();
+    await select(joined, undefined);
+    expect(playerStart()).toBe(0);
+  });
+
+  it("keeps another recording safe from a stale checkpoint and an unrelated history entry", async () => {
+    vi.mocked(fetchEvent).mockResolvedValue(selected);
+    history.replaceState({ recording: "#/event/SavedClips/" + selected.id, fromLibrary: true,
+      captureTimeMs: selected.clips[0].captureTimeMs + 6000 }, "", "#/event/RecentClips/" + selected.id);
+    await open();
+    expect(playerStart()).toBe(0);
+    history.replaceState(null, "", "/");
+    state.position = 42;
+    await click("Checkpoint");
+    expect(history.state).toBeNull();
+    expect(location.hash).toBe("");
+  });
+
   it.each(["unchanged", "updated", "unavailable"])("opens a direct Recent bookmark during a targeted day check (%s)", async (outcome) => {
     const type = selected.type;
     const date = selected.id.slice(0, 10);
