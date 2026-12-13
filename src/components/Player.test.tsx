@@ -417,6 +417,49 @@ describe("media clock synchronization", () => {
     expect(container.querySelector('[aria-label="Pause"]')).not.toBeNull();
   });
 
+  it.each(["auto 2×", "auto 1×", "background", "standard"])("responds to sustained decoding pressure in Grid (%s)", async (scenario) => {
+    vi.useFakeTimers();
+    if (scenario === "standard") sessionStorage.setItem("teslacam-grid-quality", "standard");
+    if (scenario === "background") vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 0);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    const videos = [...container.querySelectorAll("video")];
+    let frames = 0;
+    for (const stream of instances) await act(async () => stream.complete(60));
+    for (const video of videos) {
+      Object.defineProperties(video, {
+        paused: { configurable: true, value: false },
+        readyState: { configurable: true, value: 4 },
+        buffered: { configurable: true, value: { length: 1, start: () => 0, end: () => 10 } },
+        getVideoPlaybackQuality: { value: () => ({ totalVideoFrames: frames, droppedVideoFrames: frames / 2 }) },
+      });
+      await act(async () => { video.dispatchEvent(new Event("canplay")); });
+    }
+    if (scenario !== "auto 1×") {
+      const speed = container.querySelector<HTMLSelectElement>('[aria-label="Playback speed"]')!;
+      await act(async () => { speed.value = "2"; speed.dispatchEvent(new Event("change", { bubbles: true })); });
+    }
+    const play = container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!;
+    await act(async () => play.click());
+    const quality = container.querySelector<HTMLSelectElement>('[aria-label="Grid quality"]')!;
+    act(() => vi.advanceTimersByTime(200)); // Record the decoders' initial counters.
+    videos[0].currentTime = 1;
+    videos[1].currentTime = 0.8;
+    frames = 20;
+    act(() => vi.advanceTimersByTime(200));
+    expect(quality.dataset.preview).toBe("false");
+    frames = 40;
+    act(() => vi.advanceTimersByTime(200));
+    const switching = scenario === "auto 2×";
+    expect(quality.dataset.preview).toBe(String(switching));
+    if (switching) {
+      expect(position()).toBe(1);
+      expect(quality.value).toBe("auto");
+      expect(play.ariaLabel).toBe("Pause");
+      expect(instances.slice(-2).every(({ url }) => url.includes(`/${GRID_PREVIEW_PATH}/`))).toBe(true);
+    }
+  });
+
   it.each(["Retry 2×", "Try Data saver", "slow camera", "pause", "pending seek", "auto", "auto pause", "auto failure"])("preserves playback intent during Grid recovery (%s)", async (scenario) => {
     vi.useFakeTimers();
     if (!scenario.startsWith("auto")) sessionStorage.setItem("teslacam-grid-quality", "standard");

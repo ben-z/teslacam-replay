@@ -1,4 +1,4 @@
-import { useEffect, useState, type Ref } from "react";
+import { useCallback, useEffect, useState, type Ref } from "react";
 
 const preference = "teslacam-grid-quality";
 type Quality = "auto" | "standard" | "preview";
@@ -46,9 +46,9 @@ export function useGridQuality(eventKey: string, grid: boolean, recovering: bool
       // Keep the current selection in memory.
     }
   }
-  function startSmall() {
+  const startSmall = useCallback(() => {
     if (mode === "auto" && automatic === undefined) setDecision({ key: eventKey, preview: true });
-  }
+  }, [mode, automatic, eventKey]);
   return { mode, preview, select, startSmall };
 }
 

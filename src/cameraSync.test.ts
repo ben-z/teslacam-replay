@@ -128,7 +128,7 @@ describe("multi-camera recovery", () => {
       camera.quality.droppedVideoFrames += 12;
       camera.readyState = 2; // decode delay with plenty of data
     }
-    sync.pace(cameras, 2, 200);
+    expect(sync.pace(cameras, 2, 200)).toBeUndefined();
     expect(sync.rate).toBe(2);
     expect(sync.holding).toBe(false);
     cameras[0].currentTime += 0.25;
@@ -136,14 +136,14 @@ describe("multi-camera recovery", () => {
       camera.quality.totalVideoFrames += 18;
       camera.quality.droppedVideoFrames += 9;
     }
-    sync.pace(cameras, 2, 400);
+    expect(sync.pace(cameras, 2, 400)).toBeUndefined();
     expect(sync.rate).toBe(2);
     expect(sync.holding).toBe(false);
     for (const camera of cameras) {
       camera.quality.totalVideoFrames += 18;
       camera.quality.droppedVideoFrames += 9;
     }
-    sync.pace(cameras, 2, 600);
+    expect(sync.pace(cameras, 2, 600)).toBe("overloaded");
     expect(sync.holding).toBe(true);
     expect(sync.rate).toBe(1);
     for (const camera of cameras) camera.readyState = 4;

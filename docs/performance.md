@@ -364,11 +364,19 @@ network, device, cache ages and recording mix.
    single camera’s equal share of playback time at the selected speed,
    Auto starts with Data saver. For six cameras this means a third of
    the available time. The budget excludes the wait for the first byte.
-   With less evidence or native HLS it starts with Standard. In either
-   case, after 700 ms of continuous
-   multi-camera recovery, Auto can switch to Data saver. A failed
-   conversion returns it to Standard for this recording. Focus always
-   uses Standard. A viewer can override Auto in the quality selector or
+   With less evidence or native HLS it starts with Standard.
+
+   During playback, Auto gives a brief network refill 700 ms to recover
+   before switching to Data saver. At 1.5× or 2× it can switch as soon as
+   the synchronization controller detects decoder overload. It checks
+   for more than 25% dropped frames and more than 150 ms of drift on
+   consecutive samples, or the same frame loss and over 500 ms of drift
+   on one sample. Each sample needs at least 12 frames across the grid.
+   In this case the controller has already ruled out a quick retry at
+   the requested rate. Frame drops alone leave the quality unchanged.
+   Hidden tabs skip the automatic switch. A failed conversion returns
+   Auto to Standard for this recording. Focus always uses Standard.
+   A viewer can override Auto in the quality selector or
    choose Data saver directly from the recovery message.
    Both preserve position and playback intent. When changing quality during
    playback, the first converted camera gives the others up to 2.5 seconds
@@ -494,9 +502,15 @@ for a regular archive check.
 
 Compare the `compare-auto`, `compare-standard` and `compare-preview` rows
 at the same rate. They cover twelve seconds after Play when the current
-file is long enough, otherwise five. Check `elapsed` before comparing
-progress. `shownMin` and `shownMax` are the smallest and largest per-camera
-counts of total frames minus dropped frames during the sample. Divide by
+file is long enough, otherwise five. While those first five seconds play,
+the comparison and later-segment trials recheck growing playlists.
+`confirmedAt` records the milliseconds from Play until all cameras show
+enough footage from the initial position, including one second of margin.
+A value of −1 means the sample stayed short. Check the planned `duration`
+and actual `elapsed` before comparing progress.
+
+`shownMin` and `shownMax` are the smallest and largest per-camera counts
+of total frames minus dropped frames during the sample. Divide by
 elapsed seconds to estimate presentation rate. The counters come from
 the browser and can reset on a quality change. They do not measure the
 physical display. `switchedAt` is the time in milliseconds to the first
