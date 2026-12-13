@@ -15,10 +15,7 @@ address="$(kubectl -n "$namespace" get "ingress/$app-private" -o json |
 
 private_readiness "$namespace" "$app"
 kubectl -n "$namespace" get events -o json |
-  jq -r --arg prefix "$app-" '
-    [.items[] | select(.involvedObject.kind == "Pod" and (.involvedObject.name | startswith($prefix)))] |
-    def total($name): [ .[] | select(.reason == $name) | (.count // 1) ] | add // 0;
-    "Retained pod events: evicted=\(total("Evicted")) notReady=\(total("NodeNotReady")) unhealthy=\(total("Unhealthy")) scheduling=\(total("FailedScheduling")) mount=\(total("FailedMount"))"'
+  jq -r --arg prefix "$app-" -f "$(dirname "${BASH_SOURCE[0]}")/pod-events.jq"
 
 ok=0
 transport=0

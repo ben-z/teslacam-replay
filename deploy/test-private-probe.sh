@@ -56,6 +56,23 @@ response=200
 result="$(source ./check-availability.sh)"
 [[ "$result" == *"desired=1 ready=1"* && "$result" == *"evicted=2"* && "$result" == *"ok=30"* ]]
 [[ "$result" != *"private-payload"* && "$result" != *"teslacam-replay-private"* ]]
+[[ "$result" == *"Retained probe groups=0"*'newestAgeSeconds=-1'* ]]
+
+# A retained event group can summarize several failed probes. Count the
+# group once by its latest timestamp, and keep the total failure count.
+summary="$(jq -r --arg prefix 'teslacam-replay-' -f pod-events.jq <<'JSON'
+{"items":[
+  {"involvedObject":{"kind":"Pod","name":"teslacam-replay-private","uid":"one","fieldPath":"main"},"reason":"Started","lastTimestamp":"2026-06-07T10:00:00Z"},
+  {"involvedObject":{"kind":"Pod","name":"teslacam-replay-private","uid":"one","fieldPath":"main"},"reason":"Unhealthy","count":4,"lastTimestamp":"2026-06-07T10:01:01Z","message":"Liveness probe failed private-path timed out"},
+  {"involvedObject":{"kind":"Pod","name":"teslacam-replay-private","uid":"one","fieldPath":"main"},"reason":"Unhealthy","series":{"count":2,"lastObservedTime":"2026-06-07T10:00:08.050001Z"},"message":"Readiness probe failed private-url connection refused"},
+  {"involvedObject":{"kind":"Pod","name":"teslacam-replay-private","uid":"two","fieldPath":"main"},"reason":"Unhealthy","eventTime":"2026-06-07T10:00:09Z"},
+  {"involvedObject":{"kind":"Pod","name":"teslacam-replay-private","uid":"one","fieldPath":"sidecar"},"reason":"Unhealthy","lastTimestamp":"2026-06-07T10:00:11Z"},
+  {"involvedObject":{"kind":"Pod","name":"other-app"},"reason":"Unhealthy","count":20}
+]}
+JSON
+)"
+[[ "$summary" == *"unhealthy=8"*'groups=4 readiness=1 liveness=1 refused=1 timeout=1 within30s=1 later=1 unpaired=2 newestAgeSeconds='* ]]
+[[ "$summary" != *private* && "$summary" != *'newestAgeSeconds=-1'* ]]
 response=404
 if result="$(source ./check-availability.sh)"; then exit 1; fi
 [[ "$result" == *"missing=30"* ]]

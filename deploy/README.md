@@ -140,8 +140,12 @@ role without building images or applying anything. The job compares
 replica readiness before and after 30 private HTTPS samples and fails if
 any sample cannot read the version endpoint. It also reports aggregate
 counts of relevant Kubernetes pod events still retained in the namespace.
-Those counts can include previous pods. They do not establish an outage
-time or cause on their own.
+Those counts can include previous pods. A probe group can include several
+failed attempts. The second line classifies groups by probe, failure mode
+and last observation. It compares that observation with the latest retained
+start of the same container in the same pod. Missing matches are unpaired.
+The newest failure age is in seconds, or `-1` when no timestamp is available.
+These counts cannot establish a service outage or its cause on their own.
 
 For rollback, dispatch the current `main` workflow with the previously deployed
 immutable images and application SHA. This uses the current routing and
