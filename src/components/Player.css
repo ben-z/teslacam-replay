@@ -50,6 +50,17 @@
 .player-container button:disabled { cursor: default; opacity: .4; }
 .player-nav-group, .player-view-actions { gap: 6px; flex: none; }
 .player-header .player-back-btn:not(.player-refresh-btn) { color: var(--text); padding-left: 0; }
+.player-refresh-btn[aria-busy="true"] svg { animation: browse-spin 1.3s linear infinite; }
+.player-refresh-error { display: flex; gap: 8px; align-items: center; justify-content: center; }
+.player-refresh-error button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  text-decoration: underline;
+  min-height: 36px;
+}
 .player-recording-nav {
   border-left: 1px solid var(--border);
   padding-left: 9px;
@@ -115,17 +126,11 @@
   }
 }
 
-.player-shortcuts-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0,0,0,0.6);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-}
+.player-shortcuts-panel::backdrop { background: rgba(0,0,0,0.6); }
 
 .player-shortcuts-panel {
+  margin: auto;
+  color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -143,6 +148,8 @@
   to { opacity: 1; transform: scale(1); }
 }
 
+.player-shortcuts-title h2 { font-size: 16px; }
+.player-shortcuts-grid h3 { font-size: 13px; margin-top: 10px; }
 .player-shortcuts-title {
   display: flex;
   align-items: center;

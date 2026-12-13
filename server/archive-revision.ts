@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { DriveEntry } from "./gdrive-lite.js";
 import type { DashcamEvent, EventType } from "./scan.js";
+import type { DashcamEvent as PublicEvent } from "../src/types.js";
+import { sourceIdentity } from "./source-identity.js";
 
 export interface DaySnapshot {
   events: DashcamEvent[];
@@ -13,6 +15,21 @@ export interface FolderListing {
 }
 
 export type DayRead = DaySnapshot | { events: null; etag: string; listings: FolderListing[] };
+
+/** Refresh may keep a decoded frame only if both the public recording and
+ * every camera source still match. A replacement can have the same duration,
+ * size and clock. The browser receives no Drive IDs or source URLs. */
+export function recordingRevision(event: DashcamEvent, view: PublicEvent): string | undefined {
+  const hash = createHash("sha256").update(JSON.stringify(view));
+  for (const clip of event.clips) {
+    for (const camera of clip.cameras) {
+      const file = clip.sourceByCamera?.[camera];
+      if (!file?.id || (!file.md5Checksum && !Number.isFinite(Date.parse(file.modifiedTime ?? "")))) return;
+      hash.update(sourceIdentity(file));
+    }
+  }
+  return hash.digest("base64url");
+}
 
 /** Hash a complete listing, including camera names, folder membership,
  * content revisions and thumbnail availability. Never send file IDs to the

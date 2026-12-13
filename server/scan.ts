@@ -11,7 +11,7 @@ export interface EventClip extends PublicEventClip {
 
 export type EventType = PublicDashcamEvent["type"];
 
-export interface DashcamEvent extends Omit<PublicDashcamEvent, "hasThumbnail" | "thumbnailVersion"> {
+export interface DashcamEvent extends Omit<PublicDashcamEvent, "hasThumbnail" | "thumbnailVersion" | "revision"> {
   thumbnailSource?: DriveThumbnailSource;
   clips: EventClip[];
   cameraCount: number;

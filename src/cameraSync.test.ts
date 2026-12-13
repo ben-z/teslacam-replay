@@ -85,6 +85,33 @@ describe("multi-camera recovery", () => {
     expect(sync.rate).toBe(2);
   });
 
+  it.each([1, 2])("can refill again at normal speed after a %d× start without pausing continuously", (requested) => {
+    const { sync, cameras } = grid();
+    sync.reset(requested);
+    for (const camera of cameras) {
+      camera.readyState = 2;
+      camera.buffered.end = () => 1.05;
+    }
+    sync.pace(cameras, requested, 200);
+    expect(sync.holding).toBe(true);
+    const resumed = requested === 1 ? 1_000 : 1_700;
+    sync.pace(cameras, requested, resumed);
+    expect(sync.holding).toBe(false);
+    sync.pace(cameras, requested, resumed + 200);
+    expect(sync.holding).toBe(false);
+    sync.pace(cameras, requested, resumed + 900);
+    expect(sync.holding).toBe(true);
+    for (const camera of cameras) {
+      camera.readyState = 3;
+      camera.buffered.end = () => 1.6;
+    }
+    sync.pace(cameras, requested, resumed + 1100);
+    expect(sync.holding).toBe(false);
+    expect(sync.rate).toBe(1);
+    sync.pace(cameras, requested, resumed + 9000);
+    expect(sync.rate).toBe(requested);
+  });
+
   it("ignores historical drops on a new participant and keeps a recent limit while decoders are stalled", () => {
     const { sync, cameras } = grid();
     const angle = video();

@@ -265,6 +265,29 @@ describe("conditional archive days", () => {
     expect((await request(manifest)).status).toBe(404);
   });
 
+  it("matches a recording across day and refresh responses and detects a replacement of a secondary camera", async () => {
+    const folder = "RecentClips/" + date;
+    provider.add(folder, true);
+    provider.add(folder + "/" + id + "-front.mp4");
+    const rear = provider.add(folder + "/" + id + "-back.mp4");
+    rear.md5Checksum = "a".repeat(32);
+    await start();
+    const day = await (await request("/api/archive/" + folder)).json();
+    const original = day.events[0];
+    const refresh = async () => (await request("/api/events/RecentClips/" + id + "?refresh=1")).json();
+    expect(original.revision).toMatch(/^[\w-]{43}$/);
+    provider.children.get(provider.entries.get(folder)!.id)!.reverse();
+    expect(await refresh()).toEqual(original);
+    rear.md5Checksum = "b".repeat(32);
+    const changed = await refresh();
+    expect(changed.revision).not.toBe(original.revision);
+    expect({ ...changed, revision: original.revision }).toEqual(original);
+    expect(JSON.stringify(changed)).not.toContain(rear.md5Checksum);
+    delete rear.modifiedTime;
+    delete rear.md5Checksum;
+    expect((await refresh()).revision).toBeUndefined();
+  });
+
   it.each(["RecentClips", "SavedClips", "SentryClips"])("revalidates %s from a complete listing without reading media", async (type) => {
     const recent = type === "RecentClips";
     if (!recent) provider.add(type, true);

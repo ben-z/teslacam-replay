@@ -24,7 +24,9 @@ interface PlayerProps {
   bookmarkNotice?: string;
   initialTime: number;
   onBack: () => void;
-  onRefresh: (position: number) => void;
+  onRefresh: (position: () => number, reload: boolean) => void;
+  refreshing?: boolean;
+  refreshError?: string;
   onNavigate: (direction: -1 | 1) => void;
 }
 const state = vi.hoisted(() => ({ browser: null as BrowserProps | null, position: 0 }));
@@ -47,11 +49,14 @@ vi.mock("./components/EventBrowser", () => ({
   },
 }));
 vi.mock("./components/Player", () => ({
-  Player: ({ event, initialTime, bookmarkNotice, onBack, onRefresh, onNavigate }: PlayerProps) => <div>
+  Player: ({ event, initialTime, bookmarkNotice, refreshing, refreshError, onBack, onRefresh, onNavigate }: PlayerProps) => <div>
     {bookmarkNotice}
+    {refreshing && "Checking Drive"}
+    {refreshError && <>{refreshError}<button onClick={() => onRefresh(() => state.position, false)}>Retry recording</button></>}
     <output data-testid="player" data-recording={event.id} data-start={initialTime} />
     <button onClick={onBack}>Player back</button>
-    <button onClick={() => onRefresh(state.position)}>Refresh recording</button>
+    <button onClick={() => onRefresh(() => state.position, false)}>Refresh recording</button>
+    <button onClick={() => onRefresh(() => state.position, true)}>Reload broken stream</button>
     <button onClick={() => onNavigate(1)}>Next recording</button>
   </div>,
 }));
@@ -245,6 +250,44 @@ describe("calendar playback selection", () => {
     expect(playerStart()).toBe(0);
   });
 
+  it("keeps unchanged video mounted and reloads failed or replaced streams", async () => {
+    const original = { ...selected, revision: "a".repeat(43) };
+    vi.mocked(fetchEvent).mockResolvedValueOnce(original)
+      .mockResolvedValueOnce({ ...original })
+      .mockResolvedValueOnce({ ...original })
+      .mockResolvedValueOnce({ ...original, revision: "b".repeat(43) });
+    await open();
+    await select(original, 24);
+    state.position = 42;
+    await click("Refresh recording");
+    expect(playerStart()).toBe(24);
+    await click("Reload broken stream");
+    expect(playerStart()).toBe(42);
+    state.position = 75;
+    await click("Refresh recording");
+    expect(playerStart()).toBe(75);
+  });
+
+  it("uses the latest position when a slow refresh completes and ignores it after Back", async () => {
+    let finish!: (event: DashcamEvent) => void;
+    vi.mocked(fetchEvent).mockResolvedValueOnce(selected)
+      .mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    await open();
+    await select(selected, 13);
+    await click("Refresh recording");
+    expect(playerStart()).toBe(13);
+    expect(container.textContent).toContain("Checking Drive");
+    state.position = 36;
+    await act(async () => finish({ ...selected, city: "Seattle" }));
+    expect(playerStart()).toBe(36);
+    expect(container.textContent).not.toContain("Checking Drive");
+    await click("Refresh recording");
+    await click("Player back");
+    await act(async () => finish(selected));
+    expect(container.querySelector('[data-testid="player"]')).toBeNull();
+    expect(location.hash).toBe("");
+  });
+
   it("can refresh a Saved folder while its only camera disappears and returns", async () => {
     const saved: DashcamEvent = { ...selected, type: "SavedClips" };
     const empty = { ...saved, clips: [], totalDurationSec: 0 };
@@ -271,6 +314,7 @@ describe("calendar playback selection", () => {
     state.position = 52.75;
     await click("Refresh recording");
     expect(container.textContent).toContain("Drive listing failed");
+    expect(playerStart()).toBe(15);
     await click("Retry recording");
     expect(playerStart()).toBe(4 * 3600 + 52.75);
     expect(location.hash).toBe(`#/event/${full.type}/${full.id}`);

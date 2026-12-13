@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { RequestTiming, timeDrive } from "./server-timing.js";
+import { recordingRevision } from "./archive-revision.js";
 import { cors } from "hono/cors";
 import { compress } from "hono/compress";
 import { HTTPException } from "hono/http-exception";
@@ -159,7 +160,7 @@ function thumbnailVersion(thumbnail: DriveThumbnailSource): string {
 
 function publicEvent(event: DashcamEvent): PublicDashcamEvent {
   const thumbnail = getEventThumbnail(event);
-  return {
+  const view: PublicDashcamEvent = {
     id: event.id,
     type: event.type,
     timestamp: event.timestamp,
@@ -180,6 +181,8 @@ function publicEvent(event: DashcamEvent): PublicDashcamEvent {
       durationSec: clip.durationSec,
     })),
   };
+  view.revision = recordingRevision(event, view);
+  return view;
 }
 
 function publicEvents(events: DashcamEvent[]): PublicDashcamEvent[] {

@@ -8,7 +8,7 @@ import { recordingWallTimeMs } from "../playback";
 
 interface HlsDouble {
   url: string;
-  config: { progressive?: boolean };
+  config: { progressive?: boolean; maxBufferLength: number; maxBufferSize?: number };
   fragmentLoaded: () => void;
   destroyed: boolean;
   video: HTMLVideoElement | null;
@@ -22,13 +22,14 @@ const { instances, runtime } = vi.hoisted(() => ({ instances: [] as HlsDouble[],
 vi.mock("hls.js/light", () => ({
   default: class {
     static isSupported = () => !runtime.native;
+    static DefaultConfig = { maxBufferSize: 60_000_000 };
     static Events = { ERROR: "error", LEVEL_LOADED: "levelLoaded", FRAG_LOADED: "fragLoaded", FRAG_BUFFERED: "fragBuffered" };
     url = "";
     destroyed = false;
     video: HTMLVideoElement | null = null;
     latestLevelDetails: { url: string; live: boolean; totalduration: number } | null = null;
     handlers = new Map<string, Set<(event: string, data: unknown) => void>>();
-    constructor(public config: { progressive?: boolean }) { instances.push(this); }
+    constructor(public config: HlsDouble["config"]) { instances.push(this); }
     loadSource(url: string) { this.url = new URL(url, location.href).href; }
     attachMedia(video: HTMLVideoElement) {
       this.video = video;
@@ -249,10 +250,15 @@ describe("media clock synchronization", () => {
     const play = container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!;
     await act(async () => play.click());
     ready = false;
-    act(() => vi.advanceTimersByTime(200));
+    // Two empty buffers are visible when the first waiting event fires.
+    // Freeze together before the next clock tick, without seeking for a small gap.
+    videos[1].currentTime = 0.09;
+    act(() => { videos[0].dispatchEvent(new Event("waiting")); });
+    expect(videos[1].currentTime).toBe(0.09);
     expect(container.querySelector(".player-sync-status")?.textContent).toContain("Buffering");
     expect(videos.every((video) => video.paused)).toBe(true);
     ready = true;
+    act(() => { videos[0].dispatchEvent(new Event("canplay")); });
     act(() => vi.advanceTimersByTime(200));
     expect(videos.every((video) => !video.paused && video.playbackRate === 1)).toBe(true);
     expect(container.querySelector(".player-sync-status")?.textContent).toContain("1×");
@@ -362,6 +368,36 @@ describe("media clock synchronization", () => {
 });
 
 describe("camera stream lifetime", () => {
+  it("keeps grid downloads near the least buffered angle, then restores normal buffering", async () => {
+    vi.useFakeTimers();
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 0);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    const grid = instances.filter((hls) => !hls.destroyed);
+    expect(grid).toHaveLength(2);
+    let frontBuffer = 0.12;
+    for (const [index, stream] of grid.entries()) {
+      Object.defineProperty(stream.video!, "buffered", { configurable: true, value: {
+        length: 1, start: () => 0, end: () => index ? 4 : frontBuffer,
+      } });
+    }
+    const update = async () => act(async () => { grid[1].buffered(); });
+    await update();
+    for (const stream of grid) {
+      expect(stream.config.maxBufferSize).toBe(0);
+      expect(stream.config.maxBufferLength).toBeGreaterThan(0.12);
+      expect(stream.config.maxBufferLength).toBeLessThan(1);
+    }
+    frontBuffer = 3;
+    await update();
+    expect(grid.map((hls) => hls.config.maxBufferLength)).toEqual([10, 10]);
+    frontBuffer = 0;
+    await update();
+    expect(grid[0].config.maxBufferLength).toBeGreaterThan(0);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    expect(grid[0].config.maxBufferLength).toBe(10);
+    expect(grid[0].config.maxBufferSize).toBe(60_000_000);
+  });
+
   it("streams only the opening fragment of a focused camera at the start of a file", async () => {
     const event = recording(["2026-10-21_20-00-00", "2026-10-21_20-01-00"], ["front", "back"]);
     await open(event, 0);
