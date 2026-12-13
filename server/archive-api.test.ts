@@ -181,6 +181,27 @@ function hls(segment: string, camera: string): string {
   return `/api/hls/RecentClips/${segment}/${segment}/${camera}/stream.m3u8`;
 }
 
+it("orders background date reads by request and gives individual dates priority", async () => {
+  const dates = ["2026-10-03", "2026-10-05", "2026-10-04"];
+  for (const date of dates) {
+    provider.add(`RecentClips/${date}`, true);
+    provider.add(`RecentClips/${date}/${date}_10-00-00-front.mp4`);
+  }
+  await start();
+  const { GDriveLiteClient } = await import("./gdrive-lite.js");
+  const clocks = vi.spyOn(GDriveLiteClient.prototype, "captureTime");
+  try {
+    const responses = await Promise.all(dates.map((date, i) =>
+      request(`/api/archive/RecentClips/${date}${i < 2 ? "?batch=1" : ""}`)));
+    expect(responses.map((r) => r.status)).toEqual([200, 200, 200]);
+    const priorities = new Map(clocks.mock.calls.map(([file, options]) =>
+      [file.name.slice(0, 10), typeof options === "object" ? options.priority : undefined]));
+    expect(dates.map((date) => priorities.get(date))).toEqual([2, 3, 1]);
+  } finally {
+    clocks.mockRestore();
+  }
+});
+
 describe("conditional archive days", () => {
   const date = "2026-10-02";
   const id = date + "_10-00-00";
@@ -1864,6 +1885,32 @@ describe("date-partitioned recording archive", () => {
     expect(await (await request("/api/archive/RecentClips")).json()).toEqual({ type: "RecentClips", dates: [] });
     expect((await request(`/api/events/RecentClips/${timestamp}`)).status).toBe(404);
   });
+
+  it.each(["conflict", "offset", "empty", "layout", "duplicate", "drive", "header"] as const)(
+    "reports %s with a fixed issue code and no source details", async (kind) => {
+      const date = "2026-10-22";
+      const dir = `RecentClips/${date}`;
+      const filename = `${date}_12-00-00-front.mp4`;
+      provider.add(dir, true);
+      const first = provider.add(`${dir}/${filename}`);
+      const second = provider.add(`${dir}/${date}_12-00-30-front.mp4`);
+      if (kind === "conflict") provider.captureTimes.set(second.id, provider.captureTimes.get(first.id)!);
+      if (kind === "offset") provider.captureTimes.set(second.id, Date.UTC(2026, 9, 20));
+      if (kind === "empty") second.size = "0";
+      if (kind === "layout") second.name = "private.txt";
+      if (kind === "duplicate") second.name = first.name;
+      if (kind === "drive") provider.resolveFailures.set(dir, 503);
+      if (kind === "header") provider.captureTimes.delete(second.id);
+      await start();
+      const response = await request(`/api/archive/RecentClips/${date}`);
+      expect(response.status).toBe(500);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(response.headers.get("X-Archive-Issue")).toBe(kind);
+      expect(response.headers.get("X-Archive-Upstream")).toBe(kind === "drive" ? "503" : null);
+      expect(await response.json()).toEqual({ error: "Archive day unavailable" });
+      expect(provider.videoReads).toHaveLength(0);
+    }
+  );
 
   it("retains the last indexed day after a failed refresh", async () => {
     const date = "2026-10-22";

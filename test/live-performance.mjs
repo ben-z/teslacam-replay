@@ -553,12 +553,38 @@ async function timelineWeek(page, address) {
     await summarize(page, stage, false);
   }
   await page.evaluate(() => performance.clearResourceTimings());
+  // Resource Timing can omit a failed request whose body was cancelled.
+  // Collect its HTTP outcome separately. Never export a URL or error text.
+  const isDay = (url) => /^\/api\/archive\/(Saved|Recent|Sentry)Clips\/\d{4}-\d{2}-\d{2}$/.test(new URL(url).pathname);
+  const issues = ["drive", "header", "timeout", "busy", "movie", "conflict", "offset", "duplicate", "layout", "empty"];
+  // Chromium also emits requestfailed for consumed 304s and for an
+  // HTTP error whose body the viewer discarded. Count either just once.
+  const noBody = new WeakSet();
+  let responses = 0, httpErrors = 0, transport = 0, status = 0, issue = 0, upstreamStatus = 0;
+  page.on("response", (response) => {
+    if (!isDay(response.url())) return;
+    responses++;
+    if (response.ok()) return;
+    noBody.add(response.request());
+    if (response.status() === 304) return;
+    httpErrors++;
+    if (httpErrors > 1) return;
+    status = response.status();
+    const headers = response.headers();
+    issue = issues.indexOf(headers["x-archive-issue"]) + 1;
+    const code = headers["x-archive-upstream"];
+    if (/^[1-5]\d\d$/.test(code)) upstreamStatus = Number(code);
+  });
+  page.on("requestfailed", (request) => {
+    if (isDay(request.url()) && !noBody.has(request)) transport++;
+  });
   stage = prefix + "-open";
   const start = await now();
   await button("Timeline").click();
   // The library stays mounted during playback. Measure its completion
   // independently of how long we spend in the player.
   const loaded = page.waitForFunction(() => document.querySelector(".recent-scan-status") &&
+    document.querySelector('.browse-header[data-loading="false"]') &&
     (document.querySelector(".browse-error") || !document.querySelector(".timeline-loading, .browse-progress")) &&
     performance.now(), undefined, { timeout: 360_000 }).then((handle) => handle.jsonValue()).catch(() => 0);
   await page.locator(".timeline-recordings summary").first().click();
@@ -579,6 +605,7 @@ async function timelineWeek(page, address) {
   const result = await page.evaluate(() => ({
     days: document.querySelectorAll(".timeline-day").length,
     sessions: document.querySelectorAll(".timeline-segment").length,
+    resourceErrors: document.querySelectorAll(".browse-error button").length,
     errors: document.querySelectorAll(".browse-error").length,
     overflow: Math.max(0, document.documentElement.scrollWidth - innerWidth),
   }));
@@ -591,9 +618,10 @@ async function timelineWeek(page, address) {
   const cold = recent.filter((entry) => entry.headerCalls > 0)
     .map((entry) => entry.start + entry.ms - start).sort((a, b) => a - b);
   const failures = days.filter((entry) => entry.status !== 200 && entry.status !== 304).length;
-  const invalid = failures || result.errors || result.overflow || !result.days || !result.sessions;
+  const invalid = httpErrors || transport || failures || result.errors || result.overflow || !result.days || !result.sessions;
   report(stage, {
     ...result, ms, weeks, requests: days.length, recent: recent.length, firstRecent,
+    responses, httpErrors, transport, status, issue, upstreamStatus,
     coldDays: cold.length, firstCold: cold[0] ?? 0, halfCold: cold[Math.ceil(cold.length / 2) - 1] ?? 0,
     clocks: sum("clocks"), inherited: sum("inheritedClocks"), local: sum("localClocks"),
     outbound: sum("upheaderCalls"), fresh: sum("upheaderFresh"),

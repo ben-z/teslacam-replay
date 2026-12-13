@@ -1,3 +1,4 @@
+import { ArchiveIssue } from "../src/archiveIssue.js";
 import type { DriveEntry, DriveFileSource, DriveFolderRef, DriveList, DriveThumbnailSource } from "./gdrive-lite.js";
 import { CAPTURE_CONFIG } from "./gdrive-lite.js";
 import { mapLimit } from "./map-limit.js";
@@ -177,13 +178,18 @@ async function readSegments(
       thumbnailSource: cameraFiles.has("front") ? drive.thumbnailSource(cameraFiles.get("front")!) : undefined,
       durationSec: SCAN_CONFIG.clipDurationEstimateSec,
     };
-    recordingOffsetMs(clip);
+    try {
+      recordingOffsetMs(clip);
+    } catch (cause) {
+      if (!(cause instanceof Error)) throw cause;
+      throw new ArchiveIssue("offset", cause.message, undefined, { cause });
+    }
     return clip;
   });
   clips.sort((a, b) => a.captureTimeMs - b.captureTimeMs);
   for (let index = 0; index < clips.length - 1; index++) {
     const gap = (clips[index + 1].captureTimeMs - clips[index].captureTimeMs) / 1000;
-    if (gap <= 0) throw new Error(`Recording segments have the same capture time: ${clips[index].timestamp} and ${clips[index + 1].timestamp}`);
+    if (gap <= 0) throw new ArchiveIssue("conflict", `Recording segments have the same capture time: ${clips[index].timestamp} and ${clips[index + 1].timestamp}`);
     clips[index].durationSec = Math.min(gap, SCAN_CONFIG.clipDurationEstimateSec);
   }
   return clips;
@@ -208,7 +214,7 @@ function groupClips(entries: DriveEntry[]): Map<string, Map<string, DriveEntry>>
       cameras = new Map();
       segments.set(timestamp, cameras);
     }
-    if (cameras.has(camera)) throw new Error(`Duplicate recording file: ${file.name}`);
+    if (cameras.has(camera)) throw new ArchiveIssue("duplicate", `Duplicate recording file: ${file.name}`);
     cameras.set(camera, file);
   }
   return segments;

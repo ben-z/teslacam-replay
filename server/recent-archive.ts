@@ -1,3 +1,4 @@
+import { ArchiveIssue } from "../src/archiveIssue.js";
 import { HTTPException } from "hono/http-exception";
 import {
   CAPTURE_CONFIG,
@@ -22,29 +23,31 @@ const DATE_FOLDER_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const CLIP_FILE_PATTERN = /^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(.+)\.mp4$/;
 
 export class RecentArchive {
+  private scanSequence = 1;
   private readonly pendingDays = new InFlight<DayRead>();
 
   constructor(private readonly drive: GDriveLiteClient, private readonly index = new RecordingIndex()) {}
 
-  async day(date: string, knownFolder?: DriveEntry): Promise<DashcamEvent[]> {
-    return (await this.snapshot(date, knownFolder)).events!;
+  async day(date: string, folder?: DriveEntry): Promise<DashcamEvent[]> {
+    return (await this.snapshot(date, { folder })).events!;
   }
 
-  async snapshot(date: string, knownFolder?: DriveEntry, previous?: string): Promise<DayRead> {
+  async snapshot(date: string, options: { folder?: DriveEntry; previous?: string; background?: boolean } = {}): Promise<DayRead> {
     assertArchiveDate(date);
     // Bookmarks, legacy pages and archive reads all scan a complete date.
     // Publish it atomically so a split or deletion also removes old aliases.
-    return this.index.readDay("RecentClips", date, () => this.load(date, knownFolder, previous));
-  }
-
-  private async load(date: string, knownFolder?: DriveEntry, previous?: string): Promise<DayRead> {
-    const folder = knownFolder ?? await this.dateFolder(date);
-    // A conditional request needs its own current listing. Other readers
-    // can share a complete scan, including a bookmark on the same date.
-    if (previous) return this.scanDay(folder, previous);
-    const ref = this.drive.folderRef(folder);
-    const key = JSON.stringify([date, ref.id, ref.resourceKey]);
-    return this.pendingDays.run(key, () => this.scanDay(folder));
+    return this.index.readDay("RecentClips", date, async () => {
+      // Give each date in a range its own place in the camera queue.
+      // Interactive event folders go first, followed by individual dates.
+      const priority = options.background ? ++this.scanSequence : 1;
+      const folder = options.folder ?? await this.dateFolder(date);
+      // A conditional request needs its own current listing. Other readers
+      // can share a complete scan, including a bookmark on the same date.
+      if (options.previous) return this.scanDay(folder, priority, options.previous);
+      const ref = this.drive.folderRef(folder);
+      const key = JSON.stringify([date, ref.id, ref.resourceKey]);
+      return this.pendingDays.run(key, () => this.scanDay(folder, priority));
+    });
   }
 
   async dateFolders(): Promise<DriveEntry[]> {
@@ -145,8 +148,9 @@ export class RecentArchive {
     return { entries, listings, etag, joined };
   }
 
-  private async scanDay(date: DriveEntry, previous?: string): Promise<DayRead> {
+  private async scanDay(date: DriveEntry, priority: number, previous?: string): Promise<DayRead> {
     const snapshot = this.index.completeDay("RecentClips", date.name);
+    const order = { priority };
     const clocks = new Map<string, number>();
     let previousSize = 0;
     for (const event of snapshot?.events ?? []) {
@@ -164,7 +168,7 @@ export class RecentArchive {
         const known = clocks.get(identity);
         if (known !== undefined) return known;
       }
-      return this.drive.captureTime(file, "bulk");
+      return this.drive.captureTime(file, order);
     };
 
     const times = new Map<string, number | undefined>();
@@ -177,7 +181,7 @@ export class RecentArchive {
       // preferred source before we have all cameras for the entire day.
       const fronts = files.filter((file) => file.name.endsWith("-front.mp4"));
       for (const file of fronts) {
-        if (times.has(file.name)) throw new Error(`Duplicate recording file: ${file.name}`);
+        if (times.has(file.name)) throw new ArchiveIssue("duplicate", `Duplicate recording file: ${file.name}`);
         times.set(file.name, undefined);
       }
       const read = async (file: DriveEntry) => {
@@ -200,17 +204,17 @@ export class RecentArchive {
   private validateFile(file: DriveEntry, date: string): void {
     const match = file.name.match(CLIP_FILE_PATTERN);
     if (this.drive.isFolder(file) || !match) {
-      throw new Error(`Unsupported RecentClips file: ${date}/${file.name}`);
+      throw new ArchiveIssue("layout", `Unsupported RecentClips file: ${date}/${file.name}`);
     }
     recordingWallTimeMs(match[1]);
     if (match[1].slice(0, 10) !== date) {
-      throw new Error(`RecentClips file is in the wrong date folder: ${date}/${file.name}`);
+      throw new ArchiveIssue("layout", `RecentClips file is in the wrong date folder: ${date}/${file.name}`);
     }
     if (!ALL_CAMERAS.some((camera) => camera === match[2])) {
-      throw new Error(`Unsupported RecentClips camera: ${date}/${file.name}`);
+      throw new ArchiveIssue("layout", `Unsupported RecentClips camera: ${date}/${file.name}`);
     }
     if (!file.size || !/^[1-9]\d*$/.test(file.size)) {
-      throw new Error(`RecentClips recording has no valid video size: ${date}/${file.name}`);
+      throw new ArchiveIssue("empty", `RecentClips recording has no valid video size: ${date}/${file.name}`);
     }
   }
 
