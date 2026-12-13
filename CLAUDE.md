@@ -96,9 +96,10 @@ docker run -p 3001:3001 -e GDRIVE_BASE_URL=http://host.docker.internal:8765 tesl
 
 ### Multi-Camera Sync
 - 6 cameras: front, back, left_repeater, right_repeater, left_pillar, right_pillar
-- HLS.js light per active camera or native HLS. Check drift every 200 ms, adjust follower rates for small differences, and seek for larger offsets.
-- `CameraStreams` owns the video element while a source is attached and clears it on release. Match callbacks to the current attachment because consecutive retries can use the same URL.
+- HLS.js light per active camera or native HLS. Check drift every 200 ms and on stalls, adjust follower rates for small differences, and seek for larger offsets.
+- `CameraStreams` owns the video element while a source is attached and clears it on release. Match callbacks to the current attachment because consecutive retries can use the same URL. Keep HLS downloads near the least buffered camera when the grid is low.
 - Layout modes include a responsive grid and single-camera focus.
+- Recording refresh keeps the player mounted during Drive checks. A matching recording revision can keep a healthy stream attached. Missing or different revisions and failed video require reloading. The revision covers every angle, including files that did not supply the clock.
 
 ## Development Notes
 

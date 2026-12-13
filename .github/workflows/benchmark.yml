@@ -5,7 +5,7 @@ on:
     inputs:
       journey:
         type: boolean
-        description: Also check file changes, refresh, an earlier Saved date and a phone viewport
+        description: Also check file changes, refresh, dates, phone previews and Grid at 30 Mbps
         default: false
 
 permissions:

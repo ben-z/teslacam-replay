@@ -1,9 +1,11 @@
 import Hls, { type FragBufferedData } from "hls.js/light";
-import { SYNC_THRESHOLD } from "./cameraSync";
+import { bufferedAhead, SYNC_THRESHOLD } from "./cameraSync";
 import type { CameraAngle } from "./types";
 
 // A cold manifest may wait for server-side segmentation.
 const HLS_LOAD_TIMEOUT_MS = 120_000;
+const BUFFER_SECONDS = 10;
+const GRID_HEADROOM_SECONDS = 0.65;
 
 interface Source {
   url: string;
@@ -26,6 +28,25 @@ export class CameraStreams {
     return this.active.get(camera);
   }
 
+  // Small side-camera fragments can finish several requests while Front
+  // is still downloading one. Give that bandwidth back when any camera
+  // is low. A positive target always lets an empty camera fetch more.
+  balanceBuffers = () => {
+    let least = Infinity;
+    if (this.active.size > 1) {
+      for (const { hls, video } of this.active.values()) {
+        if (hls && !video.ended) least = Math.min(least, bufferedAhead(video));
+      }
+    }
+    for (const { hls } of this.active.values()) {
+      if (!hls) continue;
+      // HLS.js normally takes the larger of its byte and time targets.
+      // Use time alone while catching up. Keep the decoder's hard cap.
+      hls.config.maxBufferSize = least < 2 ? 0 : Hls.DefaultConfig.maxBufferSize;
+      hls.config.maxBufferLength = least < 2 ? least + GRID_HEADROOM_SECONDS : BUFFER_SECONDS;
+    }
+  };
+
   release(camera: CameraAngle) {
     const stream = this.get(camera);
     if (!stream) return;
@@ -33,6 +54,7 @@ export class CameraStreams {
     this.active.delete(camera);
     stream.video.pause();
     stream.hls?.destroy();
+    if (this.active.size === 1) this.balanceBuffers();
     if (stream.video.hasAttribute("src")) {
       stream.video.removeAttribute("src");
       stream.video.load();
@@ -55,13 +77,14 @@ export class CameraStreams {
       const hls = new Hls({
         startPosition: source.startPosition,
         progressive: source.focused && source.startPosition === 0,
-        maxBufferLength: 10,
+        maxBufferLength: BUFFER_SECONDS,
         maxMaxBufferLength: 30,
         manifestLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
         levelLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
         fragLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
       });
       stream.hls = hls;
+      hls.on(Hls.Events.FRAG_BUFFERED, this.balanceBuffers);
       // A camera can present the first keyframe before the whole fragment
       // arrives. Leave later fragments intact for efficient buffered seeks.
       if (hls.config.progressive) {

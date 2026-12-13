@@ -111,6 +111,20 @@ try {
   await page.waitForFunction(() => document.querySelector("video")?.readyState >= 3);
   assert(!requests.some((path) => /^\/api\/events\/[^/]+\/[^/]+$/.test(path)), "Opening a complete day should not scan it again");
   await accessibility("Player");
+  const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  const timelinePosition = page.getByRole("slider", { name: "Recording position" });
+  await timelinePosition.focus();
+  await page.keyboard.press("?");
+  await shortcuts.waitFor();
+  await page.keyboard.press("f");
+  assert.equal(await page.locator(".player-videos-focus").count(), 1, "Suppress player shortcuts in the dialog");
+  await accessibility("Keyboard shortcuts");
+  await page.keyboard.press("Escape");
+  await shortcuts.waitFor({ state: "hidden" });
+  assert(await timelinePosition.evaluate((el) => el === document.activeElement), "Restore timeline focus");
+  await button("Keyboard shortcuts").click();
+  await button("Close keyboard shortcuts").click();
+  await shortcuts.waitFor({ state: "hidden" });
   for (const [width, height] of [[320, 568], [390, 844], [600, 810], [844, 390], [1280, 800]]) {
     await page.setViewportSize({ width, height });
     const overflow = await page.evaluate(() => [...document.querySelectorAll("main button, main select")]
@@ -140,11 +154,23 @@ try {
     assert.equal(await page.getByRole("slider", { name: "Recording position" }).getAttribute("aria-valuenow"), "45");
   }
   await verifyJump();
+  const refreshPath = "**/api/events/SavedClips/2026-07-01_10-00-00?refresh=1";
+  const manifests = () => requests.filter((path) => path.endsWith("/stream.m3u8")).length;
+  const initialManifests = manifests();
+  await page.route(refreshPath, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await button("Refresh recording").click();
+  await button("Retry recording").waitFor();
+  await verifyJump();
+  assert.equal(manifests(), initialManifests, "A failed refresh should leave the video available");
+  await accessibility("Recording refresh error");
   const refreshed = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/events/SavedClips/2026-07-01_10-00-00"
     && res.status() === 200);
-  await button("Refresh recording").click();
+  await button("Retry recording").click();
   await refreshed;
+  await page.locator('.player-refresh-btn[aria-busy="false"]').waitFor();
+  assert.equal(await button("Retry recording").count(), 0);
   await verifyJump();
+  assert.equal(manifests(), initialManifests, "An unchanged camera should retain the decoded frame");
   await button("Driving data").click();
   await page.getByText("No driving data in this clip.").waitFor();
   await button("Driving data").click();

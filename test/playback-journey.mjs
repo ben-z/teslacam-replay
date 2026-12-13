@@ -54,13 +54,26 @@ export async function measureJourney(page, begin, report) {
 
     begin("refresh");
     const position = Number(await slider.getAttribute("aria-valuenow"));
+    await page.evaluate(() => {
+      window.originalCamera = [...document.querySelectorAll("video")].find((v) => v.currentSrc);
+      window.originalSource = window.originalCamera.currentSrc;
+    });
     const check = page.waitForResponse((res) => new URL(res.url()).searchParams.get("refresh") === "1");
     const refresh = await now();
     await button("Refresh recording").click();
     if (!(await check).ok()) throw new Error();
+    await page.locator('.player-refresh-btn[aria-busy="false"]').waitFor();
     await playable();
     const shift = Math.abs(Number(await slider.getAttribute("aria-valuenow")) - position);
-    report({ ms: (await now()) - refresh, shift: shift * 1000 });
+    const metrics = await page.evaluate((start) => {
+      const retained = Number(window.originalCamera.isConnected && window.originalCamera.currentSrc === window.originalSource);
+      delete window.originalCamera;
+      delete window.originalSource;
+      const playlists = performance.getEntriesByType("resource").filter((entry) =>
+        entry.startTime >= start && new URL(entry.name).pathname.endsWith("/stream.m3u8")).length;
+      return { retained, playlists };
+    }, refresh);
+    report({ ms: (await now()) - refresh, shift: shift * 1000, ...metrics });
     if (shift > 0.3 || !await button("Play").isVisible()) throw new Error();
   } else {
     report({ skipped: 1 });

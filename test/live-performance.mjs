@@ -120,7 +120,7 @@ async function summarize(page, prefix, mediaOnly) {
 // Distinguish data starvation from an overloaded decoder or repeated
 // synchronization seeks. Record only aggregates across the grid, including
 // time spent out of sync after the first alignment.
-async function measureGrid(gridAt) {
+async function measureGrid({ gridAt, rate }) {
   const start = performance.now();
   const angles = [...document.querySelectorAll("video")].filter((v) => v.currentSrc);
   if (!angles.length) throw new Error();
@@ -168,7 +168,7 @@ async function measureGrid(gridAt) {
     entry.startTime >= gridAt && new URL(entry.name).pathname.endsWith(".ts"));
   const median = (items) => items.sort((a, b) => a - b)[Math.floor(items.length / 2)];
   const progress = (position() - initial) * 1000;
-  const rateMet = Number(!limited && progress >= 1.8 * (performance.now() - start));
+  const rateMet = Number(!limited && progress >= 0.9 * rate * (performance.now() - start));
   return {
     aligned, waiting, driftMedian: median(samples), driftMax: samples.at(-1),
     failed: document.querySelectorAll(".player-video-error").length,
@@ -181,7 +181,7 @@ async function measureGrid(gridAt) {
   };
 }
 
-async function play(page, prefix, grid) {
+async function play(page, prefix, rate, playUntil = 1.2) {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const now = () => page.evaluate(() => performance.now());
   stage = prefix + "-open";
@@ -193,7 +193,7 @@ async function play(page, prefix, grid) {
   stage = prefix + "-play";
   const playAt = await now();
   await button("Play").click();
-  await page.waitForFunction(() => {
+  await page.waitForFunction((until) => {
     const video = [...document.querySelectorAll("video")].find((v) => !v.paused && v.currentSrc);
     if (!video) return false;
     // Playback can start before the first fragment finishes downloading.
@@ -201,8 +201,8 @@ async function play(page, prefix, grid) {
     const marks = window.bench;
     marks.rewind = Math.max(marks.rewind, (marks.furthest - video.currentTime) * 1_000);
     marks.furthest = Math.max(marks.furthest, video.currentTime);
-    return video.currentTime >= 1.2;
-  });
+    return video.currentTime >= until;
+  }, playUntil);
   await button("Pause").click();
   const { played, rewind, chunkLead } = await page.evaluate(() => {
     const { played, rewind, click, frame } = window.bench;
@@ -221,7 +221,7 @@ async function play(page, prefix, grid) {
     v.currentSrc && !v.seeking && v.readyState >= 2 && v.currentTime > from + 1), before);
   report(stage, { ms: (await now()) - start });
   await summarize(page, prefix, true);
-  if (grid && await button("Grid").isVisible() && await button("Grid").isEnabled()) {
+  if (rate && await button("Grid").isVisible() && await button("Grid").isEnabled()) {
     stage = prefix + "-grid";
     const gridAt = await now();
     await button("Grid").click();
@@ -230,10 +230,10 @@ async function play(page, prefix, grid) {
       return active.length > 0 && active.every((v) => v?.currentSrc && v.readyState >= 3 && !v.seeking);
     });
     const ready = await now();
-    await page.getByLabel("Playback speed").selectOption("2");
+    await page.getByLabel("Playback speed").selectOption(String(rate));
     await button("Play").click();
-    const result = await page.evaluate(measureGrid, gridAt);
-    report(stage, { ready: ready - gridAt, ...result });
+    const result = await page.evaluate(measureGrid, { gridAt, rate });
+    report(stage, { rate, ready: ready - gridAt, ...result });
     if (!result.aligned || result.failed || result.failures || result.driftMedian >= 150 || result.progress < 2500) failed = true;
     await button("Pause").click();
   }
@@ -244,14 +244,12 @@ async function play(page, prefix, grid) {
   return bookmark;
 }
 
-async function visit(page, visit, address) {
-  const prefix = "visit" + visit;
+async function openLibrary(page, prefix, address) {
   stage = prefix + "-navigation";
   const response = await page.goto(origin + "/", { waitUntil: "domcontentloaded" });
   if (!response?.ok() || new URL(page.url()).origin !== origin || (await response.serverAddr())?.ipAddress !== address) throw new Error();
   if (process.env.GITHUB_ACTIONS && !await page.evaluate(async (expected) =>
     (await (await fetch("/api/version", { redirect: "error" })).json()).version === expected, process.env.GITHUB_SHA)) throw new Error();
-  const button = (name) => page.getByRole("button", { name, exact: true });
   stage = prefix + "-library";
   await page.waitForFunction(() => window.bench.card);
   const navigation = await page.evaluate(() => ({
@@ -259,6 +257,12 @@ async function visit(page, visit, address) {
     card: window.bench.card,
   }));
   report(stage, navigation);
+}
+
+async function visit(page, visit, address) {
+  const prefix = "visit" + visit;
+  await openLibrary(page, prefix, address);
+  const button = (name) => page.getByRole("button", { name, exact: true });
   let recent;
   for (const source of sources) {
     const group = prefix + "-" + source;
@@ -270,7 +274,7 @@ async function visit(page, visit, address) {
       report(stage, { empty: 1 });
       continue;
     }
-    const bookmark = await play(page, group, source === "Saved");
+    const bookmark = await play(page, group, source === "Saved" ? 2 : 0);
     if (source === "Recent") recent = bookmark;
   }
   stage = prefix + "-archive";
@@ -283,6 +287,35 @@ async function visit(page, visit, address) {
   if (summary.errors) failed = true;
   await summarize(page, prefix, false);
   return recent;
+}
+
+// Recreate pressure on unequal camera bitrates without changing the server.
+// Each run has a new HTTP cache, so the high-bitrate stream competes for
+// bandwidth with all the others. Seek near the end of a one-second fragment.
+async function constrainedGrid(address, rate) {
+  const prefix = "visit3-journey-constrained" + rate;
+  stage = prefix;
+  const context = await browser.browser().newContext({
+    viewport: { width: 1280, height: 800 }, locale: "en-US", serviceWorkers: "block", acceptDownloads: false,
+  });
+  try {
+    const page = await context.newPage();
+    page.on("pageerror", () => { failed = true; });
+    page.setDefaultTimeout(150_000);
+    await page.addInitScript(observe);
+    const session = await context.newCDPSession(page);
+    await session.send("Network.enable");
+    await session.send("Network.emulateNetworkConditions", {
+      offline: false, latency: 30, downloadThroughput: 30_000_000 / 8, uploadThroughput: -1,
+    });
+    await openLibrary(page, prefix, address);
+    await page.getByRole("button", { name: "Saved", exact: true }).click();
+    await page.locator(".browse-progress").waitFor({ state: "hidden" });
+    if (!await page.locator(".browse-card-open").count()) return report(prefix, { empty: 1 });
+    await play(page, prefix, rate, 1.65);
+  } finally {
+    await context.close();
+  }
 }
 
 try {
@@ -316,6 +349,7 @@ try {
         report(stage, result);
         if (result.errors || result.visible !== result.ready) failed = true;
       }
+      for (const rate of [1, 2]) await constrainedGrid(address, rate);
     }
   } catch (error) {
     await summarize(page, "partial", false).catch(() => {});

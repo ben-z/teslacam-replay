@@ -7,15 +7,15 @@ const RATE_TOLERANCE = 0.03;
 const CORRECTION_COOLDOWN_MS = 1_000;
 const RECOVERY_MS = 8_000;
 const BUFFER_HOLD_MS = 1_500;
+const REFILL_MS = 800;
 
 type Video = Pick<HTMLVideoElement, "currentTime" | "duration" | "playbackRate" | "readyState"
   | "seeking" | "paused" | "buffered" | "getVideoPlaybackQuality">;
 
-function bufferedAhead(video: Video) {
-  const position = video.currentTime;
-  for (let i = 0; i < video.buffered.length; i++) {
-    if (video.buffered.start(i) <= position && position <= video.buffered.end(i)) {
-      return video.buffered.end(i) - position;
+export function bufferedAhead({ currentTime, buffered }: Pick<Video, "currentTime" | "buffered">) {
+  for (let i = 0; i < buffered.length; i++) {
+    if (buffered.start(i) <= currentTime && currentTime <= buffered.end(i)) {
+      return buffered.end(i) - currentTime;
     }
   }
   return 0;
@@ -33,6 +33,8 @@ export class CameraSync {
   private decoderStrained = false;
   private recoverAt = 0;
   private resumeBy = 0;
+  private refillAfter = 0;
+  private minimumBuffer = 1.5;
 
   get holding() {
     return this.resumeBy > 0;
@@ -42,6 +44,7 @@ export class CameraSync {
     this.rate = rate;
     this.recoverAt = 0;
     this.resumeBy = 0;
+    this.refillAfter = 0;
     this.previous = new WeakMap();
     this.decoderStrained = false;
     this.lastSeek = new WeakMap();
@@ -51,13 +54,14 @@ export class CameraSync {
    * let the cameras recover together. Retry the selected speed once calm.
    * A single slow camera should not hold up the rest of a healthy grid. */
   pace(videos: Video[], requested: number, now: number, participants = videos.length) {
-    if (requested <= 1 || participants < 2) {
+    if (requested < 1 || participants < 2) {
       if (this.rate !== requested || this.recoverAt) this.reset(requested);
       return;
     }
     if (this.holding) {
-      if (now >= this.resumeBy || videos.every((v) => !v.seeking && v.readyState >= 3 && bufferedAhead(v) >= 1.5)) {
+      if (now >= this.resumeBy || videos.every((v) => !v.seeking && v.readyState >= 3 && bufferedAhead(v) >= this.minimumBuffer)) {
         this.resumeBy = 0;
+        this.refillAfter = now + REFILL_MS;
       }
       return;
     }
@@ -99,7 +103,15 @@ export class CameraSync {
     const overloaded = strained && (this.decoderStrained || spread > SEEK_THRESHOLD);
     this.decoderStrained = strained;
     if ((starved >= 2 && (stalled || spread > RATE_THRESHOLD)) || overloaded) {
-      if (this.rate > 1) this.resumeBy = now + BUFFER_HOLD_MS;
+      if (this.rate > 1) {
+        this.resumeBy = now + BUFFER_HOLD_MS;
+        this.minimumBuffer = 1.5;
+      } else if (starved >= 2 && stalled && now >= this.refillAfter) {
+        // A slow connection can empty the grid again even at 1×. Leave
+        // at least as much time for playback as for each additional hold.
+        this.resumeBy = now + REFILL_MS;
+        this.minimumBuffer = 0.4;
+      }
       this.recoverAt = now + RECOVERY_MS;
     }
     this.rate = this.recoverAt > now ? 1 : requested;

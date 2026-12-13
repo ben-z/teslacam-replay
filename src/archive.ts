@@ -104,6 +104,9 @@ export function assertArchiveDay(value: unknown): asserts value is ArchiveDay {
     }
     assertTimestamp(event.id);
     assertTimestamp(event.timestamp);
+    if (event.revision !== undefined && (typeof event.revision !== "string" || !/^[\w-]{43}$/.test(event.revision))) {
+      throw new Error("Invalid recording revision.");
+    }
     ids.add(event.id);
     for (const field of ["city", "reason", "camera", "thumbnailVersion"]) {
       if (event[field] !== undefined && typeof event[field] !== "string") {

@@ -19,8 +19,11 @@ type OpenRecording = {
   event: DashcamEvent;
   bookmark?: ArchiveDay;
   initialTime: number;
+  refreshing?: boolean;
   Player: typeof import("./components/Player").Player;
 };
+
+type Refresh = { current: OpenRecording; position: () => number; reload: boolean };
 
 class ErrorBoundary extends Component<
   { children: ReactNode },
@@ -116,28 +119,38 @@ export function App({ library }: { library?: RecordingArchive }) {
     }
   }, [view, selectedEvent, eventError]);
 
-  const loadRoute = useCallback(async (route: RecordingRoute, refresh: boolean) => {
+  const loadRoute = useCallback(async (route: RecordingRoute, check?: "retry" | Refresh) => {
     const request = ++routeRequest.current;
+    const active = typeof check === "object" ? check : undefined;
     const pending = pendingStartTime.current;
-    const requestedCaptureTime = pending?.type === route.type && pending.id === route.id ? pending.captureTimeMs : undefined;
-    if (requestedCaptureTime === undefined) pendingStartTime.current = null;
+    const calendarTime = pending?.type === route.type && pending.id === route.id ? pending.captureTimeMs : undefined;
+    if (calendarTime === undefined) pendingStartTime.current = null;
     setView("player");
-    setOpened(null);
+    setOpened(active ? { ...active.current, refreshing: true } : null);
     setEventError(null);
     try {
       const resolve = async () => {
-        const bookmark = !refresh && route.type === "RecentClips"
+        const bookmark = !check && route.type === "RecentClips"
           ? await recordings.restoreRecentBookmark(route.id) : undefined;
         if (request !== routeRequest.current) return;
-        const known = !refresh && recordings.readyRecording(route.type, route.id);
-        const event = known || await fetchEvent(route.type, route.id, refresh);
+        const known = !check && recordings.readyRecording(route.type, route.id);
+        const event = known || await fetchEvent(route.type, route.id, !!check);
         return { event, fetched: !known, bookmark: bookmark?.events.includes(event) ? bookmark : undefined };
       };
       // Resolve the code and recording together. Suspending on a second
       // import during render delays even a fully cached first frame.
-      const [result, { Player }] = await Promise.all([resolve(), loadPlayer()]);
+      const [result, { Player }] = await Promise.all([resolve(), active?.current ?? loadPlayer()]);
       if (!result || request !== routeRequest.current) return;
       const { event: canonical, fetched, bookmark } = result;
+      // Keep the decoded frame, camera selections and buffers when Drive
+      // confirms every file. A failed stream still needs a fresh playlist.
+      if (active && !active.reload && canonical.revision && canonical.revision === active.current.event.revision) {
+        setOpened({ ...active.current, refreshing: false, bookmark: undefined });
+        return;
+      }
+      // A day can take seconds to scan. Respect a seek during that wait.
+      const requestedCaptureTime = active
+        ? recordingPosition(active.current.event, active.position())?.captureTimeMs : calendarTime;
       if (fetched) recordings.rememberRecording(canonical);
       history.replaceState(null, "", `#/event/${canonical.type}/${canonical.id}`);
       const initialTime = requestedCaptureTime === undefined || !canonical.clips.length ? 0 : Math.max(0,
@@ -146,6 +159,7 @@ export function App({ library }: { library?: RecordingArchive }) {
       setOpened({ event: canonical, initialTime, Player, bookmark });
     } catch (error) {
       if (request === routeRequest.current) {
+        if (active) setOpened({ ...active.current, refreshing: false });
         setEventError(error instanceof Error ? error.message : String(error));
       }
     }
@@ -159,7 +173,7 @@ export function App({ library }: { library?: RecordingArchive }) {
     const onHashChange = () => {
       const route = parseHash();
       if (route) {
-        void loadRoute(route, false);
+        void loadRoute(route);
       } else {
         routeRequest.current++;
         pendingStartTime.current = null;
@@ -189,7 +203,7 @@ export function App({ library }: { library?: RecordingArchive }) {
     if (filteredList) setBrowseList(filteredList);
     const hash = `#/event/${event.type}/${event.id}`;
     if (location.hash === hash) {
-      void loadRoute(event, false);
+      void loadRoute(event);
     } else {
       pushedHashRef.current = true;
       location.hash = hash;
@@ -197,6 +211,7 @@ export function App({ library }: { library?: RecordingArchive }) {
   }, [view, loadRoute]);
 
   const handleBack = () => {
+    routeRequest.current++;
     pendingStartTime.current = null;
     if (pushedHashRef.current) {
       // We pushed a hash, so history.back() returns to browse
@@ -204,7 +219,6 @@ export function App({ library }: { library?: RecordingArchive }) {
       history.back();
     } else {
       // Direct load via URL or navigation - just go to browse
-      routeRequest.current++;
       setOpened(null);
       setView("browse");
       history.replaceState(null, "", location.pathname + location.search);
@@ -242,7 +256,7 @@ export function App({ library }: { library?: RecordingArchive }) {
         const next = navList[nextIdx];
         pendingStartTime.current = null;
         history.replaceState(null, "", `#/event/${next.type}/${next.id}`);
-        void loadRoute(next, false);
+        void loadRoute(next);
       }
     },
     [navList, selectedIdx, loadRoute]
@@ -270,10 +284,9 @@ export function App({ library }: { library?: RecordingArchive }) {
               bookmarkNotice={bookmarkNotice}
               initialTime={opened.initialTime}
               onBack={handleBack}
-              onRefresh={(position) => {
-                pendingStartTime.current = recordingPosition(opened.event, position);
-                void loadRoute(opened.event, true);
-              }}
+              refreshing={opened.refreshing}
+              refreshError={eventError ?? undefined}
+              onRefresh={(position, reload) => void loadRoute(opened.event, { current: opened, position, reload })}
               onNavigate={handleNavigate}
               hasPrev={selectedIdx > 0}
               hasNext={selectedIdx >= 0 && selectedIdx < navList.length - 1}
@@ -282,7 +295,7 @@ export function App({ library }: { library?: RecordingArchive }) {
         ) : (
           <div className="event-loading" role="status">
             <p>{eventError ?? "Loading recording…"}</p>
-            {eventError && <button onClick={() => { const route = parseHash(); if (route) void loadRoute(route, true); }}>Retry recording</button>}
+            {eventError && <button onClick={() => { const route = parseHash(); if (route) void loadRoute(route, "retry"); }}>Retry recording</button>}
             {eventError && <button onClick={() => location.reload()}>Reload app</button>}
             <button ref={recordingBackRef} onClick={handleBack}>Back to recordings</button>
           </div>

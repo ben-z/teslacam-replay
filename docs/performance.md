@@ -45,8 +45,8 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | Header bytes requested | 10,166,272 | 5,148,672 |
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
-| Lazy player JavaScript, gzip | 174.5 kB | 122.1 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 80.1 kB |
+| Lazy player JavaScript, gzip | 174.5 kB | 122.7 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 80.3 kB |
 
 The library total includes a 6.5 kB startup module. It starts IndexedDB
 and catalog requests during the main bundle download. The main entry
@@ -63,6 +63,16 @@ revalidates the day. If the date changes or the check fails, the viewer
 offers a refresh. Missing data, a blocked database and bookmarks into the
 middle of a session fall back to the recording endpoint. An explicit
 refresh always uses that endpoint.
+
+The recording response includes an optional revision over the public
+details and each ordered camera's source identity. This is independent
+of the full-day validator. An older saved day can still be revalidated
+without a revision for every recording. A matching recording revision
+lets Refresh retain the current media element, camera and buffers.
+A missing revision, a replacement or a failed stream causes the player
+to reload the media. The player remains mounted during the check and
+after a failed request. If the viewer seeks while waiting, changed
+recordings reopen at the latest capture time.
 
 If local history is empty or takes longer than 100 ms to show a day, the
 browser asks for an in-memory server preview. A cold browser and server can
@@ -126,7 +136,16 @@ network, device, cache ages and recording mix.
    When multiple angles run out of data or repeated frame drops cause drift
    at high speed, Grid can hold for up to 1.5 seconds to refill buffers. It
    reports the temporary 1× rate and retries after eight seconds without
-   further pressure. Pause, Focus and speed changes cancel recovery.
+   further pressure. If several angles exhaust their buffers again at
+   1×, Grid can hold for up to 800 ms with at least that much playback
+   time between holds. A waiting event can trigger a check immediately.
+   Pause, Focus and speed changes cancel recovery.
+   When the lowest camera buffer has less than two seconds, HLS.js
+   requests more footage for an angle only while its buffer is within
+   650 ms of the lowest one. This gives a large Front fragment time to
+   download before smaller cameras fetch several fragments ahead. A
+   request already in progress can exceed this margin. An empty camera
+   can always request its next fragment.
    Near the end of a clip, the browser can prepare the following clip's
    playlist and first immutable chunk at low priority. It only prepares
    selected cameras, skips Data Saver and 2G connections and cancels
@@ -162,7 +181,8 @@ the first file change in Saved and plays through it. The boundary gap is
 the time between two video frame presentations, including one normal frame
 interval. The chunk counters measure requests, total transfer size and
 cache hits for first fragments during this crossing. The test then checks
-the position after Refresh, picks an earlier date
+the position after Refresh, records whether the active video retained its
+source and counts any new playlists. It picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
 844 × 390. The Saved link should make zero archive requests. The bookmark
 check reopens a Recent bookmark, measures the first presented frame and
@@ -179,6 +199,13 @@ library's normal preview window, which requests images up to 420 pixels
 outside the scrolling area. Compare transfers only when the card counts
 match. Each visible preview must finish loading. These visits let Drive
 finish returning images that immediate playback might interrupt.
+
+Finally the extension opens Saved twice in separate empty browser contexts
+with Chrome's 30 Mbps download limit and 30 ms added latency. Each plays
+1.65 seconds before seeking five seconds, leaving less than half a second
+in a typical one-second fragment. The two Grid checks request 1× and 2×
+respectively. Compare these with each other and with the normal visits.
+They still use real camera files when run against the private deployment.
 
 - **Library** measures navigation to the first enabled card. **Open**
   measures click to player shell, decoded frame and first presented frame.
@@ -202,8 +229,8 @@ finish returning images that immediate playback might interrupt.
   grid selection. A healthy buffer with a high drop rate points to local
   playback pressure. An empty buffer calls for checking segment delivery.
   `limited` counts samples showing the recovery message. `rateMet` is
-  one if no recovery was needed and the slowest camera covered at least
-  1.8 seconds of recording per second of playback. A synchronized run can
+  one if no recovery was needed and the slowest camera sustained at least
+  90% of the selected speed. A synchronized run can
   still miss the selected speed. Check both. Missing alignment, median
   drift of 150 ms or more, or less than 2.5 seconds of media progress in
   the five-second sample fails the check.
