@@ -70,6 +70,42 @@ describe("recording index partitions", () => {
     expect(index.get(type, event.id)).toBeUndefined();
   });
 
+  it("serves a finished preview while the newer day scan is still in flight", async () => {
+    const index = new RecordingIndex();
+    const source = "SavedClips";
+    const first = { ...recording(), type: source } as const;
+    const updated = { ...first, cameraCount: 2 };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const preview = index.readEvent(source, first.id, async () => first);
+    const scan = index.readDay(source, date, async () => { await held; return { events: [updated], etag: "v2" }; });
+    await preview;
+    expect(index.get(source, first.id)).toBe(first);
+    release();
+    await scan;
+    expect(index.get(source, first.id)).toBe(updated);
+    expect(index.preview(source, date, 0)?.etag).toBe("v2");
+  });
+
+  it.each([true, false])("ignores a preview that finished after a newer day scan (missing=%s)", async (missing) => {
+    const index = new RecordingIndex();
+    const source = "SavedClips";
+    const first = { ...recording(), type: source } as const;
+    const updated = { ...first, cameraCount: 2 };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const preview = index.readEvent(source, first.id, async () => { await held; return first; });
+    const scan = index.readDay(source, date, async () => {
+      if (missing) throw new HTTPException(404);
+      return { events: [updated] };
+    });
+    if (missing) await expect(scan).rejects.toMatchObject({ status: 404 });
+    else await scan;
+    release();
+    await preview;
+    expect(index.get(source, first.id)).toBe(missing ? undefined : updated);
+  });
+
   it("indexes sibling event folders independently even when both finish during a day scan", async () => {
     const index = new RecordingIndex();
     const source = "SavedClips";

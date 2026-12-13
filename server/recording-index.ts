@@ -14,7 +14,8 @@ const dayKey = (type: string, date: string) => type + "/" + date.slice(0, 10);
 export class RecordingIndex {
   private days = new Map<string, Recordings>();
   // A null scope covers the entire day. Event scopes can be read independently.
-  private reads = new Map<string, Map<string | null, symbol>>();
+  private reads = new Map<string, Map<string | null, number>>();
+  private sequence = 0;
 
   constructor(private readonly capacity = 32) {}
 
@@ -68,25 +69,28 @@ export class RecordingIndex {
     }
   }
 
-  /** Publish only if no newer read owns this scope. A full scan supersedes
-   * all older reads. Updating a single event invalidates an older full
-   * scan but leaves other folders on the same date independent. */
+  /** A preview can supply camera references while a full scan is running.
+   * Invalidate older, overlapping scopes only when the result is ready.
+   * Two individual folders on the same date are independent. */
   private async read<T>(key: string, scope: string | null, load: () => Promise<T>, publish: (value: T) => void): Promise<T> {
-    const active = this.reads.get(key) ?? new Map<string | null, symbol>();
-    if (scope === null) active.clear();
-    const token = Symbol();
+    const active = this.reads.get(key) ?? new Map<string | null, number>();
+    const token = ++this.sequence;
     active.set(scope, token);
     this.reads.set(key, active);
     const current = () => this.reads.get(key) === active && active.get(scope) === token;
+    const accept = () => {
+      if (!current()) return false;
+      for (const [other, started] of active) {
+        if (started < token && (scope === null || other === null)) active.delete(other);
+      }
+      return true;
+    };
     try {
       const result = await load();
-      if (current()) {
-        if (scope !== null) active.delete(null);
-        publish(result);
-      }
+      if (accept()) publish(result);
       return result;
     } catch (error) {
-      if (scope === null && current() && error instanceof HTTPException && error.status === 404) {
+      if (scope === null && error instanceof HTTPException && error.status === 404 && accept()) {
         this.days.delete(key);
       }
       throw error;

@@ -1,0 +1,121 @@
+// Optional extension to the private benchmark. Report elapsed times and counts
+// only. All recording identifiers, wall times and URLs stay on the runner.
+export async function measureJourney(page, begin, report) {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const now = () => page.evaluate(() => performance.now());
+  const slider = page.getByRole("slider", { name: "Recording position" });
+  const playable = () => page.waitForFunction(() => [...document.querySelectorAll("video")].some((v) =>
+    v.currentSrc && !v.seeking && v.readyState >= 3 && v.videoWidth > 0));
+
+  begin("reopen");
+  await button("Saved").click();
+  const card = page.locator(".browse-card-open:enabled").first();
+  if (!await card.count()) return report({ empty: 1 });
+  await card.click();
+  await playable();
+
+  begin("jump");
+  await page.getByLabel("Timeline window").selectOption("all");
+  const boundary = await slider.evaluate((node) => {
+    const marker = node.querySelector(".player-timeline-marker");
+    return marker ? parseFloat(marker.style.left) * Number(node.getAttribute("aria-valuemax")) / 100 : 0;
+  });
+  if (boundary > 15 && boundary < 90) {
+    // Use the clock in the viewer to seek ten seconds before the first file change.
+    const seek = Math.floor(boundary - 10);
+    await button("Jump to time").click();
+    const field = page.getByLabel("Recorded local time");
+    const target = await field.evaluate((input, seconds) =>
+      new Date(Date.parse(input.value + "Z") + seconds * 1000).toISOString().slice(0, 19), seek);
+    await field.fill(target);
+    const start = await now();
+    await button("Go").click();
+    const choices = page.locator(".recording-jump-choices button");
+    if (await choices.count()) await choices.first().click();
+    await page.waitForFunction((time) => [...document.querySelectorAll("video")].some((v) =>
+      v.currentSrc && !v.seeking && v.readyState >= 3 && Math.abs(v.currentTime - time) < 0.3), seek);
+    report({ ms: (await now()) - start });
+
+    begin("boundary");
+    await page.evaluate(observeBoundary);
+    await button("Play").click();
+    await page.waitForFunction(() => window.transition.after >= 15, undefined, { timeout: 45_000 });
+    await button("Pause").click();
+    const result = await page.evaluate(() => {
+      const { gap, before, after, longest, waiting } = window.transition;
+      return { gap, before, after, longest, waiting };
+    });
+    report(result);
+    if (!result.before || !result.gap) throw new Error();
+
+    begin("refresh");
+    const position = Number(await slider.getAttribute("aria-valuenow"));
+    const check = page.waitForResponse((res) => new URL(res.url()).searchParams.get("refresh") === "1");
+    const refresh = await now();
+    await button("Refresh recording").click();
+    if (!(await check).ok()) throw new Error();
+    await playable();
+    const shift = Math.abs(Number(await slider.getAttribute("aria-valuenow")) - position);
+    report({ ms: (await now()) - refresh, shift: shift * 1000 });
+    if (shift > 0.3 || !await button("Play").isVisible()) throw new Error();
+  } else {
+    report({ skipped: 1 });
+  }
+  await button("Back to browse").click();
+  await card.waitFor();
+
+  begin("date");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button(/^Archive date,/).click();
+  const day = page.locator('.archive-picker-month button[tabindex="0"]');
+  const latest = await day.getAttribute("aria-label");
+  await day.press("ArrowLeft");
+  if (latest === await day.getAttribute("aria-label")) return report({ skipped: 1 });
+  const selection = await now();
+  await day.press("Enter");
+  await page.waitForFunction(() => document.querySelector(".browse-card-open:enabled") ||
+    (!document.querySelector(".browse-progress") && document.querySelector(".browse-empty")));
+  if (await page.locator(".browse-error").count()) throw new Error();
+  if (!await card.count()) return report({ empty: 1 });
+  report({ ms: (await now()) - selection });
+
+  begin("portrait");
+  await card.click();
+  await page.waitForFunction(() => window.bench.frame);
+  await playable();
+  report(await page.evaluate(() => ({ ms: window.bench.frame - window.bench.click })));
+
+  begin("direct");
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await playable();
+  const direct = await page.evaluate(() => ({
+    ms: performance.now(),
+    archive: performance.getEntriesByType("resource").filter((e) => new URL(e.name).pathname.startsWith("/api/archive")).length,
+    overflow: [...document.querySelectorAll("main button, main select")].filter((node) => {
+      const r = node.getBoundingClientRect();
+      return r.width && r.height && (r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1);
+    }).length,
+  }));
+  report(direct);
+  if (direct.archive || direct.overflow) throw new Error();
+}
+
+function observeBoundary() {
+  const video = [...document.querySelectorAll("video")].find((v) => v.currentSrc && v.paused && v.readyState >= 3);
+  const stats = window.transition = { before: 0, after: 0, longest: 0, gap: 0, waiting: 0 };
+  let last;
+  function frame(_, { presentationTime, mediaTime }) {
+    const next = document.querySelector(".player-segment")?.textContent.startsWith("2/") && mediaTime < 5;
+    if (!video.paused) {
+      if (next && !stats.after && last !== undefined) stats.gap = presentationTime - last;
+      if (last !== undefined) stats.longest = Math.max(stats.longest, presentationTime - last);
+      last = presentationTime;
+      if (next) stats.after++;
+      else stats.before++;
+    }
+    if (stats.after < 20) video.requestVideoFrameCallback(frame);
+  }
+  video.addEventListener("waiting", () => { stats.waiting++; });
+  video.requestVideoFrameCallback(frame);
+}

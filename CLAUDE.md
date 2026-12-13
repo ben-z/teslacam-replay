@@ -69,6 +69,8 @@ npm test                # Runs vitest in non-watch mode
 npx tsc --noEmit
 npm run test:browser    # Requires production build, Chromium and ffmpeg
 npm run benchmark       # Synthetic archive requests and IndexedDB restore
+# For real data, run Measure private playback on the deployed main revision.
+# The journey option covers file changes, refresh, date selection and mobile playback.
 
 # Docker
 docker build -t teslacam-replay .
