@@ -127,6 +127,50 @@ export async function measureRecentBookmark(page, bookmark, origin) {
   return { ...counters, checked: Number(new URL(response.url()).pathname.startsWith("/api/archive/")), status: response.status() };
 }
 
+// The main visit opens a player immediately and can interrupt image loads.
+// Give each phone visit its own empty browser cache and keep the server warm.
+export async function measurePreviews(browser, origin, address, observe, mode) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 }, locale: "en-US", serviceWorkers: "block", acceptDownloads: false,
+  });
+  try {
+    const page = await context.newPage();
+    let exceptions = 0;
+    page.on("pageerror", () => { exceptions++; });
+    await page.addInitScript(observe);
+    if (mode === "native") {
+      // Exercise the app's fallback to loading="lazy" on the same data.
+      await page.addInitScript(() => { window.IntersectionObserver = undefined; });
+    }
+    const response = await page.goto(origin + "/", { waitUntil: "domcontentloaded" });
+    if (!response?.ok() || new URL(page.url()).origin !== origin || (await response.serverAddr())?.ipAddress !== address) throw new Error();
+    await page.locator(".browse-card-open").first().waitFor();
+    await page.locator(".browse-progress").waitFor({ state: "hidden", timeout: 150_000 });
+    // Wait for off-screen requests too. Network idle isn't included in the
+    // card and preview marks, which come from DOM events during navigation.
+    await page.waitForLoadState("networkidle");
+    return await page.evaluate((exceptions) => {
+      const top = document.querySelector(".browse-content").getBoundingClientRect().top;
+      const visible = [...document.querySelectorAll(".browse-card-img")].filter((img) => {
+        const rect = img.getBoundingClientRect();
+        return rect.top < innerHeight && rect.bottom > top;
+      });
+      const requests = performance.getEntriesByType("resource").filter((entry) =>
+        new URL(entry.name).pathname.endsWith("/thumbnail"));
+      return {
+        card: window.bench.card, preview: window.bench.preview ?? 0,
+        cards: document.querySelectorAll(".browse-card-open").length,
+        visible: visible.length, ready: visible.filter((image) => image.complete && image.naturalWidth).length,
+        transfers: requests.filter((entry) => entry.transferSize > 0).length,
+        bytes: requests.reduce((sum, entry) => sum + entry.transferSize, 0),
+        errors: exceptions + document.querySelectorAll(".browse-error, .browse-card-preview-retry").length,
+      };
+    }, exceptions);
+  } finally {
+    await context.close();
+  }
+}
+
 function observeBoundary() {
   const video = [...document.querySelectorAll("video")].find((v) => v.currentSrc && v.paused && v.readyState >= 3);
   const stats = window.transition = { start: performance.now(), before: 0, after: 0, longest: 0, gap: 0, waiting: 0 };

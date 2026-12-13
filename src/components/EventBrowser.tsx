@@ -88,7 +88,8 @@ export const EventBrowser = memo(function EventBrowser({
   const [timelineEnd, setTimelineEnd] = useState("");
   const [selectedDate, setSelectedDate] = useState("");
   const [mobileSearch, setMobileSearch] = useState(false);
-  const content = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLElement>(null);
+  const loadPreview = useMemo(createPreviewLoader, []);
   const searchButton = useRef<HTMLButtonElement>(null);
   const sources = useMemo(() => view === "timeline" || filter === "all" ? SOURCE_TYPES : [filter], [view, filter]);
   const dates = useMemo(() => [...new Set(sources.flatMap((type) => archive.catalogs[type]?.dates ?? []))].sort().reverse(),
@@ -472,6 +473,7 @@ export const EventBrowser = memo(function EventBrowser({
                       showUtcOffset={clockOffsetsByDate.get(curDate)!.size > 1}
                       onSelect={handleCardSelect}
                       active={active}
+                      loadPreview={loadPreview}
                       onPrepare={onPreparePlayer}
                     />
                   </Fragment>
@@ -522,16 +524,40 @@ const BADGE_STYLES: Record<string, { label: string; color: string }> = {
   SavedClips: { label: "Saved", color: "var(--saved-color)" },
 };
 
+// Native lazy loading alone can request several screens of Drive previews
+// on a phone. Observe the scrolling library once and prepare the next rows.
+function createPreviewLoader() {
+  let observer: IntersectionObserver | undefined;
+  return (image: HTMLImageElement | null) => {
+    if (!image) return;
+    if (typeof IntersectionObserver === "undefined") {
+      image.src = image.dataset.src!;
+      return;
+    }
+    observer ??= new IntersectionObserver((entries, current) => {
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting || !target.isConnected || !(target instanceof HTMLImageElement)) continue;
+        current.unobserve(target);
+        target.src = target.dataset.src!;
+      }
+    }, { root: image.closest(".browse-content"), rootMargin: "420px 0px" });
+    observer.observe(image);
+    return () => observer?.unobserve(image);
+  };
+}
+
 const EventCard = memo(function EventCard({
   event,
   showUtcOffset,
   onSelect,
   onPrepare,
+  loadPreview,
   active,
 }: {
   event: DashcamEvent;
   showUtcOffset: boolean;
   onPrepare?: () => void;
+  loadPreview: ReturnType<typeof createPreviewLoader>;
   onSelect: (event: DashcamEvent) => void;
   active: boolean;
 }) {
@@ -580,7 +606,8 @@ const EventCard = memo(function EventCard({
               {thumbState === "loading" && <div className="browse-card-shimmer" />}
               <img
                 key={`${previewKey}:${image.attempt}`}
-                src={requestUrl}
+                data-src={requestUrl}
+                ref={loadPreview}
                 alt=""
                 className={`browse-card-img ${thumbState === "loaded" ? "loaded" : ""}`}
                 loading="lazy"
