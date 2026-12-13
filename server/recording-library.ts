@@ -217,5 +217,8 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
     return { camera: clip?.cameras.includes("front") ? "front" : clip?.cameras[0] ?? "front" };
   }
 
-  return { preview, archiveCatalog, archiveDay, getEventPage, findEvent, findClipSource, findThumbnail, telemetryCamera };
+  return {
+    preview, archiveCatalog, archiveDay, getEventPage, findEvent, findClipSource, findThumbnail, telemetryCamera,
+    recentListing: (date: string, order: "default" | "recent") => recentArchive.listingRevision(date, order),
+  };
 }

@@ -248,6 +248,21 @@ app.get("/api/archive/:type", async (c) => {
   return c.json({ type, dates: catalog.dates });
 });
 
+app.get("/api/archive/RecentClips/:date/listing", async (c) => {
+  const { date } = c.req.param();
+  const order = c.req.query("order");
+  if (order !== "default" && order !== "recent") return c.json({ error: "Invalid listing order" }, 400);
+  try {
+    assertArchiveDate(date);
+  } catch {
+    return c.json({ error: "Invalid archive date" }, 400);
+  }
+  const { files, etag, joined } = await library.recentListing(date, order);
+  c.header("Cache-Control", "private, no-store");
+  if (etag) c.header("ETag", etag);
+  return c.json({ files, joined });
+});
+
 app.get("/api/archive/:type/:date", async (c) => {
   const { type, date } = c.req.param();
   if (!isRecordingType(type)) return c.json({ error: "Invalid event type" }, 400);

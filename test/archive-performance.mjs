@@ -72,6 +72,24 @@ try {
   console.log("Synthetic archive with " + latency + " ms per Drive request");
   console.table(timings);
 
+  // Compare the same complete folder under each provider sort order.
+  // Do not reuse application snapshots or trigger any camera reads.
+  const listings = [];
+  for (const order of ["default", "recent"]) {
+    lists = reads = wholeMovies = 0;
+    const start = performance.now();
+    const res = await fetch(origin + "/api/archive/RecentClips/2026-11-15/listing?order=" + order);
+    assert.equal(res.status, 200);
+    const { files, joined } = await res.json();
+    assert.equal(res.headers.get("ETag"), etag);
+    assert.equal(files, minutes * 6);
+    assert.equal(wholeMovies + reads, 0);
+    assert.equal(lists, 8);
+    assert.equal(joined, order === "recent" ? files - 5000 : 0);
+    listings.push({ order, elapsedMs: Math.round(performance.now() - start), lists, files, joined });
+  }
+  console.table(listings);
+
   browser = await chromium.launch({ executablePath: chrome });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   // Keep all live catalog and date checks pending. A new browser should

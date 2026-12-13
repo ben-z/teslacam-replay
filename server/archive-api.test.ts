@@ -190,6 +190,31 @@ describe("conditional archive days", () => {
     expect((await request("/api/clock-cache/v1")).status).toBe(404);
   });
 
+  it("checks a listing without publishing a partial day, opening a movie or returning file names", async () => {
+    const folder = "RecentClips/" + date;
+    provider.add(folder, true);
+    provider.add(folder + "/" + id + "-front.mp4");
+    const second = provider.add(folder + "/" + id + "-back.mp4");
+    await start();
+    const base = "/api/archive/" + folder;
+    const defaultOrder = await request(base + "/listing?order=default");
+    const latestFirst = await request(base + "/listing?order=recent");
+    const revision = defaultOrder.headers.get("ETag");
+    expect(revision).toMatch(/^W\/"archive-1-/);
+    expect(latestFirst.headers.get("ETag")).toBe(revision);
+    expect(latestFirst.headers.get("Cache-Control")).toContain("no-store");
+    expect(await latestFirst.json()).toEqual({ files: 2, joined: 0 });
+    expect(await defaultOrder.json()).toEqual({ files: 2, joined: 0 });
+    expect((await request(base + "/listing?order=other")).status).toBe(400);
+    expect((await request("/api/archive/RecentClips/2026-02-31/listing?order=recent")).status).toBe(400);
+    expect(await (await request("/api/archive")).json()).toEqual({ catalogs: [], days: [] });
+    expect(provider.headerReads).toHaveLength(0);
+    expect(provider.videoReads).toHaveLength(0);
+    expect((await request(base)).headers.get("ETag")).toBe(revision);
+    second.md5Checksum = "replaced";
+    expect((await request(base + "/listing?order=recent")).headers.get("ETag")).not.toBe(revision);
+  });
+
   it("checks the new Drive listing and carries over only unchanged clocks across a rollout", async () => {
     const peer = "http://teslacam-replay";
     const cachePath = "/api/clock-cache/v1";

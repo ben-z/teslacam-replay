@@ -1,5 +1,6 @@
 import path from "node:path";
 import { LruCache } from "./lru-cache.js";
+import { folderPages, recentPages } from "./folder-pages.js";
 import type { ClockHandoff } from "./clock-handoff.js";
 import { recordGateway, timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
@@ -391,17 +392,15 @@ export class GDriveLiteClient {
   async visitPages(
     folder: Partial<DriveFolderRef>,
     visit: (page: DriveList) => Promise<void> | void,
-  ): Promise<void> {
-    let pageToken = "";
-    const seenTokens = new Set<string>();
+    order: "default" | "recent" = "default",
+  ): Promise<number> {
+    const read = (options: DriveListPageOptions) => this.listPage(folder, { ...options, pageSize: PAGE_SIZE, limit: PAGE_SIZE });
+    let joined = 0;
+    const pages = order === "recent" ? recentPages(read, PAGE_SIZE, (count) => { joined = count; }) : folderPages(read);
     const pending = new Set<Promise<void>>();
     let failure: { error: unknown } | undefined;
     try {
-      do {
-        const page = await this.listPage(folder, { pageSize: PAGE_SIZE, limit: PAGE_SIZE, pageToken });
-        pageToken = page.nextPageToken || "";
-        if (pageToken && seenTokens.has(pageToken)) throw new Error("Repeated Drive folder page token");
-        if (pageToken) seenTokens.add(pageToken);
+      for await (const page of pages) {
         if (pending.size >= 2) await Promise.race(pending);
         if (failure) break;
         const processing = visit(page);
@@ -410,11 +409,12 @@ export class GDriveLiteClient {
             .finally(() => pending.delete(task));
           pending.add(task);
         }
-      } while (pageToken);
+      }
     } finally {
       await Promise.all(pending);
     }
     if (failure) throw failure.error;
+    return joined;
   }
 
   private async listPage(
