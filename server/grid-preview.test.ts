@@ -18,6 +18,14 @@ class Encoder extends EventEmitter {
 }
 
 const file = { fd: 42 } as FileHandle;
+function localFiles() {
+  const close = vi.fn();
+  const open = vi.fn(async () => ({
+    fd: file.fd + 1, stat: async () => ({ size: 2_000_000, isFile: () => true }), close,
+  }) as unknown as FileHandle);
+  return { open, close };
+}
+
 let encoders: Encoder[];
 beforeEach(() => {
   encoders = [];
@@ -111,6 +119,67 @@ describe("on-demand grid fragments", () => {
     expect(await previews.read("one", file, 500_000, signal)).toEqual(cached);
     await load("two");
     expect(encoders).toHaveLength(4);
+  });
+
+  it("skips the next fragment when a full grid is already queued", async () => {
+    const previews = new GridPreviews();
+    const { open } = localFiles();
+    const viewer = new AbortController();
+    const requests = Promise.allSettled(Array.from({ length: 9 }, (_, i) =>
+      previews.read(String(i), file, 500_000, viewer.signal)));
+    await vi.waitFor(() => expect(encoders).toHaveLength(3));
+    await previews.prepareNext("chunk_0123456789abcdef_000.ts", open, viewer.signal);
+    expect(open).not.toHaveBeenCalled();
+    viewer.abort();
+    await requests;
+    expect(encoders).toHaveLength(3);
+  });
+
+  it("prepares only the next local fragment and shares it with the viewer", async () => {
+    const previews = new GridPreviews();
+    const signal = new AbortController().signal;
+    const chunk = (n: string) => `chunk_0123456789abcdef_${n}.ts`;
+    const { open, close } = localFiles();
+    const first = previews.prepareNext(chunk("998"), open, signal);
+    await vi.waitFor(() => expect(encoders).toHaveLength(1));
+    expect(open).toHaveBeenCalledExactlyOnceWith(chunk("999"));
+    // No competing viewer or duplicate hint can occupy the spare slot.
+    await previews.prepareNext(chunk("001"), open, signal);
+    await previews.prepareNext(chunk("998"), open, signal);
+    const visible = previews.read(chunk("999"), file, 2_000_000, signal);
+    const following = previews.prepareNext(chunk("999"), open, signal);
+    await vi.waitFor(() => expect(encoders).toHaveLength(2));
+    await previews.prepareNext(chunk("1000"), open, signal);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenLastCalledWith(chunk("1000"));
+    encoders[0].finish("first");
+    encoders[1].finish("following");
+    await Promise.all([first, following]);
+    expect((await visible).timing).toBe("grid-join");
+    expect(close).toHaveBeenCalledTimes(2);
+    await previews.prepareNext(chunk("998"), open, signal);
+    expect((await previews.read(chunk("1000"), file, 2_000_000, signal)).timing).toBe("grid-cache");
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("abandons a disconnected hint and closes its file even after a failed conversion", async () => {
+    const previews = new GridPreviews();
+    const controller = new AbortController();
+    const { open, close } = localFiles();
+    const chunk = "chunk_0123456789abcdef_008.ts";
+    await previews.prepareNext("../" + chunk, open, controller.signal);
+    expect(open).not.toHaveBeenCalled();
+    const result = previews.prepareNext(chunk, open, controller.signal);
+    await vi.waitFor(() => expect(encoders).toHaveLength(1));
+    controller.abort();
+    await result;
+    expect(encoders[0].kill).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    const retry = previews.prepareNext(chunk, open, new AbortController().signal);
+    await vi.waitFor(() => expect(encoders).toHaveLength(2));
+    encoders[1].finish("partial", 1);
+    await retry;
+    expect(close).toHaveBeenCalledTimes(2);
   });
 
   it("rejects failed, empty and oversized output and never caches it", async () => {

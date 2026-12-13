@@ -966,6 +966,37 @@ describe("RecentClips archive API", () => {
     expect(ensureHlsSegments).toHaveBeenCalledTimes(2);
   });
 
+  it("uses only local large Front fragments for fast Grid hints", async () => {
+    await start();
+    provider.requests.length = 0; // Exclude the startup folder check.
+    const { GridPreviews } = await import("./grid-preview.js");
+    const read = vi.spyOn(GridPreviews.prototype, "read").mockResolvedValue({ data: Buffer.from("preview"), timing: "grid-cache" });
+    const ahead = vi.spyOn(GridPreviews.prototype, "prepareNext");
+    const segment = "2026-10-20_12-00-00";
+    const chunk = "chunk_0123456789abcdef_041.ts";
+    const route = hls(segment, "front").replace("stream.m3u8", "grid-v1/" + chunk);
+    const headers = { "X-Grid-Playing": "1" };
+    try {
+      await writeFile(path.join(testDirectory, chunk), "small");
+      expect((await request(route, { headers })).status).toBe(200);
+      await writeFile(path.join(testDirectory, chunk), Buffer.alloc(1024 * 1024));
+      expect((await request(route)).status).toBe(200);
+      expect((await request(route.replace("/front/", "/back/"), { headers })).status).toBe(200);
+      expect((await request(route, { headers: { ...headers, "X-Playback-Prefetch": "1" } })).status).toBe(200);
+      expect(ahead).not.toHaveBeenCalled();
+      expect(await (await request(route, { headers })).text()).toBe("preview");
+      expect(ahead).toHaveBeenCalledOnce();
+      await ahead.mock.results[0].value;
+      // A missing next fragment must never trigger a rebuild or source lookup.
+      expect(read).toHaveBeenCalledTimes(5);
+      expect(ensureHlsSegments).not.toHaveBeenCalled();
+      expect(provider.requests).toHaveLength(0);
+    } finally {
+      read.mockRestore();
+      ahead.mockRestore();
+    }
+  });
+
   it("distinguishes missing chunks from a broken cache path", async () => {
     await start();
     const route = "/api/hls/RecentClips/2026-10-20_12-00-00/2026-10-20_12-00-00/front/chunk_0123456789abcdef_000.ts";

@@ -117,6 +117,14 @@ export class CameraStreams {
       const hls = new Hls({
         startPosition: source.startPosition,
         fetchSetup: openingRequest,
+        // Hint on the existing fragment request. Never ask for more video
+        // when the user is paused, at normal speed, or in a hidden tab.
+        xhrSetup: source.preview && camera === "front" ? (xhr, url) => {
+          if (video.paused || video.playbackRate < 1.5 || document.hidden || !url.endsWith(".ts")
+            || new URL(url, location.href).origin !== location.origin) return;
+          xhr.open("GET", url, true);
+          xhr.setRequestHeader("X-Grid-Playing", "1");
+        } : undefined,
         progressive: source.focused && source.startPosition === 0,
         maxBufferLength: source.preview ? PREVIEW_SECONDS : BUFFER_SECONDS,
         maxMaxBufferLength: source.preview ? PREVIEW_SECONDS : 30,

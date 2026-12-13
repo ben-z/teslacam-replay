@@ -9,7 +9,7 @@ import { recordingWallTimeMs } from "../playback";
 
 interface HlsDouble {
   url: string;
-  config: { progressive?: boolean; maxBufferLength: number; maxBufferSize?: number };
+  config: { progressive?: boolean; maxBufferLength: number; maxBufferSize?: number; xhrSetup?: (xhr: XMLHttpRequest, url: string) => void };
   fragmentLoaded: (ms?: number) => void;
   destroyed: boolean;
   video: HTMLVideoElement | null;
@@ -706,6 +706,37 @@ describe("camera stream lifetime", () => {
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
     expect(grid[0].config.maxBufferLength).toBe(10);
     expect(grid[0].config.maxBufferSize).toBe(60_000_000);
+  });
+
+  it("hints only on visible fast Front playback of same-origin grid fragments", async () => {
+    sessionStorage.setItem("teslacam-grid-quality", "preview");
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 0);
+    expect(instances[0].config.xhrSetup).toBeUndefined();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    const [front, back] = instances.filter((hls) => !hls.destroyed);
+    expect(back.config.xhrSetup).toBeUndefined();
+    const xhr = new XMLHttpRequest();
+    const start = vi.spyOn(xhr, "open").mockImplementation(() => {});
+    const header = vi.spyOn(xhr, "setRequestHeader").mockImplementation(() => {});
+    const setup = front.config.xhrSetup!;
+    const url = new URL("chunk_0123456789abcdef_091.ts", front.url).href;
+    const video = front.video!;
+    video.playbackRate = 2;
+    setup(xhr, url);
+    vi.spyOn(video, "paused", "get").mockReturnValue(false);
+    video.playbackRate = 1.25; // normal speed with a sync correction
+    setup(xhr, url);
+    video.playbackRate = 2;
+    setup(xhr, front.url);
+    setup(xhr, "https://other.example/movie.ts");
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    setup(xhr, url);
+    expect(start).not.toHaveBeenCalled();
+    expect(header).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    setup(xhr, url);
+    expect(start).toHaveBeenCalledExactlyOnceWith("GET", url, true);
+    expect(header).toHaveBeenCalledExactlyOnceWith("X-Grid-Playing", "1");
   });
 
   it("streams only the opening fragment of a focused camera at the start of a file", async () => {

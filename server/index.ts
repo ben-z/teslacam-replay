@@ -459,7 +459,7 @@ app.on("GET", [`${playlistBase}/:chunk`, `${previewBase}/:chunk`], async (c) => 
   // converting and reclaims this file during a slow download.
   let file;
   try {
-    const openChunk = () => open(path.join(dir, chunk), constants.O_RDONLY | constants.O_NOFOLLOW);
+    const openChunk = (name = chunk) => open(path.join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       file = await openChunk();
     } catch (error) {
@@ -478,7 +478,11 @@ app.on("GET", [`${playlistBase}/:chunk`, `${previewBase}/:chunk`], async (c) => 
     if (c.req.param("variant") === GRID_PREVIEW_PATH) {
       try {
         const background = c.req.header("X-Playback-Prefetch") === "1";
-        const { data, timing } = await previews.read(chunk, file, fileStat.size, c.req.raw.signal, background);
+        const requested = previews.read(chunk, file, fileStat.size, c.req.raw.signal, background);
+        if (!background && camera === "front" && fileStat.size >= 1024 * 1024 && c.req.header("X-Grid-Playing") === "1") {
+          void previews.prepareNext(chunk, openChunk, c.req.raw.signal);
+        }
+        const { data, timing } = await requested;
         return new Response(data, {
           headers: { ...headers, "Content-Length": String(data.length), "Server-Timing": timing },
         });

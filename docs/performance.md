@@ -50,10 +50,10 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | Header bytes requested | 10,166,272 | 5,148,672 |
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
-| Lazy player JavaScript, gzip | 174.5 kB | 125.8 kB |
+| Lazy player JavaScript, gzip | 174.5 kB | 125.9 kB |
 | Initial library JavaScript, gzip | 74.1 kB | 83.6 kB |
 
-The player total includes 18.4 kB of controls and 107.4 kB of HLS.js.
+The player total includes 18.5 kB of controls and 107.4 kB of HLS.js.
 Browsers with MediaSource (including managed or prefixed variants) request
 both modules in parallel. Native-only playback skips HLS.js. The library
 loads neither until preparing to open a recording.
@@ -379,6 +379,29 @@ network, device, cache ages and recording mix.
    An x264 rate limit scales down for small fragments. A one-second
    transfer can exceed that rate due to the keyframe, audio and framing.
    No second source download is needed to convert a cached fragment.
+   A visible HLS.js Front view playing at 1.5× or faster can signal
+   `X-Grid-Playing: 1` on its normal Data saver request. For fragments
+   of at least 1 MiB the server can start the next local fragment while
+   delivering this one. It skips missing files and never extends the
+   playlist or opens Drive for this hint. Only a request for that next
+   fragment can advance the work again. One such sequence is allowed
+   across all viewers. The current and next conversions can overlap,
+   sharing the same three workers. The server skips the hint if six
+   conversions are already waiting. Other clip prefetches stay behind
+   playback. A pause or seek may waste one conversion. Work started from
+   a hint expires after 2.3 seconds unless a playback request joins.
+
+   A controlled comparison used a generated 1440p Front movie and five
+   smaller angles at 30 Mbps with 30 ms latency. It restarted the server
+   for each run, retaining the original HLS files and clearing converted
+   fragments. Six alternating Chromium pairs on separate CPU sets for
+   browser and server cut median Front delivery from 522 to 362 ms and
+   waiting events during playback from 63 to one. Five of six selected
+   2× trials sustained the speed target over 12 seconds, up from one.
+   With one CPU shared between browser and server, the same comparison
+   reduced stalls from 36 to 20 but increased dropped frames from 3.3%
+   to 4.3%. Measure again with real footage and the intended client.
+
    The tradeoffs are less detail, server CPU and extra latency on a miss.
    The deployment keeps three encoders, a 300m CPU request and a 2700m
    ceiling. The extra capacity is available only if the node can supply
@@ -687,8 +710,13 @@ counts, file counts and local hits before interpreting timing changes.
   `activeMbps` is payload throughput during those intervals. It excludes
   browser hits and gaps between downloads, so it can exceed sustained
   playback throughput. `previewChunks` and `previewBytes` count only
-  Data saver transfers. For newly converted Front fragments (`frontNew`),
-  compare median end-to-end request time (`frontDelivery`) with queue and
+  Data saver transfers. Compare the median duration (`frontMedian`) of
+  all completed Front preview transfers (`frontAll`) across builds.
+  This includes joined conversions (`frontJoins`) and hits on the
+  server cache (`frontHits`). It excludes browser hits. Conversions
+  started in advance can appear as joins or hits, so `encodes` alone
+  undercounts server work. For conversions started by a Front request
+  (`frontNew`), compare median delivery time (`frontDelivery`) with queue and
   conversion medians (`frontQueue`, `frontEncode`). One second of footage
   must arrive in about 500 ms to sustain 2× without a head start.
   `movies` and `previewMovies` count manifest responses reporting a
