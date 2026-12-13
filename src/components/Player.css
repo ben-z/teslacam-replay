@@ -248,6 +248,11 @@
   color: var(--accent);
   font-weight: 600;
 }
+.player-sync-status button {
+  padding-inline: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .player-video-cell.focused { cursor: pointer; }
 .player-focus-cell {
   position: absolute;

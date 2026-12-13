@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { DriveEntry } from "./gdrive-lite.js";
 import type { DashcamEvent, EventType } from "./scan.js";
 import type { DashcamEvent as PublicEvent } from "../src/types.js";
-import { sourceIdentity } from "./source-identity.js";
+import { hasSourceRevision, sourceIdentity } from "./source-identity.js";
 
 export interface DaySnapshot {
   events: DashcamEvent[];
@@ -24,7 +24,7 @@ export function recordingRevision(event: DashcamEvent, view: PublicEvent): strin
   for (const clip of event.clips) {
     for (const camera of clip.cameras) {
       const file = clip.sourceByCamera?.[camera];
-      if (!file?.id || (!file.md5Checksum && !Number.isFinite(Date.parse(file.modifiedTime ?? "")))) return;
+      if (!file || !hasSourceRevision(file)) return;
       hash.update(sourceIdentity(file));
     }
   }
@@ -40,7 +40,7 @@ export function archiveRevision(type: EventType, date: string, groups: FolderLis
   for (const { folder, files } of [...groups].sort((a, b) => a.folder.name.localeCompare(b.folder.name))) {
     hash.update(JSON.stringify([folder.name, folder.id, folder.shortcutDetails?.targetId]));
     for (const file of [...files].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))) {
-      if (!file.id || (!file.md5Checksum && !Number.isFinite(Date.parse(file.modifiedTime ?? "")))) return;
+      if (!hasSourceRevision(file)) return;
       hash.update(JSON.stringify([
         file.id, file.name, file.mimeType, file.size, file.modifiedTime, file.md5Checksum,
         file.hasThumbnail, file.thumbnailVersion, file.thumbnailUrl, file.url, file.shortcutDetails,

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { LruCache } from "./lru-cache.js";
 import { timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
 import { InFlight } from "./in-flight.js";
@@ -122,7 +123,7 @@ export class GDriveLiteClient {
   private readonly pendingPages = new InFlight<DriveList>();
   private readonly pendingPaths = new InFlight<DriveEntry>();
   private readonly pendingTexts = new InFlight<string>();
-  private readonly eventTexts = new Map<string, string>();
+  private readonly eventTexts = new LruCache<string>(2048);
   private readonly captureTimes: CaptureTimeReader;
   private readonly captureReads = new WorkPool(CAPTURE_CONFIG.concurrency);
 
@@ -214,7 +215,6 @@ export class GDriveLiteClient {
       const text = file.name === "event.json" ? await readEventText(res) : await res.text();
       // Only reuse small metadata with a provider-confirmed content revision.
       if (file.name === "event.json" && file.md5Checksum && text.length <= 16_384) {
-        if (this.eventTexts.size >= 2048) this.eventTexts.delete(this.eventTexts.keys().next().value!);
         this.eventTexts.set(identity, text);
       }
       return text;

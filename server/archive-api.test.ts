@@ -508,7 +508,7 @@ describe("RecentClips archive API", () => {
     expect(second.thumbnailVersion).not.toBe(first.thumbnailVersion);
     expect(await (await request(`/api/events/RecentClips/${id}/thumbnail`)).text()).toBe("new still");
     expect((await request(hls(id, "front"))).status).toBe(200);
-    expect(ensureHlsSegments.mock.calls.at(-1)![0]).toEqual(videoIdentity);
+    expect(ensureHlsSegments.mock.calls.at(-1)![0]).toEqual({ ...videoIdentity, observe: expect.any(Function) });
     file.hasThumbnail = false;
     const absent = (await page()).events[0];
     expect(absent.hasThumbnail).toBe(false);
@@ -982,6 +982,7 @@ describe("RecentClips archive API", () => {
     const cached = await request(route);
     expect(await cached.json()).toEqual({ hasSei: false });
     expect(cached.headers.get("Server-Timing")).not.toContain("movie-read");
+    expect((await request(route + "?refresh=bad")).status).toBe(400);
     expect(extractTelemetryFromBuffer).toHaveBeenCalledTimes(2);
     camera.modifiedTime = "2026-10-02T11:00:00Z";
     expect((await request(`/api/events/SavedClips/${id}?refresh=1`)).status).toBe(200);

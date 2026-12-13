@@ -60,6 +60,16 @@ afterEach(() => {
 
 describe("FFmpeg movie input", () => {
   it("serves the probe, tail seek and rewind from two concurrent reads, preserving every byte", async () => {
+    const seen: Buffer[] = [];
+    stream.close();
+    stream = await openMovieStream({
+      url, sizeBytes: movie.length, headers: { Authorization: "test" },
+      observe: (prefix, trailer) => {
+        expect(trailer.equals(movie.subarray(tail))).toBe(true);
+        seen.push(Buffer.from(prefix));
+        return (chunk) => seen.push(Buffer.from(chunk));
+      },
+    });
     let first: ServerResponse | undefined;
     let last: ServerResponse | undefined;
     responder = (start, response) => {
@@ -86,7 +96,24 @@ describe("FFmpeg movie input", () => {
     const playing = expectRange(48);
     first!.end(movie.subarray(32768));
     await playing;
+    expect(Buffer.concat(seen).equals(movie)).toBe(true);
     expect(requests.sort((a, b) => a - b)).toEqual([0, tail]);
+  });
+
+  it("plays the entire movie when the optional observer fails", async () => {
+    stream.close();
+    let attempts = 0;
+    stream = await openMovieStream({
+      url, sizeBytes: movie.length, headers: { Authorization: "test" },
+      observe: () => { attempts++; throw new Error("Unusual layout"); },
+    });
+    responder = (start, res) => {
+      if (!start) setImmediate(() => reply(start, res));
+      else reply(start, res);
+    };
+    await expectRange(0);
+    expect(attempts).toBe(1);
+    expect(requests).toHaveLength(2);
   });
 
   it("forwards seeks outside the speculative window and after the rewind buffer is released", async () => {

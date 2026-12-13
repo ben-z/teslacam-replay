@@ -48,7 +48,7 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | Header bytes requested | 10,166,272 | 5,148,672 |
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
-| Lazy player JavaScript, gzip | 174.5 kB | 123.5 kB |
+| Lazy player JavaScript, gzip | 174.5 kB | 123.7 kB |
 | Initial library JavaScript, gzip | 74.1 kB | 80.4 kB |
 
 The library total includes a 6.5 kB startup module. It starts IndexedDB
@@ -178,8 +178,12 @@ network, device, cache ages and recording mix.
    request already in progress can exceed this margin. An empty camera
    can always request its next fragment.
 
-   Grid defaults to Standard. A viewer can choose Data saver for a slower
-   connection. It reuses the same playlist with relative chunk URLs under
+   Grid defaults to Standard. A viewer can choose Data saver from the
+   quality selector or directly from the Grid recovery message. Both
+   preserve position and playback intent. When changing quality during
+   playback, the first converted camera gives the others up to 2.5 seconds
+   to refill before starting the group. Normal playback can still start
+   immediately. Data saver reuses the same playlist with relative chunk URLs under
    `grid-v1`. FFmpeg encodes each requested local fragment at up to 512
    pixels wide and 18 fps, preserving timestamps and copying the audio.
    An x264 rate limit scales down for small fragments. A one-second
@@ -218,6 +222,15 @@ network, device, cache ages and recording mix.
    The same work queue implementation handles each resource independently.
    A pending driving data request leaves its queue when its last viewer
    disconnects. Event headers take priority over queued bulk Recent reads.
+5. Check for a second movie read when opening Driving data. On a revisioned
+   Front movie with a complete trailing index, the server collects small
+   H.264 SEI messages from the bytes already flowing to FFmpeg. It checks
+   the final byte count and trailer before publishing them and only decodes
+   the protobufs on demand. An interrupted stream or unsupported index
+   leaves playback alone. Driving data waits up to 2.5 seconds for an
+   eligible stream before reading the original itself. A single in-memory
+   cache covers at most 24 movie revisions and 65,536 frames, including
+   packets awaiting decoding. The original remains the fallback on eviction.
 
 ## Measure the deployed app with real recordings
 
@@ -245,7 +258,10 @@ cache hits for first fragments during this crossing. The test then checks
 the position after Refresh, records whether the active video retained its
 source and counts any new playlists. It opens Driving data and measures
 time until the panel shows a result, including any Drive movie read.
-Only timing, status, availability and transfer counts are reported.
+When that read was avoided, the test requests a fresh extraction with
+`refresh=1`. This check costs one full camera download from Drive.
+It compares the two complete JSON responses on the runner and reports
+only a numeric match flag, timings and status. No vehicle data is logged.
 It picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
 844 × 390. The Saved link should make zero archive requests. The bookmark
@@ -271,8 +287,11 @@ in a typical one-second fragment. Each Grid quality is tested at 1× and 2×.
 Data saver readiness includes the time to change the setting. Each run
 starts with an empty browser cache but shares the server cache, so the
 second Data saver run may reuse conversions. Both check the return to
-Focus within 250 ms of the paused position. The private deployment
-provides real camera files for these comparisons.
+Focus within 250 ms of the paused position. The last run tests Standard
+at 2×. If the cameras fall behind, another five seconds of playback
+measure the **Try Data saver** shortcut, including readiness and playhead
+advance while the streams switch. This runs last to avoid warming any
+of the preceding Data saver conversions.
 
 - **Library** measures navigation to the first enabled card. **Open**
   measures click to player shell, decoded frame and first presented frame.

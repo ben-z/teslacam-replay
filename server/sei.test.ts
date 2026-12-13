@@ -1,7 +1,9 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import path from "node:path";
 import protobuf from "protobufjs";
-import { extractTelemetryFromBuffer } from "./sei";
+import { extractTelemetryFromBuffer, type TelemetryPackets } from "./sei";
+import { collectTelemetry } from "./playback-telemetry";
+import { DrivingData } from "./driving-data";
 
 let metadata: protobuf.Type;
 
@@ -307,6 +309,16 @@ describe("Tesla vehicle data integrity", () => {
     expect(result?.frames.map((frame) => frame.frameSeqNo)).toEqual([1, 2, 3]);
   });
 
+  it("allows one partial movie tick of upward rounding without accepting a shorter presentation", async () => {
+    const source = movie([teslaFrame(1, 1)], [1024], { edits: true, timescale: 15360, movieTimescale: 1000 });
+    // A 66⅔ ms frame needs 67 whole ticks in a 1 kHz movie clock.
+    await expect(extractTelemetryFromBuffer(source)).rejects.toThrow("full-length identity edit");
+    writeTableValue(source, "elst", 8, 67);
+    expect((await extractTelemetryFromBuffer(source))?.frameTimesMs).toEqual([0]);
+    writeTableValue(source, "elst", 8, 68);
+    await expect(extractTelemetryFromBuffer(source)).rejects.toThrow("full-length identity edit");
+  });
+
   it("refuses an edit that would trim the last presented frame", async () => {
     const source = movie([teslaFrame(1, 1), teslaFrame(2, 2)], [40, 40], { edits: true, composition: [40, 60] });
     writeTableValue(source, "elst", 12, 40);
@@ -362,6 +374,22 @@ describe("Tesla vehicle data integrity", () => {
     expect(await extractTelemetryFromBuffer(movie([slice()], [40], {}))).toBeNull();
   });
 
+  it("reads multiple SEI messages after timing data and an extended field length", async () => {
+    const uuid = Buffer.concat([Buffer.alloc(15, 0x42), Buffer.from([0x69])]);
+    function message(frame: number) {
+      const payload = metadata.encode(metadata.create({ frameSeqNo: frame })).finish();
+      return Buffer.concat([Buffer.from([5, uuid.length + payload.length]), uuid, payload]);
+    }
+    const messages = Buffer.concat([
+      // Picture timing, then 256 bytes of unrelated extended-type data.
+      Buffer.from([1, 2, 0, 0, 0xff, 1, 0xff, 1]), Buffer.alloc(256, 0x41), message(3), message(4),
+    ]);
+    const sample = nal(Buffer.concat([Buffer.from([6]), escapeEmulationBytes(messages), Buffer.from([0x80])]));
+    const result = await extractTelemetryFromBuffer(movie([sample], [40], {}));
+    expect(result?.frames.map(({ frameSeqNo }) => frameSeqNo)).toEqual([3, 4]);
+    expect(result?.frameTimesMs).toEqual([0, 0]);
+  });
+
   it("distinguishes unrelated SEI from malformed Tesla telemetry", async () => {
     const unrelated = nal(Buffer.from([6, 5, 16, 0x41, 0x69, 0x80]));
     expect(await extractTelemetryFromBuffer(movie([unrelated], [40], {}))).toBeNull();
@@ -398,5 +426,119 @@ describe("Tesla vehicle data integrity", () => {
     await expect(extractTelemetryFromBuffer(movie([Buffer.from([0, 0])], [40], {}))).rejects.toThrow("Truncated H.264 video data length");
     const source = movie([teslaFrame(1, 1)], [40], {});
     await expect(extractTelemetryFromBuffer(source.subarray(0, source.length - 1))).rejects.toThrow("Invalid MP4 moov box size");
+  });
+});
+
+describe("collecting driving data while the camera streams", () => {
+  function source() {
+    const picture = nal(Buffer.concat([Buffer.from([0x65]), Buffer.alloc(5000)]));
+    return movie([
+      Buffer.concat([teslaFrame(1, 0), picture]),
+      Buffer.concat([teslaFrame(3, 3), teslaFrame(4, 4), picture]),
+      Buffer.concat([picture, teslaFrame(2, 2)]),
+    ], [40, 40, 40], { composition: [80, 120, 40], co64: true });
+  }
+
+  it.each([1, 17, 8192, 16000])("agrees with the full file across %d-byte network chunks", async (step) => {
+    const input = source();
+    const expected = await extractTelemetryFromBuffer(input);
+    expect(expected?.frames.map((f) => f.frameSeqNo)).toEqual([1, 2, 3, 4]);
+    const captured: TelemetryPackets[] = [];
+    const feed = collectTelemetry(input.length, (packets) => captured.push(packets))(input.subarray(0, 4096), input.subarray(-2048));
+    for (let at = 4096; at < input.length; at += step) feed(input.subarray(at, at + step));
+    expect(captured).toHaveLength(1);
+    input.fill(0);
+    expect(await captured[0].decode()).toEqual(expected);
+  });
+
+  it("never publishes a partial stream or a different trailer", () => {
+    const input = source();
+    const captured: TelemetryPackets[] = [];
+    const feed = collectTelemetry(input.length, (packets) => captured.push(packets))(input.subarray(0, 4096), Buffer.from(input.subarray(-2048)));
+    feed(input.subarray(4096, -1));
+    expect(captured).toHaveLength(0);
+    expect(() => feed(Buffer.from([input.at(-1)! ^ 1]))).toThrow("trailer changed");
+    expect(captured).toHaveLength(0);
+  });
+
+  function readerFor(input: Buffer) {
+    const file = { id: "movie", name: "front.mp4", url: "https://example.org/movie", modifiedTime: "2026-01-01T00:00:00Z" };
+    const fetchSource = vi.fn(async () => new Response(new Uint8Array(input)));
+    const reader = new DrivingData({
+      streamSource: (file) => ({ identity: file.id, headers: {}, url: file.url }), fetchSource,
+    });
+    return { file, fetchSource, reader };
+  }
+
+  it("does not reuse a result without a source revision", async () => {
+    const { file, fetchSource, reader } = readerFor(source());
+    const unknown = { ...file, modifiedTime: undefined };
+    const signal = new AbortController().signal;
+    await reader.read(unknown, signal);
+    await reader.read(unknown, signal);
+    expect(fetchSource).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one budget for pending packets and decoded results, and lets a source refresh win", async () => {
+    const input = source();
+    const replacement = movie([teslaFrame(50, 0)], [40], {});
+    const { file, fetchSource, reader } = readerFor(replacement);
+    const signal = new AbortController().signal;
+    const start = (key: string) => reader.observe(key, input.length)!(input.subarray(0, 4096), input.subarray(-2048), signal);
+    const first = start(file.id);
+    const late = start(file.id);
+    first(input.subarray(4096));
+    const result = await reader.read(file, signal);
+    expect(result).toEqual({ hasSei: true, ...await extractTelemetryFromBuffer(input) });
+    expect(reader.observe(file.id, input.length)).toBeUndefined();
+    expect(fetchSource).not.toHaveBeenCalled();
+    const fresh = await reader.read(file, signal, true);
+    expect(fresh).toEqual({ hasSei: true, ...await extractTelemetryFromBuffer(replacement) });
+    late(input.subarray(4096));
+    expect(await reader.read(file, signal)).toEqual(fresh);
+    expect(fetchSource).toHaveBeenCalledOnce();
+    for (let i = 0; i < 24; i++) start(String(i))(input.subarray(4096));
+    await reader.read(file, signal);
+    expect(fetchSource).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses a finishing movie and releases cancelled viewers without a second read", async () => {
+    const input = source();
+    const { file, fetchSource, reader } = readerFor(input);
+    const controller = new AbortController();
+    const feed = reader.observe(file.id, input.length)!(input.subarray(0, 4096), input.subarray(-2048), controller.signal);
+    const viewer = new AbortController();
+    const stopped = reader.read(file, viewer.signal);
+    const playing = reader.read(file, new AbortController().signal);
+    viewer.abort();
+    await expect(stopped).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchSource).not.toHaveBeenCalled();
+    feed(input.subarray(4096));
+    expect(await playing).toEqual({ hasSei: true, ...await extractTelemetryFromBuffer(input) });
+    expect(fetchSource).not.toHaveBeenCalled();
+  });
+
+  it.each(["close", "changed trailer"])("falls back immediately on %s during a pending read", async (reason) => {
+    const input = source();
+    const { file, fetchSource, reader } = readerFor(input);
+    const controller = new AbortController();
+    const feed = reader.observe(file.id, input.length)!(input.subarray(0, 4096), input.subarray(-2048), controller.signal);
+    const pending = reader.read(file, new AbortController().signal);
+    if (reason === "close") controller.abort();
+    else {
+      const bytes = Buffer.from(input.subarray(4096));
+      bytes[bytes.length - 1] ^= 1;
+      expect(() => feed(bytes)).toThrow("trailer changed");
+    }
+    await vi.waitFor(() => expect(fetchSource).toHaveBeenCalledOnce());
+    expect(await pending).toEqual({ hasSei: true, ...await extractTelemetryFromBuffer(input) });
+  });
+
+  it("requires a complete trailing movie index and checks declared sample counts", async () => {
+    const input = source();
+    const start = collectTelemetry(input.length, () => { throw new Error("Unexpected publish"); });
+    expect(() => start(input.subarray(0, 4096), input.subarray(-16))).toThrow("outside");
+    writeTableValue(input, "stsz", 8, 0xffffffff);
+    await expect(extractTelemetryFromBuffer(input)).rejects.toThrow("sample count");
   });
 });

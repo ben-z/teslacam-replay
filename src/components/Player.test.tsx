@@ -296,7 +296,7 @@ describe("media clock synchronization", () => {
     expect(container.querySelector('[aria-label="Pause"]')).not.toBeNull();
   });
 
-  it("shows a bounded grid recovery, respects Pause and lets the user retry the selected speed", async () => {
+  it.each(["Retry 2×", "Try Data saver", "slow camera", "pause"])("preserves playback intent during Grid recovery (%s)", async (scenario) => {
     vi.useFakeTimers();
     runtime.native = true;
     vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
@@ -336,11 +336,46 @@ describe("media clock synchronization", () => {
     expect(videos.every((video) => !video.paused && video.playbackRate === 1)).toBe(true);
     expect(container.querySelector(".player-sync-status")?.textContent).toContain("1×");
     expect(speed.value).toBe("2");
-    await act(async () => container.querySelector<HTMLButtonElement>(".player-sync-status button")!.click());
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".player-sync-status button")];
+    const action = scenario === "Retry 2×" ? scenario : "Try Data saver";
+    const moment = position();
+    await act(async () => buttons.find((button) => button.textContent === action)!.click());
+    if (action === "Try Data saver") {
+      const quality = container.querySelector<HTMLSelectElement>('[aria-label="Grid quality"]')!;
+      expect(document.activeElement).toBe(quality);
+      expect(quality.value).toBe("preview");
+      expect(sessionStorage.getItem("teslacam-grid-quality")).toBe("preview");
+      expect(position()).toBe(moment);
+      expect(videos.every((video) => video.src.includes("/grid-v1/"))).toBe(true);
+      Object.defineProperty(videos[1], "readyState", { configurable: true, value: 0 });
+      await act(async () => { videos[0].dispatchEvent(new Event("canplay")); });
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(videos.every((video) => video.paused)).toBe(true);
+      expect(position()).toBe(moment);
+      if (scenario === "pause") {
+        await act(async () => play.click());
+        act(() => vi.advanceTimersByTime(2_000));
+        expect(videos.every((video) => video.paused)).toBe(true);
+        expect(play.ariaLabel).toBe("Play");
+        return;
+      }
+      if (scenario === "slow camera") {
+        act(() => vi.advanceTimersByTime(1_500));
+        expect(videos[0].paused).toBe(false);
+        return;
+      }
+      Object.defineProperty(videos[1], "readyState", { configurable: true, get: () => ready ? 4 : 2 });
+      await act(async () => { videos[1].dispatchEvent(new Event("canplay")); });
+      expect(videos.every((video) => !video.paused)).toBe(true);
+      expect(container.querySelector('[aria-label="Pause"]')).not.toBeNull();
+    }
     expect(videos.every((video) => video.playbackRate === 2)).toBe(true);
     expect(container.querySelector(".player-sync-status")).toBeNull();
     ready = false;
     act(() => vi.advanceTimersByTime(200));
+    if (action === "Try Data saver") {
+      expect(container.querySelector(".player-sync-status")?.textContent).not.toContain(action);
+    }
     await act(async () => play.click());
     ready = true;
     act(() => vi.advanceTimersByTime(2500));

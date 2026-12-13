@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 // Exercise the real Drive client, MP4 clock reader and FFmpeg paths without
 // needing Drive credentials or shipping recordings with the test.
-export async function startDrive(directory, { minutes = 0, latency = 0, previews = 0, videoSize = "320x180" } = {}) {
+export async function startDrive(directory, { minutes = 0, latency = 0, previews = 0, videoSize = "320x180", telemetry = false } = {}) {
   const movie = join(directory, "test.mp4");
   execFileSync("ffmpeg", [
     "-loglevel", "error", "-f", "lavfi", "-i", `testsrc2=size=${videoSize}:rate=12`,
@@ -19,6 +19,15 @@ export async function startDrive(directory, { minutes = 0, latency = 0, previews
   const video = await readFile(movie);
   const header = video.indexOf("mvhd");
   assert(header > 0 && video[header + 4] === 0, "expected an MP4 version 0 movie header");
+  let recorded;
+  if (telemetry) {
+    // FFmpeg adds an unregistered H.264 message at each keyframe. Its UUID
+    // is the Tesla marker. H and the terminating zero encode brake=false.
+    const output = join(directory, "with-driving-data.mp4");
+    execFileSync("ffmpeg", ["-loglevel", "error", "-i", movie, "-c", "copy",
+      "-bsf:v", "h264_metadata=sei_user_data=42424242-4242-4242-4242-424242424269+H", output]);
+    recorded = await readFile(output);
+  }
   const byPath = new Map();
   const children = new Map();
   const files = new Map();
@@ -70,7 +79,10 @@ export async function startDrive(directory, { minutes = 0, latency = 0, previews
     for (let i = 0; i < minutes; i++) {
       const time = Date.UTC(2026, 10, 15, 0, i);
       const stamp = new Date(time).toISOString().slice(0, 19).replace("T", "_").replaceAll(":", "-");
-      for (const angle of cameras) add(folder + "/" + stamp + "-" + angle + ".mp4", video, time);
+      for (const angle of cameras) {
+        const source = i === 0 && angle === "front" && recorded ? recorded : video;
+        add(folder + "/" + stamp + "-" + angle + ".mp4", source, time);
+      }
     }
   }
 
@@ -104,7 +116,7 @@ export async function startDrive(directory, { minutes = 0, latency = 0, previews
     // Share one MP4 across all angles and clips. Only the four creation
     // time bytes vary, even when a range intersects part of that field.
     let bytes = body.subarray(start, end + 1);
-    const position = header + 8;
+    const position = (body === recorded ? body.indexOf("mvhd") : header) + 8;
     if (entry.created && start < position + 4 && end >= position) {
       bytes = Buffer.from(bytes);
       const clock = Buffer.alloc(4);
