@@ -111,9 +111,11 @@ keep this endpoint behind the app's usual access controls. Remove
 
 Before applying the manifest, the workflow checks whether an existing
 private Ingress has the configured host and a valid Tailscale address.
-If it does, the runner tries to reach that gateway over HTTPS. The first
-HTTP response establishes a baseline, even if an old release is unhealthy.
-After 30 transport failures a warning allows recovery to continue.
+If so, the runner waits for an HTTP 200 from the version endpoint and
+records the desired, ready, available and updated replica counts before
+and after this check. It reports the first non-200 status, timeouts and
+other errors separately. After 60 samples or 30 transport failures, a
+warning allows the update to proceed in case it can restore service.
 
 During rollout, the workflow samples the version endpoint over separate
 TLS connections to the validated private IP. A warning distinguishes
@@ -121,6 +123,15 @@ failed transfers from non-200 responses. The samples have no retries.
 Rollout errors and the final verification gates still fail the deployment.
 One runner's connectivity alone cannot establish continuous availability
 or an outage for other viewers.
+
+To check the route independently, dispatch **Build and Deploy** on
+`main` with only `verify_only` selected. This uses the existing deployment
+role without building images or applying anything. The job compares
+replica readiness before and after 30 private HTTPS samples and fails if
+any sample cannot read the version endpoint. It also reports aggregate
+counts of relevant Kubernetes pod events still retained in the namespace.
+Those counts can include previous pods. They do not establish an outage
+time or cause on their own.
 
 For rollback, dispatch the current `main` workflow with the previously deployed
 immutable images and application SHA. This uses the current routing and

@@ -6,6 +6,10 @@ on:
     types: [completed]
   workflow_dispatch:
     inputs:
+      verify_only:
+        description: Compare private HTTPS and Kubernetes readiness without building or deploying
+        type: boolean
+        default: false
       rollback_app_image:
         description: Previously deployed app image digest
         type: string
@@ -32,7 +36,7 @@ env:
 jobs:
   prepare:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && !inputs.verify_only) ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -268,8 +272,10 @@ jobs:
   deploy:
     needs: [prepare, publish-app, publish-gdrive]
     if: >-
-      !cancelled() && needs.prepare.result == 'success' &&
-      needs.publish-app.result == 'success' && needs.publish-gdrive.result == 'success'
+      !cancelled() &&
+      ((needs.prepare.result == 'success' &&
+        needs.publish-app.result == 'success' && needs.publish-gdrive.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.verify_only))
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -317,7 +323,13 @@ jobs:
           cluster-name: ${{ vars.AZURE_AKS_CLUSTER_NAME }}
           admin: false
           use-kubelogin: true
-      - env:
+      - name: Check private service without a deployment
+        if: inputs.verify_only
+        env:
+          TESLACAM_URL: ${{ vars.TESLACAM_URL }}
+        run: bash deploy/check-availability.sh
+      - if: ${{ !inputs.verify_only }}
+        env:
           APP_IMAGE: ${{ needs.publish-app.outputs.image }}
           GDRIVE_IMAGE: ${{ needs.publish-gdrive.outputs.image }}
           SOURCE_SHA: ${{ needs.prepare.outputs.sha }}

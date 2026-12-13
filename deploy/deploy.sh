@@ -87,7 +87,9 @@ fi
 task_hostname="${TESLACAM_URL#https://}"
 task_existing_ingress="$(kubectl -n "$APP_NAMESPACE" get "ingress/$APP_INGRESS" --ignore-not-found -o json)"
 if task_existing_ip="$(private_ingress_ip "$task_hostname" <<<"$task_existing_ingress")"; then
+  private_readiness "$APP_NAMESPACE" "$APP_NAME"
   private_baseline "$TESLACAM_URL" "$task_existing_ip"
+  private_readiness "$APP_NAMESPACE" "$APP_NAME"
 else
   echo "No matching private Ingress address for a pre-rollout baseline."
 fi

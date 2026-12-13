@@ -543,6 +543,47 @@ describe("camera stream lifetime", () => {
     expect(grid.every((hls) => hls.config.progressive === false)).toBe(true);
   });
 
+  it("carries the decoded position across camera and quality changes between sync ticks", async () => {
+    vi.useFakeTimers();
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 5);
+    const ready = async (camera: HlsDouble) => {
+      Object.defineProperties(camera.video!, {
+        readyState: { configurable: true, value: 4 },
+        paused: { configurable: true, value: false },
+      });
+      await act(async () => {
+        camera.complete(60);
+        camera.video!.dispatchEvent(new Event("canplay"));
+        camera.buffered();
+      });
+    };
+    await ready(instances[0]);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!.click());
+    instances[0].video!.currentTime = 5.31;
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "2" })); });
+    const next = instances.at(-1)!;
+    expect(next.video!.currentTime).toBeCloseTo(5.31);
+    await ready(next);
+    next.video!.currentTime = 5.54;
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    const grid = instances.filter((camera) => !camera.destroyed);
+    expect(grid).toHaveLength(2);
+    for (const camera of grid) {
+      expect(camera.video!.currentTime).toBeCloseTo(5.54);
+      await ready(camera);
+      camera.video!.currentTime = 5.92;
+    }
+    const quality = container.querySelector<HTMLSelectElement>('[aria-label="Grid quality"]')!;
+    await act(async () => {
+      quality.value = "preview";
+      quality.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    for (const camera of instances.filter((camera) => !camera.destroyed)) {
+      expect(camera.url).toContain("/grid-v1/");
+      expect(camera.video!.currentTime).toBeCloseTo(5.92);
+    }
+  });
+
   it("does not rewind a playing camera when the rest of its first fragment arrives", async () => {
     vi.useFakeTimers();
     await open(recording(["2026-10-21_20-00-00"], ["front"]), 0);

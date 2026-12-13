@@ -35,18 +35,29 @@ private_status() {
   fi
 }
 
+private_readiness() {
+  kubectl -n "$1" get "deployment/$2" --ignore-not-found -o json |
+    jq -r '"Kubernetes replicas: desired=\(.spec.replicas // 0) ready=\(.status.readyReplicas // 0) available=\(.status.availableReplicas // 0) updated=\(.status.updatedReplicas // 0)"'
+}
+
 private_baseline() {
-  local origin="$1" address="$2" status misses=0
-  for _ in {1..30}; do
+  local origin="$1" address="$2" status misses=0 errors=0
+  for _ in {1..60}; do
     status="$(private_status "$origin" "$address")"
-    if [[ "$status" != 000 ]]; then
-      echo "Private HTTPS before rollout: HTTP $status after $misses transport failures."
+    if [[ "$status" == 200 ]]; then
+      echo "Private HTTPS before rollout: HTTP 200 after $misses transport failures and $errors HTTP errors."
       return
     fi
-    misses=$((misses + 1))
+    if ((misses + errors == 0)); then echo "Initial private HTTPS status: $status."; fi
+    if [[ "$status" == 000 ]]; then
+      misses=$((misses + 1))
+      if ((misses >= 30)); then break; fi
+    else
+      errors=$((errors + 1))
+    fi
     sleep 1
   done
-  # An old release may itself need replacement. Keep final verification
-  # mandatory even when we could not establish an availability baseline.
-  echo "::warning::No HTTPS response before rollout after $misses transport failures."
+  # An unhealthy release may need to be replaced. Final verification
+  # remains mandatory even without a healthy baseline.
+  echo "::warning::No healthy baseline after $misses transport failures and $errors HTTP errors."
 }

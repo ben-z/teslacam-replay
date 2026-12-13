@@ -706,6 +706,19 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     if (index >= 0 && index < offsets.length - 1) seekTo(offsets[index]);
   }
 
+  // The decoder can be several frames ahead of the last sync tick.
+  // Sample it while the old camera and its source are still attached.
+  function selectView(next: Layout, camera?: CameraAngle) {
+    currentPosition();
+    if (camera) setFocusCamera(camera);
+    setLayout(next);
+  }
+
+  function changeQuality(value: boolean) {
+    currentPosition();
+    setSaveData(value);
+  }
+
   function handleShortcut(event: KeyboardEvent) {
     const key = event.key;
     if (key === "Escape") {
@@ -725,14 +738,11 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       if (event.shiftKey) stepSegment(direction);
       else seekTo(live.current.displayTime + direction * RECORDING_NAVIGATION.seekStepSec);
     } else if (!event.repeat) {
-      if (key === "f") setLayout((current) => current === "focus" ? "grid" : "focus");
+      if (key === "f") selectView(layout === "focus" ? "grid" : "focus");
       if (key === "m") toggleMute();
       if (key === "t") setShowTelemetry((current) => !current);
       const camera = /^[1-6]$/.test(key) && allEventCameras[Number(key) - 1];
-      if (camera) {
-        setFocusCamera(camera);
-        setLayout("focus");
-      }
+      if (camera) selectView("focus", camera);
     }
   }
 
@@ -841,7 +851,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
             {(["grid", "focus"] as const).map((l) => (
               <button
                 key={l}
-                onClick={() => setLayout(l)}
+                onClick={() => selectView(l)}
                 className={`player-layout-btn ${layout === l ? "active" : ""}`}
                 aria-pressed={layout === l}
               >
@@ -872,13 +882,13 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       {allEventCameras.length > 0 && layout === "focus" && (
         <label className="player-camera-picker">
           <span>Camera</span>
-          <select className="player-camera-select" aria-label="Focused camera" value={focusCamera} onChange={(e) => setFocusCamera(e.target.value as CameraAngle)}>
+          <select className="player-camera-select" aria-label="Focused camera" value={focusCamera} onChange={(e) => selectView("focus", e.target.value as CameraAngle)}>
             {allEventCameras.map((camera) => <option key={camera} value={camera}>{CAMERA_LABELS[camera]}</option>)}
           </select>
         </label>
       )}
       {allEventCameras.length > 0 && layout === "grid" && (
-        <GridQuality ref={qualityControl} preview={preview} onChange={setSaveData} />
+        <GridQuality ref={qualityControl} preview={preview} onChange={changeQuality} />
       )}
       <PlayerShortcuts available={allEventCameras.length > 0} onKey={handleShortcut} />
     </header>
@@ -962,8 +972,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
               {layout === "grid" && isActive ? (
                 <button type="button" className="player-focus-cell" aria-label={`Focus ${CAMERA_LABELS[cam]} camera`}
                   onClick={() => {
-                    setFocusCamera(cam);
-                    setLayout("focus");
+                    selectView("focus", cam);
                     recordingTitleRef.current?.focus({ preventScroll: true });
                   }}>
                   <span className="player-cam-label">{CAMERA_LABELS[cam]}</span>
@@ -999,7 +1008,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
             {!preview && (
               <button type="button" title="Lower Grid resolution to reduce data use and decoding load. Focus keeps standard quality."
                 onClick={() => {
-                  setSaveData(true);
+                  changeQuality(true);
                   qualityControl.current?.focus({ preventScroll: true });
                 }}>Try Data saver</button>
             )}
@@ -1015,7 +1024,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
         <div className="player-camera-strip" role="group" aria-label="Camera angles">
           {allEventCameras.map((camera) => (
             <button type="button" key={camera} aria-pressed={focusCamera === camera}
-              disabled={!activeCameras.includes(camera)} onClick={() => setFocusCamera(camera)}>
+              disabled={!activeCameras.includes(camera)} onClick={() => selectView("focus", camera)}>
               <Icon name={camera === focusCamera ? "check" : "video"} size={15} />{CAMERA_LABELS[camera]}
             </button>
           ))}

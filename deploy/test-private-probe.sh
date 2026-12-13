@@ -34,7 +34,29 @@ exit_code=0
 response=503
 [[ "$(private_status "$origin" "$ip")" == 503 ]]
 sleep() { :; }
-[[ "$(private_baseline "$origin" "$ip")" == *"HTTP 503 after 0 transport failures." ]]
+[[ "$(private_baseline "$origin" "$ip")" == *"::warning::"*'0 transport failures and 60 HTTP errors.' ]]
 exit_code=28
-[[ "$(private_baseline "$origin" "$ip")" == "::warning::"* ]]
+[[ "$(private_baseline "$origin" "$ip")" == *"::warning::"*'30 transport failures and 0 HTTP errors.' ]]
+sleep() { response=200; }
+exit_code=0
+[[ "$(private_baseline "$origin" "$ip")" == *'HTTP 200 after 0 transport failures and 1 HTTP errors.' ]]
+
+# Exercise the read-only workflow with stubbed cluster and network calls.
+kubectl() {
+  case "$*" in
+    *'get ingress/'*) echo "$ingress" ;;
+    *'get deployment/'*) echo '{"spec":{"replicas":1},"status":{"readyReplicas":1}}' ;;
+    *'get events'*) echo '{"items":[{"involvedObject":{"kind":"Pod","name":"teslacam-replay-private"},"reason":"Evicted","count":2,"message":"private-payload"}]}' ;;
+    *) return 1 ;;
+  esac
+}
+sleep() { :; }
+TESLACAM_URL="$origin"
+response=200
+result="$(source ./check-availability.sh)"
+[[ "$result" == *"desired=1 ready=1"* && "$result" == *"evicted=2"* && "$result" == *"ok=30"* ]]
+[[ "$result" != *"private-payload"* && "$result" != *"teslacam-replay-private"* ]]
+response=404
+if result="$(source ./check-availability.sh)"; then exit 1; fi
+[[ "$result" == *"missing=30"* ]]
 echo "Passed private endpoint checks."
