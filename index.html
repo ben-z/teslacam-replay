@@ -11,15 +11,13 @@
       // This must work even when a rollout removed the main script.
       // Recheck only on a failed load and never execute the fetched HTML.
       (() => {
-        // Empty profiles can ask for a preview during the script download.
-        // The startup module takes ownership and closes this window.
+        // No saved day yet. Start one preview while the modules download.
+        // The flag contains no archive data. The viewer still checks IndexedDB.
         if (!location.hash) {
           try {
-            const start = window.replayStartup = {};
-            indexedDB.databases?.().then(dbs => {
-              if (dbs.length || location.hash || window.replayStartup !== start) return;
-              start.preview = fetch("/api/archive", { cache: "no-store" }).catch(() => null);
-            }).catch(() => {});
+            if (!localStorage.getItem("replay:cached-days")) {
+              window.replayPreview = fetch("/api/archive", { cache: "no-store" }).catch(() => null);
+            }
           } catch { /* Storage can be blocked. */ }
         }
 

@@ -13,6 +13,17 @@ const DATABASE_VERSION = 2;
 const CATALOG_STORE = "catalogs";
 const DAY_STORE = "days";
 
+// An asynchronous database check can finish after the scripts and first
+// render. The HTML can skip its early fetch once a real day has been saved.
+// Missing or stale hints never control restoration or validation.
+let noted = false;
+function noteSavedDay() {
+  if (noted) return;
+  noted = true;
+  try { localStorage.setItem("replay:cached-days", "1"); }
+  catch { /* IndexedDB can still work without local storage. */ }
+}
+
 function cacheError(message: string, cause: unknown): Error {
   return new Error(`Recording cache ${message}`, { cause });
 }
@@ -133,6 +144,7 @@ export async function readRecordingCache(showLatest?: (saved: SavedArchive) => v
       }
     };
     if (newest.length) await load(newest);
+    if (days.length) noteSavedDay();
     if (history.length && days.length) showLatest?.({ catalogs, days: [...days] });
     for (let i = 0; i < history.length; i += RESTORE_BATCH) {
       await load(history.slice(i, i + RESTORE_BATCH));
@@ -165,4 +177,5 @@ export async function writeArchiveDay(day: ArchiveDay): Promise<void> {
   await transaction<void>([DAY_STORE], "readwrite", (transaction) => {
     transaction.objectStore(DAY_STORE).put(day);
   });
+  noteSavedDay();
 }

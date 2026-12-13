@@ -60,7 +60,7 @@ try {
     await gate;
     await route.continue();
   }, { times: 1 });
-  // A profile with no databases can fetch its preview before either
+  // A profile with no saved days can fetch its preview before either
   // module is ready. Releasing startup hands it the single response.
   let releaseStartup;
   const startupGate = new Promise(resolve => { releaseStartup = resolve; });
@@ -85,7 +85,7 @@ try {
   }
   await page.waitForLoadState();
   assert.equal(requests.filter(path => path === "/api/archive").length, 1, "Reuse one startup preview");
-  assert(await page.evaluate(() => !("replayStartup" in window)), "Release the early response");
+  assert(await page.evaluate(() => !("replayPreview" in window)), "Release the early response");
   await page.addScriptTag({ content: axe.source });
   const card = button(/^Open Saved recording/);
   try {
@@ -436,22 +436,55 @@ try {
   await other.getByText("Couldn’t check for changes").waitFor({ state: "hidden" });
   assert(await other.locator("video").first().evaluate((video) => video.currentTime >= 0.5));
   await other.close();
-  // Privacy settings can disable even the indexedDB getter. Catalogs
-  // and server previews must work independently of this optimization.
-  const blocked = await browser.newPage();
+  // A saved day skips the inline preview, even when startup is slow.
+  // Losing the hint alone must not keep an existing cache from restoring it.
+  const returning = await browser.newPage();
   try {
-    blocked.on("pageerror", error => errors.push(error.message));
-    await blocked.addInitScript(() => {
-      Object.defineProperty(window, "indexedDB", { get() { throw new DOMException("Blocked", "SecurityError"); } });
-    });
-    let previews = 0;
-    blocked.on("request", request => { if (request.url() === origin + "/api/archive") previews++; });
-    await blocked.route(dateLists, () => {});
-    await blocked.goto(origin);
-    await blocked.getByRole("button", { name: /^Open Saved recording/ }).first().waitFor();
-    assert.equal(previews, 1, "Preview should work with IndexedDB disabled");
+    returning.on("pageerror", error => errors.push(error.message));
+    await returning.goto(origin);
+    const waitForDay = () => returning.waitForFunction(() => localStorage.getItem("replay:cached-days") === "1");
+    await waitForDay();
+    let resume;
+    const held = new Promise(resolve => { resume = resolve; });
+    await returning.route(startupScript, async route => {
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    await returning.route(dateLists, () => {});
+    try {
+      await Promise.all([returning.waitForRequest(startupScript), returning.reload({ waitUntil: "commit" })]);
+      await returning.locator(".app-starting").waitFor();
+      assert(await returning.evaluate(() => !("replayPreview" in window)), "Skip the early preview on return");
+    } finally {
+      resume();
+    }
+    await returning.locator(".browse-card-open").first().waitFor();
+    await returning.evaluate(() => localStorage.removeItem("replay:cached-days"));
+    await Promise.all([returning.waitForRequest(origin + "/api/archive"), returning.reload()]);
+    await waitForDay();
   } finally {
-    await blocked.close();
+    await returning.close();
+  }
+  // A stale hint or blocked storage should still allow one server preview.
+  for (const stale of [false, true]) {
+    const blocked = await browser.newPage();
+    try {
+      blocked.on("pageerror", error => errors.push(error.message));
+      await blocked.addInitScript((stale) => {
+        const denied = { get() { throw new DOMException("Blocked", "SecurityError"); } };
+        Object.defineProperty(window, "indexedDB", denied);
+        if (stale) localStorage.setItem("replay:cached-days", "1");
+        else Object.defineProperty(window, "localStorage", denied);
+      }, stale);
+      let previews = 0;
+      blocked.on("request", request => { if (request.url() === origin + "/api/archive") previews++; });
+      await blocked.route(dateLists, () => {});
+      await blocked.goto(origin);
+      await blocked.getByRole("button", { name: /^Open Saved recording/ }).first().waitFor();
+      assert.equal(previews, 1, "Preview should work with IndexedDB disabled");
+    } finally {
+      await blocked.close();
+    }
   }
   await checkViewerUpdate(browser, origin);
   assert.deepEqual(errors, []);
