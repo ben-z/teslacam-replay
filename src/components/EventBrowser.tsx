@@ -120,6 +120,12 @@ export const EventBrowser = memo(function EventBrowser({
 
   function changeDate(value: string) {
     onPreparePlayer?.();
+    // The week may already be loading this date at background priority.
+    const selection = { type: "RecentClips" as const, date: value };
+    const key = archiveDayKey(selection);
+    if (value && sources.includes(selection.type) && archive.pending.has(key) && !archive.days[key]) {
+      onLoadDays([selection], false);
+    }
     if (view === "timeline") {
       setTimelineEnd(value);
       setTimelineFromDate(undefined);

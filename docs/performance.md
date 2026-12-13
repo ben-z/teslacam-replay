@@ -360,6 +360,14 @@ date and skips gaps. The browser reads only the chosen historical date
 before opening its week. `timeline-anchor` measures time to that card.
 A skipped or empty date has no recording to open.
 
+The optional **second_viewer** switch (`REPLAY_SECOND_VIEWER=true`)
+uses another phone profile to select the last pending Recent date while
+the first viewer loads a week. `timeline-selected` reports time to a
+usable card, click to first frame, queue sizes at selection and display,
+and any extra listing or header reads in the selected response. It skips
+the comparison if fewer than two dates are still waiting. This mode
+changes scheduling, so keep it off for single-viewer comparisons.
+
 The browser opens the first listed recording as soon as possible, returns to the library and
 checks for errors and horizontal overflow. `timeline-open` measures time
 from selecting Timeline to clicking the recording, whether scans were
@@ -423,6 +431,16 @@ date keep their place. Idle slots can serve other dates while a listing
 arrives. An active download always finishes, and a second reader can
 join an existing scan. Date ordering affects neither the returned
 events nor the eligibility of a cached clock.
+
+Choosing a pending Recent date from the calendar reissues that one
+background request as a foreground read. If it was still in the browser
+queue, only the foreground request reaches the server. If the server
+already started the scan, it keeps working even when the first connection
+closes. The foreground request joins it and promotes queued and future
+camera reads for that date. Another viewer who chooses the same date
+can promote it too. Once a response begins, the browser finishes reading
+that body without interruption. A visible preview can continue its
+conditional check in the background.
 
 Each date uses one queue across all Drive pages. A date can have up to
 256 active workers, including those waiting for a slot in the shared

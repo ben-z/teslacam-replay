@@ -107,6 +107,8 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
     const reuse = catalog && catalog.token === token && Date.now() < catalog.started + CATALOG_REUSE_MS && catalog.byDay.has(date);
     const known = reuse ? catalog : undefined;
     const validator = isDayETag(previous) ? previous : undefined;
+    // Upgrade even when this exact request joins an existing scan.
+    if (type === "RecentClips" && !background) recentArchive.prioritize(date);
     return pendingDays.run(`${type}/${date}/${known?.token ?? ""}/${validator ?? ""}`,
       () => type === "RecentClips"
         ? recentArchive.snapshot(date, { folder: known?.byDay.get(date)?.[0], previous: validator, background })

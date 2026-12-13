@@ -363,6 +363,29 @@ describe("independent archive resources", () => {
     expect(writeArchiveDay).toHaveBeenCalledExactlyOnceWith(confirmed);
   });
 
+  it("promotes one selected date without starting another library request or writing twice", async () => {
+    const days = [...dates, "2026-11-02"].map((date) => ({ type, date } as const));
+    vi.mocked(fetchArchiveCatalog).mockResolvedValue({ type, dates: days.map((day) => day.date) });
+    const archive = new RecordingArchive();
+    await archive.loadCatalog(type);
+    const gate = deferred<void>();
+    vi.mocked(fetchArchiveDay).mockImplementation(async (key) => {
+      await gate.promise;
+      return day(key.type, key.date, "Checked");
+    });
+    const week = archive.loadDays(days, false);
+    const target = days.at(-1)!;
+    const selected = archive.loadDays([target], false);
+    expect(vi.mocked(fetchArchiveDay).mock.calls.map(([, request]) => request?.promote?.aborted))
+      .toEqual([false, false, false, true]);
+    expect(archive.getSnapshot().pending.size).toBe(4);
+    gate.resolve();
+    await Promise.all([selected, week]);
+    expect(writeArchiveDay).toHaveBeenCalledTimes(4);
+    expect(archive.getSnapshot().pending.size).toBe(0);
+    expect(archive.getSnapshot().errors).toEqual({});
+  });
+
   it("puts large day batches behind player requests, including on refresh", async () => {
     const dates = ["2026-11-05", "2026-11-04", "2026-11-03", "2026-11-02"];
     const days = dates.map((date) => ({ type, date } as const));

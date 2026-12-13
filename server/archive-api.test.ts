@@ -205,6 +205,42 @@ it("orders background date reads by request and gives individual dates priority"
   }
 });
 
+it("promotes an active day for another viewer without repeating its scan", async () => {
+  const date = "2026-10-04";
+  provider.add(`RecentClips/${date}`, true);
+  const front = provider.add(`RecentClips/${date}/${date}_10-00-00-front.mp4`);
+  await start();
+  const { GDriveLiteClient } = await import("./gdrive-lite.js");
+  let finish!: () => void;
+  const hold = new Promise<void>((resolve) => { finish = resolve; });
+  const clocks = vi.spyOn(GDriveLiteClient.prototype, "captureTime").mockImplementationOnce(async () => {
+    await hold;
+    return provider.captureTimes.get(front.id)!;
+  });
+  try {
+    const path = `/api/archive/RecentClips/${date}`;
+    const background = request(path + "?batch=1");
+    await vi.waitFor(() => expect(clocks).toHaveBeenCalledOnce());
+    const order = clocks.mock.calls[0][1];
+    expect(order).toMatchObject({ priority: 2 });
+    const selected = request(path);
+    await vi.waitFor(() => expect(order).toMatchObject({ priority: 1 }));
+    finish();
+    const [week, day] = await Promise.all([background, selected]);
+    expect(day.status).toBe(200);
+    expect(await week.json()).toEqual(await day.json());
+    expect(clocks).toHaveBeenCalledOnce();
+
+    // A later request on the same date starts at normal batch priority.
+    front.modifiedTime = "2026-11-04T01:00:00Z";
+    expect((await request(path + "?batch=1")).status).toBe(200);
+    expect(clocks.mock.calls.at(-1)![1]).toMatchObject({ priority: 3 });
+  } finally {
+    finish();
+    clocks.mockRestore();
+  }
+});
+
 describe("conditional archive days", () => {
   const date = "2026-10-02";
   const id = date + "_10-00-00";

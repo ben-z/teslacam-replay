@@ -57,6 +57,8 @@ interface DayRequest {
   previous?: ArchiveDay;
   showPreview?: (day: ArchiveDay) => void;
   priority?: RequestPriority;
+  /** Only applies before response headers. A selected day can bypass the batch. */
+  promote?: AbortSignal;
 }
 
 // Leave one of the usual six HTTP/1 connections free for an interactive
@@ -68,7 +70,7 @@ async function requestDay(url: string, init: RequestInit) {
     : undefined;
   if (!navigation?.nextHopProtocol?.startsWith("http/1.")) return fetch(url, init);
 
-  const release = await backgroundDays.acquire();
+  const release = await backgroundDays.acquire({ signal: init.signal ?? undefined });
   try {
     return await fetch(url, init);
   } finally {
@@ -80,7 +82,7 @@ async function requestDay(url: string, init: RequestInit) {
 
 export async function fetchArchiveDay(
   key: ArchiveDayKey,
-  { previous, showPreview, priority }: DayRequest = {},
+  { previous, showPreview, priority, promote }: DayRequest = {},
 ): Promise<ArchiveDay> {
   const { type, date } = key;
   const token = catalogTokens.get(type);
@@ -90,11 +92,28 @@ export async function fetchArchiveDay(
   if (type === "RecentClips" && priority === "low") params.set("batch", "1");
   const query = params.toString();
   const validator = previous?.type === type && previous.date === date && isDayETag(previous.etag) ? previous.etag : undefined;
-  const res = await requestDay(`${API_BASE}/archive/${type}/${date}${query && "?" + query}`, {
-    cache: "no-store",
-    priority,
-    ...(validator && { headers: { "If-None-Match": validator } }),
-  });
+  // A background GET may be queued in either the browser or the server.
+  // Stop listening for promotion at headers so it cannot abort a response
+  // body, or a follow-up check of an already visible preview.
+  const cancel = promote && new AbortController();
+  const advance = () => cancel?.abort();
+  if (promote?.aborted) return fetchArchiveDay(key, { previous, showPreview });
+  promote?.addEventListener("abort", advance);
+  let res: Response;
+  try {
+    res = await requestDay(`${API_BASE}/archive/${type}/${date}${query && "?" + query}`, {
+      cache: "no-store",
+      priority,
+      ...(cancel && { signal: cancel.signal }),
+      ...(validator && { headers: { "If-None-Match": validator } }),
+    });
+  } catch (error) {
+    if (!cancel?.signal.aborted) throw error;
+    // The server shares the existing scan and raises its priority.
+    return fetchArchiveDay(key, { previous, showPreview });
+  } finally {
+    promote?.removeEventListener("abort", advance);
+  }
   const etag = res.headers.get("ETag");
   if (res.status === 304 && previous && validator && validator === etag) return previous;
   if (!res.ok) {

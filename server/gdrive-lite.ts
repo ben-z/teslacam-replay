@@ -242,11 +242,11 @@ export class GDriveLiteClient {
     const source = this.fileSource(file);
     this.streamSource(source);
     return this.captureTimes.read(source, typeof mode === "object"
-      ? { bulk: true, readRange: (file, start, end) => this.readRange(file, start, end, mode.priority) }
+      ? { bulk: true, readRange: (file, start, end) => this.readRange(file, start, end, mode) }
       : { preferTail: true, cachedOnly: mode === "cached" });
   }
 
-  private async readRange(source: DriveFileSource, start: number, end: number, priority = 0): Promise<Buffer> {
+  private async readRange(source: DriveFileSource, start: number, end: number, priority?: { priority: number }): Promise<Buffer> {
     const stream = this.streamSource(source);
     // Short event folders take priority over a week of Recent footage.
     const release = await this.captureReads.acquire({ priority });
