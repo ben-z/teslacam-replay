@@ -1,6 +1,39 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 type Operation = "resolve" | "list-page" | "list-wait" | "read-text" | "header" | "header-wait" | "preview" | "movie" | "movie-read";
+type GatewayOperation = "list" | "header" | "media" | "metadata";
+
+// Sidecar times are per HTTP exchange. They can overlap. Keep their sums
+// separate from the union of active work that the viewer actually waited for.
+class GatewayActivity {
+  responses = 0;
+  local = 0;
+  calls = 0;
+  fresh = 0;
+  connect = 0;
+  first = 0;
+  total = 0;
+
+  record(value: string) {
+    const [calls, fresh, connect, first, total] = value.split(" ").map(Number);
+    if (fresh > calls || connect + first > total || (!calls && (connect || first))) return;
+    this.responses++;
+    if (!calls) this.local++;
+    this.calls += calls;
+    this.fresh += fresh;
+    this.connect += connect;
+    this.first += first;
+    this.total += total;
+  }
+
+  header(name: GatewayOperation) {
+    const average = this.calls ? this.first / this.calls : 0;
+    const ms = (us: number) => (us / 1000).toFixed(1);
+    const counts = `responses=${this.responses} local=${this.local} calls=${this.calls} fresh=${this.fresh}`;
+    const times = `connect=${ms(this.connect)} first=${ms(this.first)} total=${ms(this.total)}`;
+    return `up-${name};dur=${ms(average)};desc="${counts} ${times}"`;
+  }
+}
 
 // A hundred concurrent range requests lasting 300 ms each cost the user
 // about 300 ms of wall time. Count their union, not 30 seconds of work.
@@ -32,12 +65,21 @@ export class RequestTiming {
   private readonly started = performance.now();
   private readonly drive = new Activity();
   private readonly operations = new Map<Operation, Activity>();
+  private readonly gateway = new Map<GatewayOperation, GatewayActivity>();
   private clocks = 0;
   private headerBytes = 0;
 
   countHeaderRange(bytes: number, first: boolean) {
     this.headerBytes += bytes;
     if (first) this.clocks++;
+  }
+
+  recordGateway(operation: GatewayOperation, response: Response) {
+    const value = response.headers.get("X-Replay-Drive-Timing");
+    if (!value || !/^\d{1,4} \d{1,4} \d{1,10} \d{1,10} \d{1,10}$/.test(value)) return;
+    const activity = this.gateway.get(operation) ?? new GatewayActivity();
+    activity.record(value);
+    if (activity.responses) this.gateway.set(operation, activity);
   }
 
   run<T>(work: () => T): T {
@@ -70,6 +112,7 @@ export class RequestTiming {
       entries.push(`${key};dur=${activity.duration(now).toFixed(1)};desc="${description}"`);
     }
     if (this.headerBytes) entries.push(`ranges;desc="clocks=${this.clocks} bytes=${this.headerBytes}"`);
+    for (const [name, activity] of this.gateway) entries.push(activity.header(name));
     return entries.join(", ");
   }
 }
@@ -80,4 +123,8 @@ export function timeDrive(operation: Operation) {
 
 export function countHeaderRange(bytes: number, first: boolean) {
   requests.getStore()?.countHeaderRange(bytes, first);
+}
+
+export function recordGateway(operation: GatewayOperation, response: Response) {
+  requests.getStore()?.recordGateway(operation, response);
 }

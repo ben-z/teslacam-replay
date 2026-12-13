@@ -44,3 +44,5 @@ jobs:
             --import tsx/esm --input-type=module < deploy/container-smoke.mjs
       - run: bash -n deploy/deploy.sh && bash -n deploy/bootstrap/bootstrap.sh
       - run: python3 -m unittest discover -s deploy/bootstrap -p 'test_*.py'
+      - name: Check the loopback gateway timing adapter
+        run: go test deploy/gateway/*.go

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { LruCache } from "./lru-cache.js";
-import { timeDrive } from "./server-timing.js";
+import { recordGateway, timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
 import { InFlight } from "./in-flight.js";
 import { WorkPool } from "./work-pool.js";
@@ -224,11 +224,13 @@ export class GDriveLiteClient {
   async fetchSource(source: DriveFileSource, signal?: AbortSignal): Promise<Response> {
     const stream = this.streamSource(source);
     const timeout = AbortSignal.timeout(this.readTimeoutMs);
-    return fetch(stream.url, {
+    const response = await fetch(stream.url, {
       headers: stream.headers,
       redirect: "error",
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
+    recordGateway("media", response);
+    return response;
   }
 
   async captureTime(file: DriveEntry, bulk = false): Promise<number> {
@@ -252,6 +254,7 @@ export class GDriveLiteClient {
         redirect: "error",
         signal: AbortSignal.timeout(this.metadataTimeoutMs),
       }).finally(endWait);
+      recordGateway("header", response);
       if (response.status !== 206) {
         await response.body?.cancel();
         throw new Error(`Cannot read recording header for ${source.name}: expected HTTP 206, received ${response.status}`);
@@ -350,6 +353,7 @@ export class GDriveLiteClient {
         signal: AbortSignal.timeout(timeoutMs),
         redirect: "error",
       }).finally(endWait);
+      recordGateway(operation === "list-page" ? "list" : "metadata", response);
       status = response.status;
       if (!response.ok) await response.body?.cancel();
       const result = await read(response);

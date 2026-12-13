@@ -5,6 +5,19 @@ workflow. The production pod contains the app and a loopback-only
 `gdrive-serve-lite` sidecar pinned to commit
 `9ccfe0cbb911d35be498cd1fd318cc4f233061d4`.
 
+The sidecar build adds the timing adapter from `deploy/gateway`. A Go
+syntax rewrite wraps the CLI's handler once in the disposable image build.
+The build checks that the hook exists and runs the CLI tests. When
+updating the pin, verify that the handler still passes the request context
+to its HTTP client. The adapter uses the Go standard library and records
+only counts and durations. See [performance notes](../docs/performance.md)
+for the meaning of each field.
+
+Both images are tagged with the Replay commit so the gateway adapter and
+its consumer can be traced to the same revision. The sidecar label
+`io.teslacam-replay.gdrive-revision` records the upstream commit. The
+deployment and rollback continue to use immutable image digests.
+
 The app is served over Tailscale at `https://teslacam-replay.benzhang.dev`
 with trusted HTTPS. Tailscale grants control access to the frontend and footage
 APIs; anyone permitted to reach the private gateway can use the app without a

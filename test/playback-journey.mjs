@@ -96,6 +96,7 @@ export async function measureJourney(page, begin, report) {
     const timing = (name) => entry?.serverTiming.find((metric) => metric.name === name)?.duration ?? 0;
     return {
       ms: performance.now() - start, requests: responses.length, bytes: entry?.transferSize ?? 0,
+      encoded: entry?.encodedBodySize ?? 0, decoded: entry?.decodedBodySize ?? 0,
       status: entry?.responseStatus ?? 0, app: timing("app"), drive: timing("drive"),
       movie: timing("movie-read"), frame: Number(state.textContent.startsWith("Showing")),
       failed: Number(state.getAttribute("role") === "alert" || !entry),

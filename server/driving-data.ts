@@ -90,7 +90,9 @@ export class DrivingData {
         interested.throwIfAborted();
         const data = cached ? await cached.packets.decode()
           : await extractTelemetryFromBuffer(await this.download(source, interested));
-        const result: Result = data ? { hasSei: true, ...data } : { hasSei: false };
+        const result: Result = data
+          ? { hasSei: true, frameTimesMs: data.frameTimesMs, frames: data.frames }
+          : { hasSei: false };
         if (reusable && (!cached || this.cache.peek(identity) === cached)) this.cache.set(identity, result);
         return result;
       } catch (error) {
