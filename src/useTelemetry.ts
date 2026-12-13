@@ -18,6 +18,8 @@ export function useTelemetry(
   segmentOffsets: number[]
 ): UseTelemetryResult {
   const segTimestamp = event.clips[segmentIdx]?.timestamp;
+  const cameras = event.clips[segmentIdx]?.cameras;
+  const camera = cameras?.includes("front") ? "front" : cameras?.[0];
   const [result, setResult] = useState<{
     event: DashcamEvent;
     segment: string;
@@ -27,20 +29,23 @@ export function useTelemetry(
   const current = result?.event === event && result.segment === segTimestamp ? result : null;
   const data = current?.data;
 
+  // Retain the last successful result when the user hides the panel. A
+  // failed read may be retried by opening it again.
+  const loaded = current?.error === null;
   useEffect(() => {
-    if (!segTimestamp) return;
-    let active = true;
-
-    fetchTelemetry(event.type, event.id, segTimestamp).then(
+    if (!segTimestamp || loaded) return;
+    const controller = new AbortController();
+    setResult(null);
+    fetchTelemetry(event.type, event.id, segTimestamp, controller.signal, camera).then(
       (result) => {
-        if (active) setResult({ event, segment: segTimestamp, data: result, error: null });
+        if (!controller.signal.aborted) setResult({ event, segment: segTimestamp, data: result, error: null });
       },
       (error: unknown) => {
-        if (active) setResult({ event, segment: segTimestamp, data: null, error: error instanceof Error ? error.message : String(error) });
+        if (!controller.signal.aborted) setResult({ event, segment: segTimestamp, data: null, error: error instanceof Error ? error.message : String(error) });
       }
     );
-    return () => { active = false; };
-  }, [event, segTimestamp]);
+    return () => controller.abort();
+  }, [event, segTimestamp, camera, loaded]);
 
   // Binary search for the frame matching current playback position
   const frame = useMemo(() => {

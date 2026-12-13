@@ -23,6 +23,24 @@ describe("recording capture metadata transport", () => {
     modifiedTime: "2026-11-03T00:00:00Z", size: String(bytes.length), resourceKey: "private-key",
   });
 
+  it.each(["drive.test", "ftp://drive.test", "https://u:pw@drive.test", "https://drive.test/?key=private", "https://drive.test/#fragment"])(
+    "rejects an invalid proxy base URL without reflecting it", (baseUrl) => {
+      expect(() => new GDriveLiteClient({ baseUrl })).toThrow(/^GDRIVE_BASE_URL must be an HTTP\(S\) URL without credentials, query, or fragment\.$/);
+    },
+  );
+
+  it("keeps all authenticated transport on the configured origin", async () => {
+    const request = vi.fn(async (input: string | URL | Request, init?: RequestInit) =>
+      new Headers(init?.headers).has("Range") ? timingRangeResponse(bytes, input, init) : new Response("OK"));
+    vi.stubGlobal("fetch", request);
+    const drive = new GDriveLiteClient({ baseUrl: "https://drive.test", username: "name", password: "password" });
+    await drive.healthCheck();
+    await drive.fetchSource(drive.fileSource(video()));
+    await drive.captureTime(video());
+    expect(request.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(request.mock.calls.map(([, init]) => init!.redirect))).toEqual(new Set(["error"]));
+  });
+
   it("authenticates bounded range reads and reuses the successful source revision", async () => {
     const requests: { url: URL; headers: Headers }[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -205,6 +223,43 @@ function expectPrivateValuesAbsent() {
 }
 
 describe("safe metadata operation timing", () => {
+  it("validates the proxy origin for event metadata, including reads with a cached revision", async () => {
+    const drive = new GDriveLiteClient({ baseUrl: "http://drive.test", username: "user", password: "pass" });
+    const fetch = vi.fn().mockResolvedValueOnce(new Response("{}"));
+    vi.stubGlobal("fetch", fetch);
+    const event = { ...privateFile, name: "event.json", md5Checksum: "revision-a" };
+    expect(await drive.readText(event)).toBe("{}");
+    await expect(drive.readText({ ...event, url: "https://other.test/file" })).rejects.toThrow("configured proxy origin");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("limits event metadata before download and while reading untrusted lengths, then allows retry", async () => {
+    const drive = new GDriveLiteClient({ baseUrl: "http://drive.test" });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response("{}", { headers: { "Content-Length": "1048577" } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(1_048_577)))
+      .mockResolvedValueOnce(new Response('{"city":"Montréal"}'));
+    vi.stubGlobal("fetch", fetch);
+    const event = { ...privateFile, name: "event.json", md5Checksum: "unchanged" };
+    await expect(drive.readText({ ...event, size: "1048577" })).rejects.toThrow("exceeds 1 MiB");
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(drive.readText(event)).rejects.toThrow("exceeds 1 MiB");
+    await expect(drive.readText(event)).rejects.toThrow("exceeds 1 MiB");
+    expect(await drive.readText(event)).toBe('{"city":"Montréal"}');
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("shares reads, reuses checksummed event text and refreshes it after same-size replacements", async () => {
+    const drive = new GDriveLiteClient({ baseUrl: "http://drive.test" });
+    const fetch = vi.fn().mockResolvedValueOnce(new Response("first")).mockResolvedValueOnce(new Response("other"));
+    vi.stubGlobal("fetch", fetch);
+    const event = { ...privateFile, name: "event.json", size: "5", md5Checksum: "revision-a" };
+    expect(await Promise.all([drive.readText(event), drive.readText(event)])).toEqual(["first", "first"]);
+    expect(await drive.readText(event)).toBe("first");
+    expect(await drive.readText({ ...event, md5Checksum: "revision-b" })).toBe("other");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it.each(operations)("includes the complete %s response body before logging success", async (operation) => {
     let now = 100;
     vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -284,6 +339,53 @@ describe("safe metadata operation timing", () => {
 });
 
 describe("Drive listing completeness", () => {
+  function heldPage() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  it("overlaps page work without allowing a large date to queue an unbounded scan", async () => {
+    const fetch = vi.fn().mockImplementation(async () => {
+      const page = fetch.mock.calls.length;
+      return Response.json({ folderId: "date", files: [{ ...file, id: String(page) }], nextPageToken: page < 4 ? String(page) : undefined });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const drive = new GDriveLiteClient({ baseUrl: "http://drive.test" });
+    const first = heldPage();
+    const second = heldPage();
+    const scanned: string[] = [];
+    const scan = drive.visitPages({ id: "date" }, async ({ files }) => {
+      scanned.push(files[0].id);
+      if (files[0].id === "1") await first.promise;
+      if (files[0].id === "2") await second.promise;
+    });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    expect(scanned).toEqual(["1", "2"]);
+    second.resolve();
+    await vi.waitFor(() => expect(scanned).toEqual(["1", "2", "3", "4"]));
+    first.resolve();
+    await scan;
+  });
+
+  it("reports the first page processing failure and waits for the other page to drain", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ folderId: "date", files: [file], nextPageToken: "next" }))
+      .mockResolvedValueOnce(Response.json({ folderId: "date", files: [] }));
+    vi.stubGlobal("fetch", fetch);
+    const drive = new GDriveLiteClient({ baseUrl: "http://drive.test" });
+    const first = heldPage();
+    let failed = false;
+    const scan = drive.visitPages({ id: "date" }, async ({ files }) => {
+      if (files.length) return first.promise;
+      failed = true;
+      throw new Error("Cannot read recording header");
+    });
+    await vi.waitFor(() => expect(failed).toBe(true));
+    first.resolve();
+    await expect(scan).rejects.toThrow("Cannot read recording header");
+  });
+
   it("rejects provider-declared omissions even when a page has files and a continuation", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
       folderId: "archive", files: [file], nextPageToken: "older", incompleteSearch: true,

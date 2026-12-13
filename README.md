@@ -4,14 +4,14 @@ Web app for browsing and replaying Tesla dashcam footage with synchronized multi
 
 ## Features
 
-- **Multi-camera player** — Recordings open with a single active camera in Focus. Choose Grid for synchronized playback of all 6 cameras. Switching cameras preserves playback position and speed.
-- **Recording browser** — Browse Saved, Sentry, and Recent recordings or view loaded recordings on a timeline. Search loaded recordings by displayed date, time, city, or reason.
-- **Timeline view** — Load a seven-day archive window across Recent, Saved, and Sentry footage. Saved day indices appear immediately; loaded footage stays visible while missing days load. Earlier 7 days extends the window independently of background updates.
-- **HLS streaming** — ffmpeg segments footage on demand so the browser loads video in chunks
-- **Driving data on demand** — Select Driving data or press T to show speed, GPS coordinates, and other data extracted from H.264 SEI metadata
-- **Zoomable seek bar** — Scroll to zoom, drag to pan, minimap for orientation
-- **Keyboard shortcuts** — Space (play/pause), arrows (seek), F (layout), T (driving data), 1-6 (camera select), [ ] (previous/next recording)
-- **URL routing** — Hash-based deep links, browser back/forward support
+- **Find a recording.** Choose Saved, Sentry or Recent. Use **All dates** to jump directly to a day, or press `/` to search loaded recordings by date, time, city or reason.
+- **Browse the timeline.** Choose a week ending on any archive date. Expand a day for a keyboard-accessible list, or click the coverage bar to start at a specific time. **Earlier 7 days** extends the range.
+- **Watch up to six cameras.** Each recording opens in Focus. Switch cameras or select Grid to compare angles at the same playback position and speed. FFmpeg prepares HLS segments on demand.
+- **Go to an exact time.** Choose a window or the whole recording, drag the seek bar or use **Jump to time**. Times follow the car’s clock. If a local time repeats, choose the occurrence by UTC offset.
+- **Inspect driving data.** Press `T` to show speed, GPS and other information when the clip contains H.264 SEI metadata.
+- **Use the keyboard.** Press `?` for help, Space to play or pause, the arrow keys to seek, Shift with an arrow to change clips, `F` to switch layouts, `1`–`6` to select an angle, and `[` or `]` to change recordings. Browser history and recording links work across views.
+
+The library restores recent saved days from IndexedDB while it checks Drive. Older saved recordings become searchable as restoration finishes. **Refresh** checks the visible days. Previews, local metadata and converted video can contain private information. Use a trusted browser profile and restrict network access to the app.
 
 ## Architecture
 
@@ -26,7 +26,7 @@ Web app for browsing and replaying Tesla dashcam footage with synchronized multi
 └──────────────────┘         └────────────────────┘
 ```
 
-The frontend is a static SPA that can be hosted anywhere. The backend serves the API, pages through TeslaCam folders via `gdrive-serve-lite`, and streams video via HLS. `gdrive-serve-lite` owns Google Drive auth, pagination, path resolution, and range-capable file reads.
+The frontend is a static SPA. When hosting it separately, proxy `/api` to the backend. The backend serves the API, pages through TeslaCam folders via `gdrive-serve-lite`, and streams video via HLS. `gdrive-serve-lite` owns Google Drive auth, pagination, path resolution, and range-capable file reads.
 
 ## Quick Start
 
@@ -42,7 +42,7 @@ The frontend is a static SPA that can be hosted anywhere. The backend serves the
 # Clone and install
 git clone https://github.com/ben-z/teslacam-replay.git
 cd teslacam-replay
-npm install
+npm ci
 
 # Start gdrive-serve-lite separately, for example:
 /path/to/gdrive-serve-lite --remote gdrive-ro:/TeslaCam --addr 127.0.0.1:8765
@@ -70,18 +70,19 @@ This builds the frontend to `dist/` and starts the server (which also serves the
 
 The Docker image includes both the API server and the frontend. It's automatically built and pushed to `ghcr.io/ben-z/teslacam-replay` on every push to `main`.
 
-**All-in-one** (serves frontend + API on a single port — the default):
+Choose a published commit, or use a local build. On Linux use the host gateway or a shared Docker network to reach the Drive proxy.
 
 ```bash
+docker build -t teslacam-replay .
 docker run -d \
-  -p 3001:3001 \
+  -p 127.0.0.1:3001:3001 \
   -e GDRIVE_BASE_URL=http://host.docker.internal:8765 \
-  ghcr.io/ben-z/teslacam-replay
+  teslacam-replay
 ```
 
 The production frontend and API use the same HTTPS origin. Local development uses the Vite proxy to the API on port 3001.
 
-Tags available: `latest` and full commit SHA (e.g., `sha-a1b2c3d4e5f6...`).
+Release images use `ghcr.io/ben-z/teslacam-replay:sha-<full commit SHA>`. The app runs as UID and GID 65532. If you mount a cache, make its directory writable by this user.
 
 ## Environment Variables
 
@@ -95,8 +96,14 @@ Tags available: `latest` and full commit SHA (e.g., `sha-a1b2c3d4e5f6...`).
 | `GDRIVE_LIST_TIMEOUT_MS` | No | Timeout for each Drive-lite listing page (default: `120000`) |
 | `GDRIVE_METADATA_TIMEOUT_MS` | No | Timeout for small metadata reads such as `event.json` (default: `30000`) |
 | `GDRIVE_READ_TIMEOUT_MS` | No | Timeout for larger file proxy reads used by thumbnails/telemetry (default: `300000`) |
-| `EVENT_PAGE_SIZE` | No | Number of Saved/Sentry event folders requested per browse page (default: `48`; the app requests `24`) |
-| `EVENT_PAGE_SCAN_CONCURRENCY` | No | Number of event folders scanned concurrently while building one page (default: `8`) |
+| `EVENT_PAGE_SIZE` | No | Default for the legacy Saved/Sentry page API (`48`). The library loads complete days. |
+| `EVENT_PAGE_SCAN_CONCURRENCY` | No | Number of event folders scanned concurrently per day or page (default `8`) |
+| `APP_ORIGIN` | No | Exact HTTP(S) origin allowed to make browser API requests. Omit the trailing slash. |
+| `CACHE_DIR` | No | Root for capture times and HLS media. Defaults to `./cache`. |
+| `HLS_CACHE_MAX_MIB` | No | Target for completed HLS output in the active encoding (default `8192`). Allow extra room for running jobs, the newest video, and metadata. |
+| `HLS_BITRATE` | No | Optional video bitrate such as `4M` to re-encode. The default copies the original streams. |
+| `HLS_WIDTH` | No | Output width when re-encoding, preserving aspect ratio. |
+| `TELEMETRY_MAX_MIB` | No | Per-file limit for in-memory driving data parsing (default `256`). Larger movies still play. |
 | `GDRIVE_EVENT_ORDER_BY` | No | Must be `name desc` so archive-day paging can advance chronologically |
 | `PORT` | No | Server port (default: `3001`) |
 | `SERVE_FRONTEND` | No | Set to `true` to serve the frontend from `dist/` (default: `true` in Docker) |
@@ -127,13 +134,32 @@ TeslaCam/
 ```
 
 Recent footage lives in `RecentClips/YYYY-MM-DD/`, using each video filename's
-recording date. Each Recent page loads one complete day of file metadata; Drive
-pagination is handled internally. Videos are downloaded only for playback. The
-root-level `metadata` folder is excluded from recording discovery. Flat files,
+recording date. Each day load handles Drive pagination internally. The server
+reads small MP4 header ranges for capture times and validates unchanged days
+from file listings on subsequent visits. Playback and driving data can read
+full videos. The root-level `metadata` folder is excluded from recording discovery. Flat files,
 duplicate date folders, videos in the wrong day, unsupported cameras and invalid
 video sizes fail with an explicit error.
 Historical `RecentClips-before-YYYY-MM-DD` folders are not recording sources.
 Migrate their videos into the dated layout before deploying this reader.
+
+## Verification
+
+```bash
+npm ci
+npm audit
+npm test
+npx tsc --noEmit
+npm run build
+npm run test:browser
+npm run benchmark
+```
+
+The last two checks require FFmpeg with libx264 and a Chrome or Chromium build
+that plays H.264. Set `CHROME_PATH` if the executable is outside the standard
+Linux paths. These checks use a temporary cache and generated footage on
+loopback. They require no production credentials. See the
+[performance notes](docs/performance.md) for workloads and interpretation.
 
 ## Related
 

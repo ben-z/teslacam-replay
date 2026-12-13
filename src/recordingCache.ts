@@ -48,8 +48,9 @@ async function transaction<T>(
   stores: string[],
   mode: IDBTransactionMode,
   operation: (transaction: IDBTransaction, setResult: (result: T) => void) => void,
+  connection?: IDBDatabase,
 ): Promise<T> {
-  const database = await openDatabase();
+  const database = connection ?? await openDatabase();
   try {
     return await new Promise<T>((resolve, reject) => {
       const transaction = database.transaction(stores, mode);
@@ -60,30 +61,65 @@ async function transaction<T>(
       operation(transaction, (value) => { result = value; });
     });
   } finally {
-    database.close();
+    if (!connection) database.close();
   }
 }
 
-export async function readRecordingCache(): Promise<SavedArchive> {
-  const saved = await transaction<{ catalogs: unknown[]; days: unknown[] }>(
-    [CATALOG_STORE, DAY_STORE], "readonly", (transaction, setResult) => {
-      const result = { catalogs: [] as unknown[], days: [] as unknown[] };
-      const catalogs = transaction.objectStore(CATALOG_STORE).getAll();
-      const days = transaction.objectStore(DAY_STORE).getAll();
-      catalogs.onsuccess = () => { result.catalogs = catalogs.result; };
-      days.onsuccess = () => { result.days = days.result; };
-      setResult(result);
-    },
-  );
-  for (const catalog of saved.catalogs) assertArchiveCatalog(catalog);
-  for (const day of saved.days) assertArchiveDay(day);
-  const { catalogs, days } = saved as SavedArchive;
-  return {
-    catalogs,
-    // A day write already in flight can finish after its catalog removed it.
-    days: days.filter((day) => catalogs.some((catalog) =>
-      catalog.type === day.type && catalog.dates.includes(day.date))),
-  };
+// One Recent day can contain thousands of clips. Reading the entire store
+// at once blocks input for both structured cloning and clock validation.
+// Prioritize the newest saved day per source, then use short transactions
+// that also let any concurrent catalog updates commit between batches.
+const RESTORE_BATCH = 4;
+
+export async function readRecordingCache(showLatest?: (saved: SavedArchive) => void): Promise<SavedArchive> {
+  const db = await openDatabase();
+  try {
+    const { catalogs, keys } = await transaction<{ catalogs: ArchiveCatalog[]; keys: IDBValidKey[] }>(
+      [CATALOG_STORE, DAY_STORE], "readonly", (tx, setResult) => {
+        const result = { catalogs: [] as ArchiveCatalog[], keys: [] as IDBValidKey[] };
+        const catalogs = tx.objectStore(CATALOG_STORE).getAll();
+        const keys = tx.objectStore(DAY_STORE).getAllKeys();
+        catalogs.onsuccess = () => { result.catalogs = catalogs.result; };
+        keys.onsuccess = () => { result.keys = keys.result; };
+        setResult(result);
+      }, db,
+    );
+    const stored = new Set(keys.filter(Array.isArray).map(([type, date]) => type + "/" + date));
+    const newest: string[][] = [];
+    const history: string[][] = [];
+    for (const catalog of catalogs) {
+      assertArchiveCatalog(catalog);
+      // Never restore a day orphaned by a catalog update.
+      const days = catalog.dates.filter((date) => stored.has(catalog.type + "/" + date));
+      days.forEach((date, index) => (index ? history : newest).push([catalog.type, date]));
+    }
+    const days: ArchiveDay[] = [];
+    const load = async (batch: string[][]) => {
+      const values = await transaction<unknown[]>([DAY_STORE], "readonly", (tx, setResult) => {
+        const results: unknown[] = [];
+        for (const key of batch) {
+          const request = tx.objectStore(DAY_STORE).get(key);
+          request.onsuccess = () => {
+            // Another tab may already have removed this key.
+            if (request.result !== undefined) results.push(request.result);
+          };
+        }
+        setResult(results);
+      }, db);
+      for (const day of values) {
+        assertArchiveDay(day);
+        days.push(day);
+      }
+    };
+    if (newest.length) await load(newest);
+    if (history.length && days.length) showLatest?.({ catalogs, days: [...days] });
+    for (let i = 0; i < history.length; i += RESTORE_BATCH) {
+      await load(history.slice(i, i + RESTORE_BATCH));
+    }
+    return { catalogs, days };
+  } finally {
+    db.close();
+  }
 }
 
 export async function writeArchiveCatalog(catalog: ArchiveCatalog): Promise<void> {
@@ -91,13 +127,14 @@ export async function writeArchiveCatalog(catalog: ArchiveCatalog): Promise<void
   await transaction<void>([CATALOG_STORE, DAY_STORE], "readwrite", (transaction) => {
     transaction.objectStore(CATALOG_STORE).put(catalog);
     const dates = new Set(catalog.dates);
-    const request = transaction.objectStore(DAY_STORE).openCursor();
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      const [type, date] = cursor.primaryKey as [string, string];
-      if (type === catalog.type && !dates.has(date)) cursor.delete();
-      cursor.continue();
+    // A day's value can hold thousands of clips. Pruning only needs its
+    // compound key. Arrays sort after every string in the date slot.
+    const days = transaction.objectStore(DAY_STORE);
+    const keys = days.getAllKeys(IDBKeyRange.bound([catalog.type], [catalog.type, []]));
+    keys.onsuccess = () => {
+      for (const key of keys.result as [string, string][]) {
+        if (!dates.has(key[1])) days.delete(key);
+      }
     };
   });
 }

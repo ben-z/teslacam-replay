@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+import axe from "axe-core";
+import { startDrive, startReplay } from "./drive-fixture.mjs";
+
+const chrome = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
+assert(chrome, "Set CHROME_PATH to a Chrome or Chromium executable that supports H.264.");
+assert(existsSync("dist/index.html"), "Build the frontend with npm run build first.");
+const cache = await mkdtemp(join(tmpdir(), "replay-browser-"));
+let drive, server, browser;
+try {
+  drive = await startDrive(cache);
+  server = await startReplay(cache, drive);
+  browser = await chromium.launch({ executablePath: chrome });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US", timezoneId: "Asia/Tokyo" });
+  page.setDefaultTimeout(15_000);
+  const errors = [], requests = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("request", (request) => requests.push(new URL(request.url()).pathname));
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  async function accessibility(label) {
+    const violations = await page.evaluate(async () => {
+      const result = await window.axe.run(document);
+      return result.violations.map(({ id, nodes }) => ({ id, target: nodes[0].target, reason: nodes[0].failureSummary }));
+    });
+    assert.deepEqual(violations, [], label + " accessibility");
+  }
+  await page.goto("http://127.0.0.1:" + server.address().port);
+  await page.addScriptTag({ content: axe.source });
+  const card = button(/^Open Saved recording/);
+  await card.first().waitFor();
+  await accessibility("Library");
+  await button("Saved").click();
+  await button(/^Archive date,/).click();
+  await page.getByLabel("Archive month").selectOption("2026-07");
+  await button(/July 1, 2026/).click();
+  await button(/Open Saved recording .*Oakland/).waitFor();
+  assert(!requests.includes("/api/archive/SavedClips/2026-10-01"), "A date jump should skip intermediate days");
+  const unchanged = page.waitForResponse((res) => new URL(res.url()).pathname === "/api/archive/SavedClips/2026-07-01"
+    && res.status() === 304);
+  await button("Refresh").click();
+  await unchanged;
+  await page.keyboard.press("/");
+  const search = page.getByRole("textbox", { name: /Search loaded recordings/ });
+  await search.fill("no such city");
+  await card.waitFor({ state: "hidden" });
+  await search.fill("saved by honk");
+  await card.click();
+  const front = page.locator('video[aria-label="Front camera"]');
+  await page.waitForFunction(() => document.querySelector("video")?.readyState >= 3);
+  assert(!requests.some((path) => /^\/api\/events\/[^/]+\/[^/]+$/.test(path)), "Opening a complete day should not scan it again");
+  await accessibility("Player");
+  for (const [width, height] of [[320, 568], [390, 844], [844, 390], [1280, 800]]) {
+    await page.setViewportSize({ width, height });
+    const overflow = await page.evaluate(() => [...document.querySelectorAll("main button, main select")]
+      .filter((control) => {
+        const rect = control.getBoundingClientRect();
+        return rect.width && (rect.x < -1 || rect.right > innerWidth + 1 || rect.y < -1 || rect.bottom > innerHeight + 1);
+      }).map((button) => button.ariaLabel ?? button.innerText));
+    assert.deepEqual(overflow, [], "Controls should fit " + width + "x" + height);
+  }
+  await button("Jump to time").click();
+  await page.getByLabel("Recorded local time").fill("2026-07-01T10:00:45");
+  await button("Go").click();
+  await page.waitForFunction(() => {
+    const video = document.querySelector("video");
+    return video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - 15) < 0.2;
+  });
+  assert.equal(await page.getByRole("slider", { name: "Recording position" }).getAttribute("aria-valuenow"), "45");
+  await button("Driving data").click();
+  await page.getByText("No driving data in this clip.").waitFor();
+  await button("Driving data").click();
+  const unavailable = "**/right_pillar/stream.m3u8*";
+  await page.route(unavailable, (route) => route.fulfill({ status: 404 }));
+  await button("Grid").click();
+  await button("Retry Right Pillar camera").waitFor();
+  await page.unroute(unavailable);
+  await button("Retry Right Pillar camera").click();
+  await page.waitForFunction(() => [...document.querySelectorAll("video")].filter((v) => v.readyState >= 3).length === 6);
+  await page.getByLabel("Playback speed").selectOption("2");
+  await button("Play").click();
+  await page.waitForFunction(() => {
+    const videos = [...document.querySelectorAll("video")];
+    const times = videos.map((video) => video.currentTime);
+    return videos.every((video) => !video.paused && !video.seeking) && Math.min(...times) > 16 &&
+      Math.max(...times) - Math.min(...times) < 0.15;
+  });
+  await button("Pause").click();
+  assert(await front.evaluate((video) => video.paused));
+  await button("Focus Rear camera").press("Enter");
+  await page.waitForFunction(() => document.querySelector('video[aria-label="Rear camera"]')?.readyState >= 2);
+  assert.equal(await page.getByLabel("Focused camera").inputValue(), "back");
+  await button("Back to browse").click();
+  await card.waitFor();
+  assert(await card.evaluate((element) => element === document.activeElement), "Restore keyboard focus to the opened card");
+  assert.equal(await search.inputValue(), "saved by honk");
+  await button("Timeline").click();
+  await page.locator(".timeline-segment").first().waitFor({ state: "attached" });
+  await accessibility("Timeline");
+  assert.deepEqual(errors, []);
+  console.log("Passed browser playback, date navigation, focus restoration, responsive layout and accessibility checks.");
+} finally {
+  await browser?.close();
+  server?.close();
+  drive?.close();
+  await rm(cache, { recursive: true, force: true });
+}

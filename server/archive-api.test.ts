@@ -15,6 +15,7 @@ vi.mock("@hono/node-server", () => ({ serve }));
 vi.mock("./sei.js", () => ({ extractTelemetryFromBuffer }));
 vi.mock("./hls.js", () => ({
   ensureHlsSegments,
+  touchHlsCache: vi.fn(),
   hlsManifestPath: () => path.join(testDirectory, "stream.m3u8"),
   hlsCacheDir: () => testDirectory,
 }));
@@ -179,6 +180,79 @@ function hls(segment: string, camera: string): string {
   return `/api/hls/RecentClips/${segment}/${segment}/${camera}/stream.m3u8`;
 }
 
+describe("conditional archive days", () => {
+  const date = "2026-10-02";
+  const id = date + "_10-00-00";
+  it.each(["RecentClips", "SavedClips", "SentryClips"])("revalidates %s from a complete listing without reading media", async (type) => {
+    const recent = type === "RecentClips";
+    if (!recent) provider.add(type, true);
+    const folder = type + "/" + (recent ? date : id);
+    provider.add(folder, true);
+    const front = provider.add(folder + "/" + id + "-front.mp4");
+    provider.add(folder + "/" + id + "-back.mp4");
+    const other = folder + "/" + id + "-left_repeater.mp4";
+    provider.add(other);
+    if (!recent) {
+      const json = provider.add(folder + "/event.json");
+      provider.reads.set(json.id, { body: '{"city":"Oakland"}', status: 200 });
+    }
+    await start();
+    const route = "/api/archive/" + type + "/" + date;
+    const first = await request(route);
+    const original = await first.json();
+    expect(first.status).toBe(200);
+    const tag = first.headers.get("ETag")!;
+    expect(tag).toContain('W/"archive-1-');
+    const ifSame = (etag: string) => request(route, { headers: { "If-None-Match": etag } });
+    expect(provider.headerReads.length).toBeGreaterThan(0);
+    await rm(path.join(testDirectory, "capture-time"), { recursive: true, force: true });
+    provider.headerReads.length = 0;
+    provider.requests.length = 0;
+    provider.children.get(provider.entries.get(folder)!.id)!.reverse();
+    const same = await ifSame(tag);
+    expect(same.status).toBe(304);
+    expect(same.headers.get("ETag")).toBe(tag);
+    expect(await same.text()).toBe("");
+    expect(provider.listsFor(folder)).toHaveLength(2);
+    expect(provider.requests.some((url) => url.pathname.startsWith("/file/"))).toBe(false);
+    expect(provider.headerReads).toHaveLength(0);
+    expect(provider.videoReads).toHaveLength(0);
+    // Same length and mtime, different content.
+    front.md5Checksum = "d".repeat(32);
+    const changed = provider.captureTimes.get(front.id)! + 1000;
+    provider.captureTimes.set(front.id, changed);
+    const replacement = await ifSame(tag);
+    expect(replacement.status).toBe(200);
+    expect(replacement.headers.get("ETag")).not.toBe(tag);
+    const body = await replacement.json();
+    expect(body.events[0].id).toBe(original.events[0].id);
+    expect(body.events[0].clips[0].captureTimeMs).toBe(changed);
+    expect(provider.headerReads.length).toBeGreaterThan(0);
+    provider.remove(other);
+    const fewer = await ifSame(replacement.headers.get("ETag")!);
+    expect(fewer.status).toBe(200);
+    expect((await fewer.json()).events[0].clips[0].cameras.sort()).toEqual(["back", "front"]);
+    expect((await ifSame("invalid")).status).toBe(200);
+    provider.remove(folder);
+    expect((await ifSame(fewer.headers.get("ETag")!)).status).toBe(404);
+  });
+});
+
+describe("playback without a restored index", () => {
+  it.each(["0", "-1", "invalid", "1.5", undefined])("rejects an invalid Saved clip size %s before opening a stream", async (size) => {
+    const id = "2026-11-01_01-02-03";
+    provider.add("SavedClips", true);
+    provider.add("SavedClips/" + id, true);
+    const file = provider.add("SavedClips/" + id + "/" + id + "-front.mp4");
+    file.size = size;
+    await start();
+    const response = await request(`/api/hls/SavedClips/${id}/${id}/front/stream.m3u8`);
+    expect(response.status).toBe(502);
+    expect(ensureHlsSegments).not.toHaveBeenCalled();
+    expect(provider.videoReads).toHaveLength(0);
+  });
+});
+
 describe("RecentClips archive API", () => {
   it("keeps a repeated local hour in capture order and reuses bounded header metadata", async () => {
     const directory = "RecentClips/2026-11-01";
@@ -316,6 +390,12 @@ describe("RecentClips archive API", () => {
     const resolveCount = provider.requests.filter((url) => url.pathname === "/api/resolve").length;
     expect((await request(hls(segment, "back"))).status).toBe(200);
     expect(ensureHlsSegments.mock.calls[0][0].url).toContain(`/file/${file.id}/`);
+    expect(ensureHlsSegments.mock.calls[0].at(-1)).toBe(0);
+    expect((await request(`${hls(segment, "back")}?start=41`)).status).toBe(200);
+    expect(ensureHlsSegments.mock.calls.at(-1)!.at(-1)).toBe(41);
+    for (const value of ["-1", "Infinity", "bad", "1.2"]) {
+      expect((await request(`${hls(segment, "back")}?start=${value}`)).status).toBe(400);
+    }
     expect(provider.requests.filter((url) => url.pathname === "/api/resolve")).toHaveLength(resolveCount);
   });
 
@@ -627,6 +707,25 @@ describe("RecentClips archive API", () => {
     const failedThumbnail = await request(`/api/events/SavedClips/${id}/thumbnail`);
     expect(failedThumbnail.status).toBe(502);
     expect(await failedThumbnail.json()).toEqual({ error: "Cannot read thumbnail: HTTP 503" });
+  });
+
+  it("loads driving data from a restored day without rescanning the folder or reading headers", async () => {
+    const id = "2026-10-02_10-00-00";
+    provider.add("SavedClips", true);
+    provider.add(`SavedClips/${id}`, true);
+    const camera = provider.add(`SavedClips/${id}/${id}-back.mp4`);
+    provider.reads.set(camera.id, { body: "video bytes", status: 200 });
+    await start();
+    const route = `/api/video/SavedClips/${id}/${id}/telemetry`;
+    expect((await request(`${route}?camera=invalid`)).status).toBe(400);
+    const responses = await Promise.all([request(`${route}?camera=back`), request(`${route}?camera=back`)]);
+    for (const response of responses) expect(await response.json()).toEqual({ hasSei: false });
+    expect(provider.headerReads).toHaveLength(0);
+    expect(provider.listsFor(`SavedClips/${id}`)).toHaveLength(0);
+    expect(extractTelemetryFromBuffer).toHaveBeenCalledTimes(1);
+    camera.size = String(400 * 1024 * 1024);
+    expect((await request(`${route}?camera=back`)).status).toBe(413);
+    expect(extractTelemetryFromBuffer).toHaveBeenCalledTimes(1);
   });
 
   it("reports telemetry failures, caches genuine absence, and invalidates it when the refreshed source changes", async () => {
@@ -993,6 +1092,124 @@ describe("hosted API origin policy", () => {
 
 
 describe("date-partitioned recording archive", () => {
+  it.each(["SavedClips", "SentryClips", "RecentClips"])("reuses only a current %s catalog for the following day read", async (type) => {
+    if (type !== "RecentClips") provider.add(type, true);
+    const date = "2026-10-22";
+    const id = `${date}_12-00-00`;
+    const path = `${type}/${type === "RecentClips" ? date : id}`;
+    provider.add(path, true);
+    provider.add(`${path}/${id}-front.mp4`);
+    await start();
+    const catalog = await request(`/api/archive/${type}`);
+    const token = catalog.headers.get("X-Archive-Catalog");
+    expect(token).toMatch(/^[a-f0-9-]{36}$/);
+    provider.requests.length = 0;
+    const route = `/api/archive/${type}/${date}?catalog=${token}`;
+    const [first, second] = await Promise.all([request(route), request(route)]);
+    expect(await first.json()).toEqual(await second.json());
+    expect(provider.listsFor(type)).toHaveLength(0);
+    expect(provider.listsFor(path)).toHaveLength(1);
+    expect(provider.requests.some((url) => url.pathname === "/api/resolve")).toBe(false);
+    await request(`/api/archive/${type}`);
+    provider.requests.length = 0;
+    expect((await request(route)).status).toBe(200);
+    expect(provider.requests.some((url) => url.pathname === "/api/resolve")).toBe(true);
+  });
+
+  it("ignores expired catalog hints and discovers newly uploaded recordings", async () => {
+    const date = "2026-10-22";
+    provider.add("SavedClips", true);
+    const add = (id: string) => {
+      provider.add(`SavedClips/${id}`, true);
+      provider.add(`SavedClips/${id}/${id}-front.mp4`);
+    };
+    add(`${date}_12-00-00`);
+    await start();
+    const token = (await request("/api/archive/SavedClips")).headers.get("X-Archive-Catalog");
+    add(`${date}_13-00-00`);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31_000);
+    try {
+      const response = await request(`/api/archive/SavedClips/${date}?catalog=${token}`);
+      expect((await response.json()).events).toHaveLength(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("loads a cached Recent preview from a later clip without scanning the day", async () => {
+    const date = "2026-10-22";
+    const id = `${date}_12-00-00`;
+    const segment = `${date}_12-01-00`;
+    const folder = `RecentClips/${date}`;
+    provider.add(folder, true);
+    provider.add(`${folder}/${id}-front.mp4`);
+    const file = provider.add(`${folder}/${segment}-front.mp4`);
+    Object.assign(file, { hasThumbnail: true, thumbnailVersion: "2", thumbnailUrl: `/thumbnail/${file.id}` });
+    provider.thumbnails.set(file.id, { body: "native image", status: 200 });
+    await start();
+    const route = `/api/events/RecentClips/${id}/thumbnail?segment=${segment}`;
+    const response = await request(route);
+    expect(await response.text()).toBe("native image");
+    expect(provider.listsFor(folder)).toHaveLength(0);
+    expect(provider.headerReads).toHaveLength(0);
+    expect(provider.videoReads).toHaveLength(0);
+    const day = await (await request(`/api/archive/RecentClips/${date}`)).json();
+    expect(day.events[0].thumbnailSegment).toBe(segment);
+    const version = day.events[0].thumbnailVersion;
+    expect((await request(`${route}&v=${version}`)).headers.get("Cache-Control")).toBe("private, max-age=86400");
+    expect((await request(`${route}&v=stale`)).headers.get("Cache-Control")).toBe("private, no-cache");
+  });
+
+  it("opens a Saved preview and camera directly on a fresh server without indexing a partial event", async () => {
+    const id = "2026-10-22_00-00-15";
+    const clip = "2026-10-21_23-59-30";
+    const path = `SavedClips/${id}`;
+    provider.add("SavedClips", true);
+    provider.add(path, true);
+    const video = provider.add(`${path}/${clip}-front.mp4`);
+    const thumb = provider.add(`${path}/thumb.png`);
+    provider.reads.set(thumb.id, { body: "preview", status: 200 });
+    await start();
+    const preview = await request(`/api/events/${path}/thumbnail`);
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("Content-Type")).toBe("image/png");
+    expect(preview.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(preview.headers.get("Content-Security-Policy")).toContain("sandbox");
+    expect((await request(`/api/hls/${path}/${clip}/front/stream.m3u8`)).status).toBe(200);
+    expect(ensureHlsSegments.mock.calls[0][0].url).toContain(`/file/${video.id}/`);
+    expect(provider.listsFor(path)).toHaveLength(0);
+    expect(provider.headerReads).toHaveLength(0);
+    expect((await request(`/api/events/${path}`)).status).toBe(200);
+    expect(provider.listsFor(path)).toHaveLength(1);
+  });
+
+  it("rejects unrecognized media selectors before making any provider requests", async () => {
+    await start();
+    const id = "2026-10-22_12-00-00";
+    provider.requests.length = 0;
+    for (const route of [
+      `/api/hls/RecentClips/${id}/${id}/unknown/stream.m3u8`,
+      `/api/hls/SavedClips/${id}/unknown/front/stream.m3u8`,
+      `/api/events/RecentClips/${id}/thumbnail?segment=2026-10-21_12-00-00`,
+      `/api/events/SentryClips/${id}/thumbnail?segment=${id}`,
+    ]) expect((await request(route)).status).toBe(400);
+    expect(provider.requests).toHaveLength(0);
+  });
+
+  it("shares one video read and decode between concurrent driving data requests", async () => {
+    const id = "2026-10-22_12-00-00";
+    const folder = "RecentClips/2026-10-22";
+    provider.add(folder, true);
+    const video = provider.add(`${folder}/${id}-front.mp4`);
+    provider.reads.set(video.id, { body: "test video", status: 200 });
+    await start();
+    const route = `/api/video/RecentClips/${id}/${id}/telemetry`;
+    const results = await Promise.all([request(route), request(route)]);
+    for (const result of results) expect(await result.json()).toEqual({ hasSei: false });
+    expect(provider.videoReads).toHaveLength(1);
+    expect(extractTelemetryFromBuffer).toHaveBeenCalledTimes(1);
+  });
+
   it("catalogs all Saved/Sentry folder dates without scanning recordings", async () => {
     for (const type of ["SavedClips", "SentryClips"] as const) {
       provider.add(type, true);

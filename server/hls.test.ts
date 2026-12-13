@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { HlsSource } from "./hls.js";
+import { HLS_CACHE_VERSION } from "../src/types.js";
 
 const { spawn, publishManifest } = vi.hoisted(() => ({ spawn: vi.fn(), publishManifest: vi.fn() }));
 vi.mock("child_process", async (importOriginal) => ({
@@ -43,8 +44,8 @@ class Encoder extends EventEmitter {
   }
 }
 
-const source: HlsSource = { url: "http://drive.test/file/id/front.mp4", headers: {}, identity: '["id","2026-10-22T00:00:00Z",100]' };
-const sourceHash = createHash("sha256").update(source.identity).digest("hex").slice(0, 16);
+const source: HlsSource = { url: "http://drive.test/file/id/front.mp4", headers: {}, sizeBytes: 100, identity: '["id","2026-10-22T00:00:00Z",100]' };
+const sourceHash = createHash("sha256").update(JSON.stringify([HLS_CACHE_VERSION, "copy", null, 1, source.identity])).digest("hex").slice(0, 16);
 const chunkName = `chunk_${sourceHash}_000.ts`;
 const stream = ["SavedClips", "2026-10-21_20-36-52", "2026-10-21_20-35-58", "front"] as const;
 let directory: string;
@@ -98,6 +99,30 @@ async function removed(file: string): Promise<void> {
 }
 
 describe("HLS conversion integrity", () => {
+  it("holds each encoder slot until exit even after a progressive playlist is playable", async () => {
+    const jobs = Array.from({ length: 9 }, (_, i) => hls.ensureHlsSegments(
+      source, stream[0], stream[1], `2026-10-21_20-35-0${i}`, stream[3],
+    ));
+    await started(7);
+    for (const child of encoders) await child.writeManifest(false);
+    await Promise.race(jobs);
+    expect(encoders).toHaveLength(8);
+    await completed(encoders[0]);
+    await started(8);
+    await Promise.all(encoders.slice(1).map(completed));
+    expect(await Promise.all(jobs)).toEqual(Array(9).fill(true));
+  });
+
+  it("regenerates interrupted JSON receipts", async () => {
+    const dir = hls.hlsCacheDir(...stream);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "stream.m3u8"), "#EXTM3U\n");
+    await writeFile(path.join(dir, "source.json"), "{");
+    const ready = hls.ensureHlsSegments(source, ...stream);
+    await completed(await started(0));
+    expect(await ready).toBe(true);
+  });
+
   it.each([
     "missing chunk", "empty chunk", "byte-truncated chunk", "packet-aligned truncated chunk",
     "ENDLIST without segments", "EXTINF without URI", "unsafe URI", "wrong source chunk",
@@ -208,6 +233,39 @@ describe("HLS conversion integrity", () => {
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
+  it("publishes ordinary playback immediately but holds a seek past the live edge", async () => {
+    const seek = hls.ensureHlsSegments(source, ...stream, 5);
+    const beyondEnd = hls.ensureHlsSegments(source, ...stream, 60);
+    const startedPlaying = vi.fn();
+    const reachedEnd = vi.fn();
+    void seek.then(startedPlaying);
+    void beyondEnd.then(reachedEnd);
+    const child = await started(0);
+    await child.writeManifest(false);
+    expect(await hls.ensureHlsSegments(source, ...stream)).toBe(true);
+    expect(await hls.ensureHlsSegments(source, ...stream, 3)).toBe(true);
+    expect(startedPlaying).not.toHaveBeenCalled();
+    const next = chunkName.replace("_000.ts", "_001.ts");
+    await writeFile(path.join(path.dirname(child.manifest), next), "second chunk");
+    await writeFile(child.manifest, `#EXTM3U\n#EXTINF:4.0,\n${chunkName}\n#EXTINF:3.0,\n${next}\n`);
+    expect(await seek).toBe(true);
+    expect(reachedEnd).not.toHaveBeenCalled();
+    child.finish(0);
+    expect(await beyondEnd).toBe(true);
+    expect(await readFile(child.manifest, "utf-8")).toContain("#EXT-X-ENDLIST");
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("unblocks a pending seek when conversion fails partway through", async () => {
+    const seek = hls.ensureHlsSegments(source, ...stream, 30);
+    const child = await started(0);
+    await child.writeManifest(false);
+    expect(await hls.ensureHlsSegments(source, ...stream)).toBe(true);
+    child.finish(1);
+    expect(await seek).toBe(false);
+    await removed(path.dirname(child.manifest));
+  });
+
   it("deletes a failed partial playlist even if it contains ENDLIST and regenerates on the next request", async () => {
     const first = hls.ensureHlsSegments(source, ...stream);
     const failed = await started(0);
@@ -232,7 +290,7 @@ describe("HLS conversion integrity", () => {
     await completed(child);
     expect(await ready).toBe(true);
     const receipt = JSON.parse(await readFile(path.join(cache, "source.json"), "utf-8"));
-    expect(receipt.sourceHash).toBe(createHash("sha256").update(source.identity).digest("hex").slice(0, 16));
+    expect(receipt.sourceHash).toBe(sourceHash);
   });
 
   it("isolates legacy caches whose ENDLIST cannot establish successful conversion", async () => {
@@ -242,6 +300,20 @@ describe("HLS conversion integrity", () => {
     expect(hls.hlsCacheDir(...stream)).not.toBe(legacy);
     const ready = hls.ensureHlsSegments(source, ...stream);
     const child = await started(0);
+    await completed(child);
+    expect(await ready).toBe(true);
+  });
+
+  it("keeps proxy credentials and Drive links out of encoder arguments and uses variant-specific chunk URLs", async () => {
+    const ready = hls.ensureHlsSegments({ ...source, headers: { Authorization: "Basic test-only" } }, ...stream);
+    const child = await started(0);
+    expect(child.args[child.args.indexOf("-i") + 1]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\//);
+    expect(child.args.join(" ")).not.toContain("test-only");
+    expect(child.args.join(" ")).not.toContain(source.url);
+    const oldHash = createHash("sha256").update(source.identity).digest("hex").slice(0, 16);
+    const chunk = child.args[child.args.indexOf("-hls_segment_filename") + 1];
+    expect(chunk).toContain(sourceHash);
+    expect(chunk).not.toContain(oldHash);
     await completed(child);
     expect(await ready).toBe(true);
   });

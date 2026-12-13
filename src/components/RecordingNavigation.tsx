@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { EventClip } from "../types";
 import { formatUtcOffset, recordingClockAt, recordingOffsetMs, recordingTimeCandidates, recordingWallTimeMs } from "../playback";
 import { formatPlaybackTime, RECORDING_NAVIGATION, recordingViewport } from "../recordingNavigation";
+import { Icon } from "./Icon";
 import "./RecordingNavigation.css";
 
 interface Props {
@@ -33,7 +34,9 @@ export function RecordingNavigation({ clips, total, position, seekTarget, offset
   const [jumpOpen, setJumpOpen] = useState(false);
   const [jumpError, setJumpError] = useState<string | null>(null);
   const [submittedWallTimeMs, setSubmittedWallTimeMs] = useState<number | null>(null);
+  const jumpButton = useRef<HTMLButtonElement>(null);
   const jumpInput = useRef<HTMLInputElement>(null);
+  const jumpForm = useRef<HTMLFormElement>(null);
   const dragging = useRef(false);
   const viewport = recordingViewport(total, windowSec ?? total, center);
   const { start, end, duration } = viewport;
@@ -62,9 +65,25 @@ export function RecordingNavigation({ clips, total, position, seekTarget, offset
   }, [seekTarget]);
 
   useEffect(() => {
-    if (jumpOpen) jumpInput.current?.focus();
+    if (!jumpOpen) return;
+    jumpInput.current?.focus();
+    const dismiss = (event: Event) => {
+      if (event.target instanceof Node && !jumpForm.current?.contains(event.target)
+        && !jumpButton.current?.contains(event.target)) setJumpOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
   }, [jumpOpen]);
 
+  const closeJump = () => {
+    setJumpOpen(false);
+    setSubmittedWallTimeMs(null);
+    jumpButton.current?.focus();
+  };
   const seek = (time: number) => {
     setFollowing(true);
     setCenter(time);
@@ -74,22 +93,29 @@ export function RecordingNavigation({ clips, total, position, seekTarget, offset
     const rect = event.currentTarget.getBoundingClientRect();
     return start + Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * duration;
   };
-  const gapPath = offsets.slice(0, -2).flatMap((offset, index) => {
+  const gapPath = useMemo(() => offsets.slice(0, -2).flatMap((offset, index) => {
     const gapStart = offset + durations[index];
     const gapEnd = offsets[index + 1];
     return completed[index] && gapEnd > gapStart && gapStart < end && gapEnd > start
       ? [`M${Math.max(0, percent(gapStart))},0H${Math.min(100, percent(gapEnd))}V1H${Math.max(0, percent(gapStart))}Z`] : [];
-  }).join("");
+  }).join(""), [offsets, completed, durations, start, end, duration]);
   // Dense minute boundaries obscure the clock on long recordings. Only draw
   // them when the current window has room to distinguish individual files.
-  const boundaries = offsets.slice(1, -1).filter((time) => time > start && time < end);
-  const tickTimes = Array.from({ length: 5 }, (_, index) => start + duration * index / 4);
+  const boundaries = useMemo(() => offsets.slice(1, -1).filter((time) => time > start && time < end), [offsets, start, end]);
+  const tickLabels = useMemo(() => Array.from({ length: 5 }, (_, index) =>
+    CLOCK.format(recordingClockAt(clips, start + duration * index / 4).wallTimeMs)), [clips, start, duration]);
   const hoverTime = preview ?? hover;
 
   return (
-    <div className="recording-navigation">
+    <div className="recording-navigation" onKeyDown={(event) => {
+      if (event.key === "Escape" && jumpOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeJump();
+      }
+    }}>
       <div className="recording-navigation-tools">
-        <label>View <select aria-label="Timeline window" value={windowSec !== null && windowSec < total ? windowSec : "all"} onChange={(event) => {
+        <label className="recording-window"><span>View</span><select aria-label="Timeline window" value={windowSec !== null && windowSec < total ? windowSec : "all"} onChange={(event) => {
           setWindowSec(event.target.value === "all" ? null : Number(event.target.value));
           setFollowing(true);
           setCenter(position);
@@ -97,12 +123,20 @@ export function RecordingNavigation({ clips, total, position, seekTarget, offset
           <option value="all">Whole recording</option>
           {WINDOWS.filter((seconds) => seconds < total).map((seconds) => <option key={seconds} value={seconds}>{seconds < 3600 ? `${seconds / 60} min` : "1 hour"}</option>)}
         </select></label>
-        <button type="button" disabled={start === 0} aria-label="Earlier timeline window" onClick={() => { setFollowing(false); setCenter(Math.max(duration / 2, start - duration / 2)); }}>‹</button>
-        <button type="button" disabled={end >= total} aria-label="Later timeline window" onClick={() => { setFollowing(false); setCenter(Math.min(total - duration / 2, end + duration / 2)); }}>›</button>
-        <button type="button" aria-pressed={following} onClick={() => { setFollowing(true); setCenter(position); }}>Follow playhead</button>
-        <button type="button" aria-expanded={jumpOpen} onClick={() => { setJumpOpen(!jumpOpen); setJumpError(null); setSubmittedWallTimeMs(null); }}>Jump to time</button>
+        {duration < total && <>
+        <button type="button" disabled={start === 0} aria-label="Earlier timeline window" onClick={() => { setFollowing(false); setCenter(Math.max(duration / 2, start - duration / 2)); }}><Icon name="previous" /></button>
+        <button type="button" disabled={end >= total} aria-label="Later timeline window" onClick={() => { setFollowing(false); setCenter(Math.min(total - duration / 2, end + duration / 2)); }}><Icon name="next" /></button>
+        <button type="button" aria-pressed={following} aria-label="Follow playhead" title="Follow playhead"
+          onClick={() => { setFollowing(!following); if (!following) setCenter(position); }}>
+          <Icon name="target" size={16} /><span>Follow playhead</span>
+        </button>
+        </>}
+        <button type="button" ref={jumpButton} aria-expanded={jumpOpen} aria-label="Jump to time" title="Jump to time"
+          onClick={() => { setJumpOpen(!jumpOpen); setJumpError(null); setSubmittedWallTimeMs(null); }}>
+          <Icon name="clock" size={16} /><span>Jump to time</span>
+        </button>
       </div>
-      {jumpOpen && <form className="recording-jump" onSubmit={(event) => {
+      {jumpOpen && <form ref={jumpForm} className="recording-jump" onSubmit={(event) => {
         event.preventDefault();
         const value = jumpInput.current!.value;
         try {
@@ -110,7 +144,10 @@ export function RecordingNavigation({ clips, total, position, seekTarget, offset
           const choices = recordingTimeCandidates(clips, total, wallTimeMs);
           if (choices.length === 0) throw new Error("Choose a recorded local time within this recording. Clock changes can skip local times.");
           setSubmittedWallTimeMs(choices.length > 1 ? wallTimeMs : null);
-          if (choices.length === 1) seek(choices[0].timeSec);
+          if (choices.length === 1) {
+            seek(choices[0].timeSec);
+            closeJump();
+          }
           setJumpError(null);
         } catch (error) {
           setSubmittedWallTimeMs(null);
@@ -119,10 +156,11 @@ export function RecordingNavigation({ clips, total, position, seekTarget, offset
       }}>
         <label>Recorded local time <input ref={jumpInput} type="datetime-local" step="1" required defaultValue={inputTime(position)} aria-label="Recorded local time" onChange={() => { setSubmittedWallTimeMs(null); setJumpError(null); }} /></label>
         <button type="submit">Go</button>
+        <button type="button" aria-label="Close time picker" onClick={closeJump}><Icon name="close" /></button>
         {jumpError && <span role="alert">{jumpError}</span>}
         {jumpChoices.length > 1 && <div className="recording-jump-choices" role="status">
           <span>This time occurs more than once. Choose an occurrence:</span>
-          {jumpChoices.map((choice) => <button type="button" key={choice.timeSec} onClick={() => { seek(choice.timeSec); setSubmittedWallTimeMs(null); }}>{clock(choice.timeSec, true)}</button>)}
+          {jumpChoices.map((choice) => <button type="button" key={choice.timeSec} onClick={() => { seek(choice.timeSec); closeJump(); }}>{clock(choice.timeSec, true)}</button>)}
         </div>}
       </form>}
       {clockChanges.length > 0 && <div className="recording-clock-changes" role="status">
@@ -130,7 +168,7 @@ export function RecordingNavigation({ clips, total, position, seekTarget, offset
       </div>}
       {triggers.length > 1 && <div className="recording-clock-changes">The event time repeats; both possible event moments are marked.</div>}
       <div className="recording-clock-labels" aria-hidden="true">
-        {tickTimes.map((time, index) => <span key={index}>{clock(time, false)}</span>)}
+        {tickLabels.map((label, index) => <span key={index}>{label}</span>)}
       </div>
       <div className="player-timeline" role="slider" tabIndex={0}
         aria-label="Recording position" aria-valuemin={0} aria-valuemax={total} aria-valuenow={Math.min(displayedPosition, total)}
@@ -174,7 +212,7 @@ export function RecordingNavigation({ clips, total, position, seekTarget, offset
         {hoverTime !== null && <span className="player-timeline-tooltip" style={{ left: `${Math.max(0, Math.min(100, percent(hoverTime)))}%`, transform: `translateX(-${Math.max(0, Math.min(100, percent(hoverTime)))}%)` }}>{clock(hoverTime, true)} · {formatPlaybackTime(hoverTime)}</span>}
         {loading && <span className="player-timeline-loading">Loading…</span>}
       </div>
-      {duration < total && <label className="recording-overview">Browse recording
+      {duration < total && <label className="recording-overview"><span>Browse recording</span>
         <input type="range" aria-label="Timeline window position" min={duration / 2} max={total - duration / 2} step="1" value={start + duration / 2}
           aria-valuetext={`${clock(start, true)} to ${clock(end, true)}`} onChange={(event) => { setFollowing(false); setCenter(Number(event.target.value)); }} />
       </label>}

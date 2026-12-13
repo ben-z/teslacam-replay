@@ -1,0 +1,140 @@
+// Run after a production build. All fixtures and cached media are temporary.
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+import { startDrive, startReplay } from "./drive-fixture.mjs";
+
+const chrome = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
+assert(chrome && existsSync("dist/index.html"), "Run npm run build and set CHROME_PATH first.");
+const cache = await mkdtemp(join(tmpdir(), "replay-load-"));
+// Suppress per-page server timing logs in this standalone process.
+console.info = () => {};
+const minutes = 1241;
+const latency = 40;
+let drive, server, browser;
+try {
+  drive = await startDrive(cache, { minutes, latency });
+  server = await startReplay(cache, drive);
+  const origin = "http://127.0.0.1:" + server.address().port;
+  let lists = 0, reads = 0, bytes = 0, wholeMovies = 0;
+  drive.on("request", (request) => {
+    if (request.url.startsWith("/api/list?")) lists++;
+    if (!request.url.startsWith("/file/")) return;
+    const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
+    if (!range) { wholeMovies++; return; }
+    reads++;
+    bytes += Number(range[2]) - Number(range[1]) + 1;
+  });
+  const timings = [];
+  let etag;
+  for (const stage of ["cold", "repeat", "validated"]) {
+    lists = reads = bytes = wholeMovies = 0;
+    const start = performance.now();
+    const catalog = await fetch(origin + "/api/archive/RecentClips");
+    assert.equal(catalog.status, 200);
+    const { dates } = await catalog.json();
+    const hint = catalog.headers.get("X-Archive-Catalog");
+    const route = origin + "/api/archive/RecentClips/" + dates[0] + "?catalog=" + hint;
+    const response = await fetch(route, { headers: stage === "validated" ? { "If-None-Match": etag } : {} });
+    const body = await response.text();
+    timings.push({ stage, elapsedMs: Math.round(performance.now() - start), lists, reads, bytes, responseBytes: Buffer.byteLength(body) });
+    assert.equal(wholeMovies, 0, "Browsing must never read a complete movie");
+    assert.equal(lists, 1 + Math.ceil(minutes * 6 / 1000), "Expected one catalog listing and one pass over the day");
+    if (stage !== "cold") assert.equal(reads, 0);
+    if (stage === "validated") {
+      assert.equal(response.status, 304);
+      assert.equal(body, "");
+      assert.equal(response.headers.get("ETag"), etag);
+      continue;
+    }
+    assert.equal(response.status, 200);
+    etag = response.headers.get("ETag");
+    assert(etag);
+    const clips = JSON.parse(body).events.flatMap((event) => event.clips);
+    assert.equal(clips.length, minutes);
+    for (const [i, clip] of clips.entries()) {
+      assert.equal(clip.captureTimeMs, Date.UTC(2026, 10, 15, 0, i));
+      assert.equal(clip.cameras.length, 6);
+    }
+  }
+  console.log("Synthetic archive with " + latency + " ms per Drive request");
+  console.table(timings);
+
+  browser = await chromium.launch({ executablePath: chrome });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  // Hold network reads so the measured cards can only come from IndexedDB.
+  await page.route("**/api/archive/**", () => {});
+  await page.goto(origin, { waitUntil: "domcontentloaded" });
+  await page.locator(".browse-scope").waitFor();
+  await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("teslacam-replay-recordings", 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const tx = db.transaction(["catalogs", "days"], "readwrite");
+    const dates = Array.from({ length: 120 }, (_, i) => new Date(Date.UTC(2026, 11, 1 - i)).toISOString().slice(0, 10));
+    const type = "RecentClips";
+    const angles = ["front", "left_repeater", "right_repeater", "back", "left_pillar", "right_pillar"];
+    for (const source of [type, "SavedClips", "SentryClips"]) {
+      tx.objectStore("catalogs").put({ type: source, dates: source === type ? dates : [] });
+    }
+    for (const date of dates) {
+      const events = Array.from({ length: 40 }, (_, row) => {
+        const start = Date.parse(date) + row * 30 * 60_000;
+        const clips = Array.from({ length: 30 }, (_, minute) => {
+          const captureTimeMs = start + minute * 60_000;
+          const timestamp = new Date(captureTimeMs).toISOString().slice(0, 19).replace("T", "_").replaceAll(":", "-");
+          return { timestamp, captureTimeMs, durationSec: 60, cameras: [...angles] };
+        });
+        return {
+          type, id: clips[0].timestamp, timestamp: new Date(start).toISOString().slice(0, 19),
+          hasThumbnail: false, totalDurationSec: 1800, cameraCount: 6, clips,
+        };
+      });
+      tx.objectStore("days").put({ type, date, events });
+    }
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+  });
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      if (!performance.getEntriesByName("first-recording").length && document.querySelector(".browse-card-open")) {
+        performance.mark("first-recording");
+      }
+      if (document.querySelector(".browse-scope")?.textContent.includes("4800 recordings loaded")) {
+        performance.mark("full-history");
+        observer.disconnect();
+      }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  const runs = [];
+  for (let run = 1; run <= 3; run++) {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => performance.getEntriesByName("full-history").length);
+    runs.push(await page.evaluate(async (run) => {
+      const restoreMs = Math.round(performance.getEntriesByName("full-history")[0].startTime);
+      const firstCardMs = Math.round(performance.getEntriesByName("first-recording")[0].startTime);
+      const toggle = [...document.querySelectorAll("button")].find((button) => button.textContent === "Timeline");
+      const started = performance.now();
+      toggle.click();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { run, firstCardMs, restoreMs, timelineMs: Math.round(performance.now() - started) };
+    }, run));
+    assert.equal(await page.locator(".timeline-day").count(), 7);
+  }
+  console.log("Chromium restore of 120 days and 144,000 clips, with live catalogs held");
+  console.table(runs);
+} finally {
+  await browser?.close();
+  server?.close();
+  drive?.close();
+  await rm(cache, { recursive: true, force: true });
+}

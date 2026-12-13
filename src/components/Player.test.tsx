@@ -15,7 +15,7 @@ interface HlsDouble {
 
 const { instances, runtime } = vi.hoisted(() => ({ instances: [] as HlsDouble[], runtime: { native: false } }));
 
-vi.mock("hls.js", () => ({
+vi.mock("hls.js/light", () => ({
   default: class {
     static isSupported = () => !runtime.native;
     static Events = { ERROR: "error", LEVEL_LOADED: "levelLoaded", FRAG_BUFFERED: "fragBuffered" };
@@ -68,6 +68,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.useRealTimers();
   container.remove();
   vi.restoreAllMocks();
 });
@@ -96,6 +97,7 @@ describe("opening at a selected recording time", () => {
     expect(position()).toBe(20 * 3600 + 20);
     expect(instances).toHaveLength(1);
     expect(instances[0].url).toContain("/2026-10-21_20-00-00/front/stream.m3u8");
+    expect(new URL(instances[0].url).searchParams.get("start")).toBe("20");
     expect(instances[0].video!.currentTime).toBe(20);
     expect(instances.some((source) => source.url.includes("/2026-10-21_00-00-00/front/"))).toBe(false);
   });
@@ -126,6 +128,19 @@ describe("opening at a selected recording time", () => {
 
 
 describe("seeking across recording gaps and missing cameras", () => {
+  it("replaces a pending playlist with one that can reach the new seek position", async () => {
+    await open(recording(["2026-10-21_20-00-00"], ["front"]), 0);
+    const before = instances[0];
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" })); });
+    expect(before.destroyed).toBe(true);
+    expect(position()).toBe(5);
+    expect(new URL(instances[1].url).searchParams.get("start")).toBe("5");
+    await act(async () => instances[1].complete(55));
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" })); });
+    expect(position()).toBe(10);
+    expect(instances).toHaveLength(2);
+  });
+
   it("shows a measured recording gap and lets the user continue at the next source file", async () => {
     const event = recording(["2026-10-21_20-00-00", "2026-10-21_20-01-00"], ["front"]);
     await open(event, 45);
@@ -158,6 +173,55 @@ describe("seeking across recording gaps and missing cameras", () => {
   });
 });
 
+
+describe("media clock synchronization", () => {
+  it("uses the media position through delayed ticks, stalls and a pause between ticks", async () => {
+    vi.useFakeTimers();
+    runtime.native = true;
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
+    await open(recording(["2026-10-21_20-00-00"], ["front"]), 0);
+    const video = container.querySelector("video")!;
+    Object.defineProperties(video, {
+      readyState: { configurable: true, value: 4 },
+      paused: { configurable: true, value: false },
+      currentSrc: { configurable: true, get: () => video.src },
+    });
+    await act(async () => { video.dispatchEvent(new Event("canplay")); });
+    const play = container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!;
+    await act(async () => play.click());
+    video.currentTime = 1.75;
+    act(() => vi.advanceTimersByTime(2_000));
+    expect(position()).toBe(1.75);
+    expect(video.currentTime).toBe(1.75);
+    act(() => { video.dispatchEvent(new Event("waiting")); });
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(position()).toBe(1.75);
+    video.currentTime = 2.1;
+    act(() => { video.dispatchEvent(new Event("playing")); });
+    act(() => vi.advanceTimersByTime(200));
+    expect(position()).toBe(2.1);
+    video.currentTime = 2.35;
+    await act(async () => play.click());
+    expect(position()).toBe(2.35);
+    expect(play.getAttribute("aria-label")).toBe("Play");
+  });
+
+  it("keeps the two-camera grid stable and supports focusing a tile from the keyboard", async () => {
+    const event = recording(["2026-10-21_20-00-00", "2026-10-21_20-01-00"], ["front", "back"]);
+    event.clips[1].cameras = ["front"];
+    await open(event, 0);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    expect(container.querySelector(".player-videos-grid")?.getAttribute("data-cameras")).toBe("2");
+    expect(container.querySelectorAll("button.player-focus-cell")).toHaveLength(2);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Next segment"]')!.click());
+    expect(container.querySelectorAll(".player-video-cell")).toHaveLength(2);
+    expect(container.querySelector(".player-missing")?.textContent).toContain("No footage");
+    expect(container.querySelectorAll("button.player-focus-cell")).toHaveLength(1);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Focus Front camera"]')!.click());
+    expect(container.querySelector(".player-videos-focus")).not.toBeNull();
+    expect(position()).toBe(60);
+  });
+});
 
 describe("native HLS final-segment seeking", () => {
   it("keeps a native EVENT playlist's infinite duration provisional while preserving the requested position", async () => {

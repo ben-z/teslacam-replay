@@ -17,6 +17,10 @@ RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 COPY server ./server
 COPY src ./src
+# A checkout created under umask 077 would otherwise leave root-only sources.
+RUN chmod -R a+rX package.json dist server src \
+    && mkdir cache && chown 65532:65532 cache
+USER 65532:65532
 
 ENV NODE_ENV=production
 ENV SERVE_FRONTEND=true

@@ -48,6 +48,21 @@ beforeEach(() => {
 });
 
 describe("independent archive resources", () => {
+  it("starts live reads during a slow restore without resurrecting removed days or overwriting fresh data", async () => {
+    const cache = deferred<SavedArchive>();
+    vi.mocked(readRecordingCache).mockReturnValue(cache.promise);
+    vi.mocked(fetchArchiveCatalog).mockImplementation(async (source) => ({ type: source, dates: source === type ? [head.date] : [] }));
+    const archive = new RecordingArchive();
+    const start = archive.start();
+    await vi.waitFor(() => expect(archiveEvents(archive.getSnapshot())[0]?.city).toBe("Live recording"));
+    expect(archive.getSnapshot().restored).toBe(false);
+    cache.resolve(savedArchive());
+    await start;
+    expect(archiveEvents(archive.getSnapshot()).map((event) => event.city)).toEqual(["Live recording"]);
+    expect(archive.getSnapshot().catalogs[type]?.dates).toEqual([head.date]);
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head);
+  });
+
   it("restores complete saved days while catalog requests are held, without rescanning historical days", async () => {
     useSavedArchive();
     const catalog = deferred<ArchiveCatalog>();
@@ -61,6 +76,41 @@ describe("independent archive resources", () => {
     catalog.resolve({ type, dates });
     await start;
     expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head);
+  });
+
+  it("keeps live changes when history arrives after the first restored cards", async () => {
+    const saved = savedArchive();
+    const history = deferred<SavedArchive>();
+    const catalog = deferred<ArchiveCatalog>();
+    vi.mocked(readRecordingCache).mockImplementation((showLatest) => {
+      showLatest!({ ...saved, days: [saved.days[0]] });
+      return history.promise;
+    });
+    vi.mocked(fetchArchiveCatalog).mockImplementation(async (source) => source === type ? catalog.promise : { type: source, dates: [] });
+    const archive = new RecordingArchive();
+    const startup = archive.start();
+    expect(archive.getSnapshot().restored).toBe(false);
+    expect(archiveEvents(archive.getSnapshot())[0].city).toBe("Saved head");
+    catalog.resolve({ type, dates: [head.date] });
+    await vi.waitFor(() => expect(archiveEvents(archive.getSnapshot())[0].city).toBe("Live recording"));
+    history.resolve(saved);
+    await startup;
+    expect(archiveEvents(archive.getSnapshot()).map((event) => event.city)).toEqual(["Live recording"]);
+    expect(archive.getSnapshot().restored).toBe(true);
+  });
+
+  it("validates a saved revision without rewriting the day or its clips to IndexedDB", async () => {
+    useSavedArchive();
+    const saved = savedArchive();
+    const latest = saved.days[0];
+    latest.etag = 'W/"archive-1-' + "a".repeat(43) + '"';
+    vi.mocked(readRecordingCache).mockResolvedValue(saved);
+    vi.mocked(fetchArchiveDay).mockResolvedValue(latest);
+    const archive = new RecordingArchive();
+    await archive.start();
+    await vi.waitFor(() => expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith(head, latest));
+    expect(archive.getSnapshot().days[archiveDayKey(head)]).toBe(latest);
+    expect(writeArchiveDay).not.toHaveBeenCalled();
   });
 
   it("loads an older day while the catalog and then the latest day remain pending", async () => {

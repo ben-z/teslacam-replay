@@ -1,4 +1,6 @@
 import { memo, useMemo, useState, useCallback, type ReactNode } from "react";
+import { validatedTimeBounds } from "../archive";
+import { Icon } from "./Icon";
 import type { DashcamEvent } from "../types";
 import { compareRecordingOrder } from "../events";
 import { formatUtcOffset, recordingOffsetMs, recordingWallTimeMs } from "../playback";
@@ -7,6 +9,7 @@ import "./Timeline.css";
 interface Props {
   events: DashcamEvent[];
   fromDate?: string;
+  throughDate?: string;
   onSelectEvent?: (event: DashcamEvent, sessionList: DashcamEvent[], startTime?: number) => void;
   footer?: ReactNode;
 }
@@ -75,13 +78,16 @@ export function timelineSelectionTime(event: DashcamEvent, dateStr: string, hour
 }
 
 /** Draw calendar ranges while retaining full source recordings for selection. */
-export function buildTimeline(events: DashcamEvent[], fromDate?: string): { days: DayData[]; sessionList: DashcamEvent[] } {
+export function buildTimeline(events: DashcamEvent[], fromDate?: string, throughDate?: string): { days: DayData[]; sessionList: DashcamEvent[] } {
   if (fromDate !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
     throw new Error(`Invalid Timeline start date: ${fromDate}`);
   }
   const fromDay = fromDate === undefined ? undefined : recordingWallTimeMs(`${fromDate}T00:00:00`);
+  const until = throughDate === undefined ? Infinity : recordingWallTimeMs(`${throughDate}T00:00:00`) + DAY_MS;
   const dayMap = new Map<string, { day: number; utcOffsetMs: number; firstCaptureTimeMs: number; sessions: Map<string, SessionBlock> }>();
   for (const event of events) {
+    const range = validatedTimeBounds(event);
+    if (range && (range.start >= until || (fromDay !== undefined && range.end <= fromDay))) continue;
     const key = `${event.type}/${event.id}`;
     for (const clip of event.clips) {
       if (!Number.isFinite(clip.durationSec) || clip.durationSec <= 0) {
@@ -89,7 +95,7 @@ export function buildTimeline(events: DashcamEvent[], fromDate?: string): { days
       }
       const utcOffsetMs = recordingOffsetMs(clip);
       const start = clip.captureTimeMs + utcOffsetMs;
-      const end = start + clip.durationSec * 1000;
+      const end = Math.min(until, start + clip.durationSec * 1000);
       const firstDay = Math.floor(start / DAY_MS) * DAY_MS;
       for (let day = fromDay === undefined ? firstDay : Math.max(firstDay, fromDay); day < end; day += DAY_MS) {
         const dayKey = `${day}/${utcOffsetMs}`;
@@ -152,10 +158,10 @@ export function buildTimeline(events: DashcamEvent[], fromDate?: string): { days
   };
 }
 
-export function Timeline({ events, fromDate, onSelectEvent, footer }: Props) {
+export function Timeline({ events, fromDate, throughDate, onSelectEvent, footer }: Props) {
   const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
 
-  const { days, sessionList } = useMemo(() => buildTimeline(events, fromDate), [events, fromDate]);
+  const { days, sessionList } = useMemo(() => buildTimeline(events, fromDate, throughDate), [events, fromDate, throughDate]);
   const dayCount = new Set(days.map((day) => day.dateStr)).size;
 
   const handleSessionClick = useCallback((session: SessionBlock, day: DayData, hour: number) => {
@@ -244,7 +250,7 @@ export function Timeline({ events, fromDate, onSelectEvent, footer }: Props) {
       {tooltip && (
         <div
           className="timeline-tooltip"
-          style={{ left: tooltip.x, top: tooltip.y }}
+          style={{ left: Math.max(8, Math.min(tooltip.x, window.innerWidth - 300)), top: Math.max(8, tooltip.y - 10) }}
         >
           {tooltip.text}
         </div>
@@ -264,6 +270,9 @@ const TimelineDayRow = memo(function TimelineDayRow({
   onBarPointerMove: (e: React.PointerEvent, day: DayData) => void;
   onTooltipClear: () => void;
 }) {
+  // Dense days may have hundreds of links. Build them on first expansion
+  // while retaining the native disclosure and its keyboard behavior.
+  const [revealed, setRevealed] = useState(false);
   return (
     <div className="timeline-day">
       <div className="timeline-day-overview">
@@ -308,26 +317,31 @@ const TimelineDayRow = memo(function TimelineDayRow({
           </div>
         </div>
       </div>
-      <details className="timeline-recordings">
-        <summary>{day.sessions.length} recording{day.sessions.length !== 1 ? "s" : ""} on {day.dateStr}{day.offsetLabel ? ` ${day.offsetLabel}` : ""}</summary>
-        <div className="timeline-session-list">
+      <details className="timeline-recordings" onToggle={(event) => {
+        if (event.currentTarget.open) setRevealed(true);
+      }}>
+        <summary aria-label={`${day.sessions.length} recording${day.sessions.length === 1 ? "" : "s"} on ${day.dateStr}${day.offsetLabel ? ` ${day.offsetLabel}` : ""}`}>
+          <Icon name="next" size={15} />
+          {day.sessions.length} recording{day.sessions.length !== 1 ? "s" : ""}
+        </summary>
+        {(revealed || day.sessions.length <= 8) && <div className="timeline-session-list">
           {[...day.sessions].sort((a, b) => b.startHour - a.startHour).map((session) => {
             const type = EVENT_TYPE_CLASS[session.event.type];
             return (
-              <button
-                type="button"
-                key={`${session.event.type}/${session.event.id}`}
-                className="timeline-session-button"
-                aria-label={`Open ${type} recording at ${formatTimeDetailed(session.startHour)} on ${day.dateStr}${day.offsetLabel ? ` ${day.offsetLabel}` : ""}`}
-                onClick={() => onSessionClick(session, day, session.startHour)}
-              >
+              <div key={`${session.event.type}/${session.event.id}`} className="timeline-session">
                 <span className={`timeline-session-type timeline-segment--${type}`}>{type}</span>
-                <span>{formatTimeDetailed(session.startHour)}</span>
+                <button type="button" className="timeline-session-button"
+                  aria-label={`Open ${type} recording at ${formatTimeDetailed(session.startHour)} on ${day.dateStr}${day.offsetLabel ? ` ${day.offsetLabel}` : ""}`}
+                  onClick={() => onSessionClick(session, day, session.startHour)}>
+                  {formatTimeDetailed(session.startHour)}
+                </button>
+                {session.event.city && <span className="timeline-city">{session.event.city}</span>}
                 <span className="timeline-session-duration">about {formatDurationShort(session.durationMin)}</span>
-              </button>
+                <Icon name="play" size={14} />
+              </div>
             );
           })}
-        </div>
+        </div>}
       </details>
     </div>
   );

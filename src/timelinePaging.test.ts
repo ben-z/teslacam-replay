@@ -29,6 +29,12 @@ const CATALOGS = catalogs({ RecentClips: ["2026-10-24"] });
 const DAYS = loaded(recent("2026-10-24"));
 
 describe("requested Timeline archive days", () => {
+  it("resets an expanded window when a refresh moves the newest date before its start", () => {
+    expect(timelinePaging([LATEST], CATALOGS, DAYS, "2026-11-04")).toMatchObject({
+      fromDate: "2026-10-18", newestDate: "2026-10-24", requiredDays: [recent("2026-10-24")],
+    });
+  });
+
   it("requests seven calendar days ending on the latest actual clip day", () => {
     expect(TIMELINE_WINDOW_DAYS).toBe(7);
     expect(timelinePaging([LATEST], CATALOGS, DAYS)).toEqual({
@@ -112,6 +118,20 @@ describe("requested Timeline archive days", () => {
     const result = timelinePaging([LATEST, event], sources, loaded(saved("2026-10-25")), "2026-10-24");
     expect(result.rangeIncomplete).toBe(false);
     expect(buildTimeline([LATEST, event], result.fromDate).sessionList).toContain(event);
+  });
+
+  it("includes only the following calendar day's trigger folders when a historical week ends at midnight", () => {
+    const dates = ["2026-11-29", "2026-10-26", "2026-10-25", "2026-10-24"];
+    const sources = catalogs({ SavedClips: dates, SentryClips: dates, RecentClips: dates });
+    const week = timelinePaging([], sources, {}, undefined, "2026-10-24");
+    expect(week.loadDays).toEqual([
+      saved("2026-10-25"), sentry("2026-10-25"),
+      saved("2026-10-24"), sentry("2026-10-24"), recent("2026-10-24"),
+    ]);
+    const across = { ...recording("2026-10-24_23-59-30", "SavedClips", 60), id: "2026-10-25_00-01-00" };
+    const data = buildTimeline([across], week.fromDate, week.newestDate);
+    expect(data.days.map((day) => day.dateStr)).toEqual(["2026-10-24"]);
+    expect(data.days[0].sessions[0].endHour).toBe(24);
   });
 
   it("loads a Saved boundary folder containing clips after its trigger day", () => {
@@ -293,4 +313,17 @@ describe("Timeline calendar navigation", () => {
     expect(() => earlierTimelineDate(date, 7)).toThrow();
     expect(() => timelinePaging([LATEST], CATALOGS, DAYS, date)).toThrow();
   });
+});
+
+it("bounds a historical week at the requested date even with a newer library and midnight footage", () => {
+  const past = recording("2026-06-02_23-59-30", "RecentClips", 60);
+  const entries = catalogs({ RecentClips: ["2026-10-24", "2026-09-20", "2026-06-02", "2026-05-28", "2026-05-25", "2026-05-23"] });
+  const page = timelinePaging([past, LATEST], entries, DAYS, undefined, "2026-06-02");
+  expect(page.fromDate).toBe("2026-05-27");
+  expect(page.newestDate).toBe("2026-06-02");
+  expect(page.loadDays).toEqual([recent("2026-06-02"), recent("2026-05-28"), recent("2026-05-25")]);
+  const timeline = buildTimeline([past, LATEST], page.fromDate, page.newestDate);
+  expect(timeline.sessionList).toEqual([past]);
+  expect(timeline.days.map((day) => day.dateStr)).toEqual(["2026-06-02"]);
+  expect(timeline.days[0].sessions[0].endHour).toBe(24);
 });

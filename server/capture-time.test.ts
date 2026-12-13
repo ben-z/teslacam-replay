@@ -56,6 +56,59 @@ beforeEach(async () => { cacheDirectory = await mkdtemp(path.join(tmpdir(), "tes
 afterEach(async () => { await rm(cacheDirectory, { recursive: true, force: true }); });
 
 describe("original MP4 creation time", () => {
+  function trailingFixture(seconds: number, videoSize = 20_000_000, trackSize = 18_000, version = 0) {
+    const header = movieHeader(version, CAPTURE_TIME + seconds * 1000);
+    const movie = box("moov", Buffer.concat([header, box("trak", Buffer.alloc(trackSize), false)]), false);
+    const sample = fixture(movie, videoSize, false);
+    sample.source.id = String(seconds);
+    return sample;
+  }
+
+  async function trainedReader() {
+    const files = Array.from({ length: 4 }, (_, i) => trailingFixture(i));
+    const read = vi.fn((file: DriveFileSource, start: number, end: number) => files[Number(file.id)].readRange(file, start, end));
+    const reader = new CaptureTimeReader(read, cacheDirectory);
+    for (const file of files) await reader.read(file.source);
+    expect(read).toHaveBeenCalledTimes(8);
+    return { reader, files };
+  }
+
+  it.each([0, 1])("reads each new trailing version %i movie's own timestamp in one bounded request", async (version) => {
+    const { reader, files } = await trainedReader();
+    const file = trailingFixture(4, 40_000_000, 18_250, version);
+    files.push(file);
+    expect(await reader.read(file.source)).toBe(CAPTURE_TIME + 4000);
+    expect(file.readRange).toHaveBeenCalledTimes(1);
+    const [, start, end] = file.readRange.mock.calls[0];
+    expect(start).toBeGreaterThan(39_990_000);
+    expect(end - start + 1).toBe(4096);
+  });
+
+  it("falls back to a box walk for partial minutes and adapts when the layout changes", async () => {
+    const { reader, files } = await trainedReader();
+    for (let i = 4; i < 12; i++) {
+      const file = trailingFixture(i, 3_000_000, 6_000);
+      files.push(file);
+      expect(await reader.read(file.source)).toBe(CAPTURE_TIME + i * 1000);
+    }
+    expect(files[4].readRange).toHaveBeenCalledTimes(3);
+    expect(files.at(-1)!.readRange).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["length", "child", "track", "version"])("rejects a misleading moov marker in video bytes with a bad %s", async (fault) => {
+    const { reader, files } = await trainedReader();
+    const file = trailingFixture(4, 3_000_000, 6_000);
+    const fake = trailingFixture(5).sections[1].bytes.subarray(0, 150);
+    if (fault === "length") fake.writeUInt32BE(9);
+    if (fault === "child") fake.write("free", 12);
+    if (fault === "track") fake.writeUInt32BE(100_000, 116);
+    if (fault === "version") fake[16] = 2;
+    file.sections.push({ offset: file.source.sizeBytes! - 18_124, bytes: fake });
+    files.push(file);
+    expect(await reader.read(file.source)).toBe(CAPTURE_TIME + 4000);
+    expect(file.readRange).toHaveBeenCalledTimes(3);
+  });
+
   it("reads the UTC creation time after a large media box without downloading the video", async () => {
     const { source, readRange } = fixture(box("moov", movieHeader(0, CAPTURE_TIME), false), 60_000_000, false);
     const reader = new CaptureTimeReader(readRange, cacheDirectory);
@@ -158,7 +211,7 @@ describe("capture-time metadata cache", () => {
   });
 
   it.each([
-    "id", "modifiedTime", "sizeBytes",
+    "id", "modifiedTime", "sizeBytes", "md5Checksum",
   ])("invalidates metadata when the source identity changes: %s", async (field) => {
     const { source, readRange, sections } = fixture(box("moov", movieHeader(0, CAPTURE_TIME), false), 20, true);
     // An mdat size of zero extends to EOF, including a changed source's new size.
@@ -180,13 +233,16 @@ describe("capture-time metadata cache", () => {
     expect(await reader.read(source)).toBe(CAPTURE_TIME);
   });
 
-  it("fails explicitly on a corrupt cache entry", async () => {
+  it.each(["null", "{"])("reports a corrupt cache entry and repairs it on retry (%s)", async (invalid) => {
     const { source, readRange } = fixture(box("moov", movieHeader(0, CAPTURE_TIME), false), 20, true);
     const reader = new CaptureTimeReader(readRange, cacheDirectory);
     await reader.read(source);
     const [name] = await readdir(cacheDirectory);
-    await writeFile(path.join(cacheDirectory, name), "null");
+    await writeFile(path.join(cacheDirectory, name), invalid);
     await expect(reader.read(source)).rejects.toThrow("Invalid cached MP4 capture time");
     expect(readRange).toHaveBeenCalledTimes(1);
+    expect(await reader.read(source)).toBe(CAPTURE_TIME);
+    expect(await reader.read(source)).toBe(CAPTURE_TIME);
+    expect(readRange).toHaveBeenCalledTimes(2);
   });
 });

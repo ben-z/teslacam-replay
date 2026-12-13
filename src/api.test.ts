@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchArchiveCatalog, fetchArchiveDay } from "./api";
+import { fetchArchiveCatalog, fetchArchiveDay, fetchEvent } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 const key = { type: "RecentClips", date: "2026-11-01" } as const;
@@ -19,6 +19,25 @@ describe("archive resource API", () => {
     expect(fetch).toHaveBeenLastCalledWith("/api/archive/RecentClips/2026-11-01", { cache: "no-store" });
   });
 
+  it("reuses only a matching, validated day on a 304 response", async () => {
+    const tag = 'W/"archive-1-' + "a".repeat(43) + '"';
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...key, events: [] }, { headers: { ETag: tag } }));
+    vi.stubGlobal("fetch", fetch);
+    const saved = await fetchArchiveDay(key);
+    expect(saved.etag).toBe(tag);
+    fetch.mockResolvedValue(new Response(null, { status: 304, headers: { ETag: tag } }));
+    expect(await fetchArchiveDay(key, saved)).toBe(saved);
+    expect(fetch).toHaveBeenLastCalledWith("/api/archive/RecentClips/2026-11-01", {
+      cache: "no-store", headers: { "If-None-Match": tag },
+    });
+    await expect(fetchArchiveDay(key, { ...saved, date: "2026-11-02" })).rejects.toThrow("HTTP 304");
+    expect(fetch.mock.calls.at(-1)![1]).toEqual({ cache: "no-store" });
+    await expect(fetchArchiveDay(key, { ...saved, etag: "corrupt" })).rejects.toThrow("HTTP 304");
+    expect(fetch.mock.calls.at(-1)![1]).toEqual({ cache: "no-store" });
+    fetch.mockResolvedValue(new Response(null, { status: 304, headers: { ETag: tag.replace("1-", "2-") } }));
+    await expect(fetchArchiveDay(key, saved)).rejects.toThrow("HTTP 304");
+  });
+
   it("rejects incomplete or incorrectly ordered date catalogs", async () => {
     reply({ type: "RecentClips", dates: ["2026-10-31", "2026-11-01"] }, 200);
     await expect(fetchArchiveCatalog("RecentClips")).rejects.toThrow("sorted newest first");
@@ -26,11 +45,51 @@ describe("archive resource API", () => {
     await expect(fetchArchiveCatalog("RecentClips")).rejects.toThrow("Invalid archive catalog");
   });
 
+  it("passes the latest catalog hint only to its own source and drops it when refreshing", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ type: "SavedClips", dates: [key.date] }, {
+      headers: { "X-Archive-Catalog": "newest" },
+    }));
+    vi.stubGlobal("fetch", fetch);
+    const saved = { ...key, type: "SavedClips" } as const;
+    await fetchArchiveCatalog("SavedClips");
+    fetch.mockResolvedValueOnce(Response.json({ ...saved, events: [] }));
+    await fetchArchiveDay(saved);
+    expect(fetch.mock.calls.at(-1)![0]).toBe("/api/archive/SavedClips/2026-11-01?catalog=newest");
+    fetch.mockResolvedValueOnce(Response.json({ ...key, events: [] }));
+    await fetchArchiveDay(key);
+    expect(fetch.mock.calls.at(-1)![0]).toBe("/api/archive/RecentClips/2026-11-01");
+    fetch.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    await expect(fetchArchiveCatalog("SavedClips")).rejects.toThrow("HTTP 503");
+    fetch.mockResolvedValueOnce(Response.json({ ...saved, events: [] }));
+    await fetchArchiveDay(saved);
+    expect(fetch.mock.calls.at(-1)![0]).toBe("/api/archive/SavedClips/2026-11-01");
+  });
+
   it("rejects a response belonging to another source or day", async () => {
     reply({ type: "SavedClips", dates: [] }, 200);
     await expect(fetchArchiveCatalog("RecentClips")).rejects.toThrow("Expected RecentClips");
     reply({ ...key, date: "2026-10-31", events: [] }, 200);
     await expect(fetchArchiveDay(key)).rejects.toThrow("Expected RecentClips/2026-11-01");
+  });
+
+  it("accepts a canonical Recent link only when it includes the requested clip", async () => {
+    const timestamp = "2026-11-01_10-00-00";
+    const id = "2026-11-01_09-59-00";
+    const event = {
+      type: "RecentClips", id, timestamp: id, hasThumbnail: false, totalDurationSec: 120,
+      clips: [id, timestamp].map((value, i) => ({
+        timestamp: value, captureTimeMs: Date.parse("2026-11-01T09:59:00Z") + i * 60000,
+        durationSec: 60, cameras: ["front"],
+      })),
+    };
+    reply(event, 200);
+    expect(await fetchEvent(key.type, timestamp, false)).toEqual(event);
+    reply(event, 200);
+    await expect(fetchEvent(key.type, "2026-11-01_20-00-00", false)).rejects.toThrow("different recording");
+    reply({ ...event, clips: [{}] }, 200);
+    await expect(fetchEvent(key.type, id, false)).rejects.toThrow("Invalid archive clip");
+    reply({}, 404);
+    await expect(fetchEvent(key.type, id, true)).rejects.toThrow("no longer available");
   });
 
   it("reports catalog and day failures rather than treating them as empty resources", async () => {

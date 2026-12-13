@@ -1,10 +1,12 @@
-import { Fragment, memo, useState, useMemo, useCallback, useEffect, useRef } from "react";
+import { Fragment, memo, useState, useMemo, useCallback, useEffect, useRef, useId } from "react";
 import { thumbnailUrl } from "../api";
 import { archiveDayKey, RECORDING_TYPES, type ArchiveDayKey, type RecordingType } from "../archive";
 import { catalogKey, type ArchiveState } from "../recordingArchive";
 import type { DashcamEvent } from "../types";
 import { formatReason } from "../types";
 import { Timeline } from "./Timeline";
+import { ArchiveDatePicker } from "./ArchiveDatePicker";
+import { Icon } from "./Icon";
 import { formatUtcOffset, recordingOffsetMs, recordingWallTimeMs } from "../playback";
 import { compareRecordingOrder } from "../events";
 import { earlierTimelineDate, timelinePaging, TIMELINE_WINDOW_DAYS } from "../timelinePaging";
@@ -14,6 +16,7 @@ interface Props {
   active: boolean;
   events: DashcamEvent[];
   archive: ArchiveState;
+  onPreparePlayer?: () => void;
   onSelectEvent: (event: DashcamEvent, filteredList: DashcamEvent[], startTime?: number) => void;
   onRefresh: (days: ArchiveDayKey[]) => void;
   onLoadCatalog: (type: RecordingType) => void;
@@ -25,6 +28,9 @@ type ViewType = "events" | "timeline";
 
 const PAGE_SIZE = 48;
 const SOURCE_TYPES = RECORDING_TYPES;
+const EMPTY_TIMELINE = { fromDate: undefined, newestDate: undefined, requiredDays: [], loadDays: [], rangeIncomplete: false, hasOlder: false };
+const RANGE_FORMATTER = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const TIME_FORMATTER = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
 const TIMESTAMP_FORMATTER = new Intl.DateTimeFormat("en-US", {
   weekday: "short",
   month: "short",
@@ -63,11 +69,12 @@ function dateKey(ts: string): string {
   return ts.slice(0, 10);
 }
 
-export function EventBrowser({
+export const EventBrowser = memo(function EventBrowser({
   active,
   events,
   archive,
   onSelectEvent,
+  onPreparePlayer,
   onRefresh,
   onLoadCatalog,
   onLoadDays,
@@ -78,18 +85,43 @@ export function EventBrowser({
   const [search, setSearch] = useState("");
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [timelineFromDate, setTimelineFromDate] = useState<string>();
+  const [timelineEnd, setTimelineEnd] = useState("");
+  const [selectedDate, setSelectedDate] = useState("");
+  const [mobileSearch, setMobileSearch] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const sources = useMemo(() => view === "timeline" || filter === "all" ? SOURCE_TYPES : [filter], [view, filter]);
+  const dates = useMemo(() => [...new Set(sources.flatMap((type) => archive.catalogs[type]?.dates ?? []))].sort().reverse(),
+    [archive.catalogs, sources]);
+  const date = view === "events" ? selectedDate : timelineEnd;
+  const archiveDate = dates.includes(date) ? date : "";
+  const listDate = view === "events" ? archiveDate : "";
+  const timelineThrough = view === "timeline" ? archiveDate || undefined : undefined;
+
+  function changeDate(value: string) {
+    if (view === "timeline") {
+      setTimelineEnd(value);
+      setTimelineFromDate(undefined);
+    } else {
+      setSelectedDate(value);
+      setVisibleCount(PAGE_SIZE);
+      setTimelineEnd(value);
+      setTimelineFromDate(undefined);
+    }
+    content.current?.scrollTo(0, 0);
+  }
   const searchInputRef = useRef<HTMLInputElement>(null);
   const recordingsTabRef = useRef<HTMLButtonElement>(null);
   const timelineTabRef = useRef<HTMLButtonElement>(null);
   const retryFocusRef = useRef<HTMLButtonElement | null>(null);
   const pending = archive.pending.size > 0;
-  const failedResources = SOURCE_TYPES.flatMap((type) => {
+  const failedResources = useMemo(() => !Object.keys(archive.errors).length ? [] : SOURCE_TYPES.flatMap((type) => {
     const resources = [{ key: catalogKey(type), label: `${BADGE_STYLES[type].label} dates`, type, date: null as string | null }];
     for (const date of archive.catalogs[type]?.dates ?? []) {
       resources.push({ key: archiveDayKey({ type, date }), label: `${BADGE_STYLES[type].label} ${date}`, type, date });
     }
     return resources.filter((resource) => archive.errors[resource.key] !== undefined);
-  });
+  }), [archive.catalogs, archive.errors]);
   useEffect(() => {
     const retryButton = retryFocusRef.current;
     if (!retryButton || retryButton.isConnected) return;
@@ -104,8 +136,25 @@ export function EventBrowser({
     setSearch("");
     setVisibleCount(PAGE_SIZE);
     searchInputRef.current!.focus();
-    document.querySelector(".browse-content")?.scrollTo(0, 0);
+    content.current?.scrollTo(0, 0);
   };
+
+  useEffect(() => {
+    if (mobileSearch) searchInputRef.current?.focus();
+  }, [mobileSearch]);
+
+  useEffect(() => {
+    if (!active || view !== "events") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey ||
+        (event.target instanceof HTMLElement && event.target.closest("input,select,textarea,[contenteditable], [role=dialog]"))) return;
+      event.preventDefault();
+      setMobileSearch(true);
+      searchInputRef.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [active, view]);
 
   // Debounce search input
   useEffect(() => {
@@ -113,24 +162,14 @@ export function EventBrowser({
     const timeout = setTimeout(() => {
       setSearch(searchInput);
       setVisibleCount(PAGE_SIZE);
-      document.querySelector(".browse-content")?.scrollTo(0, 0);
-    }, 200);
+      content.current?.scrollTo(0, 0);
+    }, 90);
     return () => clearTimeout(timeout);
   }, [searchInput, search]);
 
-  const loadedEvents = useMemo(() => events
-    .filter((event) => filter === "all" || event.type === filter)
-    .sort(compareRecordingOrder), [events, filter]);
-
-  const clockOffsetsByDate = useMemo(() => {
-    const dates = new Map<string, Set<number>>();
-    for (const event of loadedEvents) {
-      const date = dateKey(event.timestamp);
-      if (!dates.has(date)) dates.set(date, new Set());
-      for (const clip of event.clips) dates.get(date)!.add(recordingOffsetMs(clip));
-    }
-    return dates;
-  }, [loadedEvents]);
+  const loadedEvents = useMemo(() => view !== "events" ? [] : events
+    .filter((event) => (filter === "all" || event.type === filter) && (!listDate || event.id.slice(0, 10) === listDate))
+    .sort(compareRecordingOrder), [events, filter, listDate, view]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -149,9 +188,10 @@ export function EventBrowser({
   const setFilterAndReset = useCallback((f: FilterType) => {
     setView("events");
     setFilter(f);
+    if (f !== "all" && !archive.catalogs[f]?.dates.includes(selectedDate)) setSelectedDate("");
     setVisibleCount(PAGE_SIZE);
-    document.querySelector(".browse-content")?.scrollTo(0, 0);
-  }, []);
+    content.current?.scrollTo(0, 0);
+  }, [archive.catalogs, selectedDate]);
 
   // Count events per date (from full filtered list for accurate counts)
   const dateCounts = useMemo(() => {
@@ -163,39 +203,56 @@ export function EventBrowser({
     return m;
   }, [filtered]);
 
-  const visible = filtered.slice(0, visibleCount);
-  const hasMoreLoaded = view !== "timeline" && visibleCount < filtered.length;
-  const timelinePage = useMemo(() => timelinePaging(events, archive.catalogs, archive.days, timelineFromDate),
-    [events, archive.catalogs, archive.days, timelineFromDate]);
-  const sources = filter === "all" ? SOURCE_TYPES : [filter];
-  const nextDays = sources.flatMap((type) => {
+  const visible = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
+  const clockOffsetsByDate = useMemo(() => {
+    // Label a repeated hour even when the other occurrence is filtered out.
+    // Only dates with visible cards need clock comparisons.
+    const dates = new Map(visible.map((event) => [dateKey(event.timestamp), new Set<number>()]));
+    for (const event of loadedEvents) {
+      const offsets = dates.get(dateKey(event.timestamp));
+      if (!offsets || offsets.size > 1) continue;
+      for (const clip of event.clips) {
+        offsets.add(recordingOffsetMs(clip));
+        if (offsets.size > 1) break;
+      }
+    }
+    return dates;
+  }, [loadedEvents, visible]);
+  const hasMoreLoaded = view === "events" && visibleCount < filtered.length;
+  const timelinePage = useMemo(() => view === "timeline"
+    ? timelinePaging(events, archive.catalogs, archive.days, timelineFromDate, timelineThrough)
+    : EMPTY_TIMELINE, [view, events, archive.catalogs, archive.days, timelineFromDate, timelineThrough]);
+  const nextDays = view !== "events" || listDate ? [] : sources.flatMap((type) => {
     const date = archive.catalogs[type]?.dates.find((date) => {
       const key = archiveDayKey({ type, date });
       return !archive.days[key] && !archive.pending.has(key) && archive.errors[key] === undefined;
     });
     return date ? [{ type, date }] : [];
   });
-  const hasMoreRemote = sources.some((type) => archive.catalogs[type]?.dates.some((date) => !archive.days[archiveDayKey({ type, date })]));
+  const hasMoreRemote = !listDate && sources.some((type) => archive.catalogs[type]?.dates.some(
+    (date) => !archive.days[archiveDayKey({ type, date })]));
   const canLoadRemote = nextDays.length > 0;
   const hasMore = hasMoreLoaded || hasMoreRemote;
   const loadedEventCount = events.length;
-  const listReady = archive.restored && sources.every((type) => {
+  const listDays = useMemo(() => sources.flatMap((type) => {
     const catalog = archive.catalogs[type];
-    return catalog !== undefined && (catalog.dates.length === 0
-      || archive.days[archiveDayKey({ type, date: catalog.dates[0] })] !== undefined);
-  });
+    const date = listDate || catalog?.dates[0];
+    return date && catalog?.dates.includes(date) ? [{ type, date }] : [];
+  }), [sources, listDate, archive.catalogs]);
+  const listReady = archive.restored && sources.every((type) => archive.catalogs[type]) &&
+    listDays.every((day) => archive.days[archiveDayKey(day)]);
+  const loadingList = !listReady && (!archive.restored || sources.some((type) =>
+    !archive.catalogs[type] && !archive.errors[catalogKey(type)]) ||
+    listDays.some((day) => !archive.days[archiveDayKey(day)] && !archive.errors[archiveDayKey(day)]));
   useEffect(() => {
     if (!active || !archive.restored) return;
-    const missing = view === "timeline" ? timelinePage.loadDays : SOURCE_TYPES.flatMap((type) => {
-      const date = archive.catalogs[type]?.dates[0];
-      return date && !archive.days[archiveDayKey({ type, date })] ? [{ type, date }] : [];
-    });
+    const missing = view === "timeline" ? timelinePage.loadDays : listDays;
     const needed = missing.filter((day) => {
       const key = archiveDayKey(day);
-      return !archive.pending.has(key) && archive.errors[key] === undefined;
+      return !archive.days[key] && !archive.pending.has(key) && archive.errors[key] === undefined;
     });
     if (needed.length > 0) onLoadDays(needed, false);
-  }, [active, view, archive.restored, archive.catalogs, archive.days, archive.pending, archive.errors, timelinePage, onLoadDays]);
+  }, [active, view, archive.restored, archive.days, archive.pending, archive.errors, timelinePage, listDays, onLoadDays]);
   const scopeSummary = search.trim()
     ? `${filtered.length} matches in ${loadedEvents.length} loaded recordings`
     : `${filtered.length} recordings loaded`;
@@ -207,9 +264,13 @@ export function EventBrowser({
     if (hasMoreLoaded) setVisibleCount((count) => count + PAGE_SIZE);
     else onLoadDays(nextDays, false);
   };
-  const refreshDays = view === "timeline" ? timelinePage.requiredDays : Object.values(archive.days).filter((day) =>
-    sources.includes(day.type) && (day.date === archive.catalogs[day.type]?.dates[0]
-      || visible.some((event) => event.type === day.type && event.id.slice(0, 10) === day.date)));
+  const refreshDays = useMemo(() => {
+    if (view === "timeline") return timelinePage.requiredDays;
+    const keys = new Set([...visible.map((event) => `${event.type}/${event.id.slice(0, 10)}`), ...listDays.map(archiveDayKey)]);
+    return Object.values(archive.days).filter((day) => keys.has(archiveDayKey(day))).map(({ type, date }) => ({ type, date }));
+  }, [view, visible, listDays, timelinePage, archive.days]);
+  const loadingSources = sources.filter((type) => archive.pending.has(catalogKey(type)) ||
+    [...archive.pending].some((key) => key.startsWith(`${type}/`))).map((type) => BADGE_STYLES[type].label);
   const missingFailed = timelinePage.loadDays.some((day) => archive.errors[archiveDayKey(day)] !== undefined)
     || SOURCE_TYPES.some((type) => !archive.catalogs[type] && archive.errors[catalogKey(type)] !== undefined);
   let timelineRangeStatus = "Archive days loaded for this range.";
@@ -230,102 +291,81 @@ export function EventBrowser({
 
   return (
     <div className="browse-container">
-      <header className="browse-header">
-        <div className="browse-header-top">
+      <header className="browse-header" data-loading={pending}>
+        <div className={`browse-toolbar ${view === "timeline" ? "timeline-toolbar-view" : ""}`}>
           <h1 className="browse-title">TeslaCam Replay</h1>
-          <div className="browse-header-actions">
-            <button
-              onClick={() => onRefresh(refreshDays)}
-              disabled={!archive.restored}
-              className="browse-refresh-btn"
-              title="Refresh recordings"
-            >
-              Refresh
-            </button>
-          </div>
-        </div>
-
-        <div className="browse-filters">
           <div className="browse-view-toggle" role="group" aria-label="View">
-            <button
-              ref={recordingsTabRef}
-              onClick={() => { setView("events"); setVisibleCount(PAGE_SIZE); document.querySelector(".browse-content")?.scrollTo(0, 0); }}
-              className={`browse-view-btn ${view === "events" ? "active" : ""}`}
-              aria-pressed={view === "events"}
-            >
-              Recordings ({loadedEventCount})
+            <button ref={recordingsTabRef} type="button"
+              onClick={() => { setView("events"); setVisibleCount(PAGE_SIZE); content.current?.scrollTo(0, 0); }}
+              className="browse-view-btn" aria-pressed={view === "events"}>
+              <Icon name="grid" size={16} />Recordings ({loadedEventCount})
             </button>
-            {(
-              <button
-                ref={timelineTabRef}
-                onClick={() => { setView("timeline"); document.querySelector(".browse-content")?.scrollTo(0, 0); }}
-                className={`browse-view-btn ${view === "timeline" ? "active" : ""}`}
-                aria-pressed={view === "timeline"}
-              >
-                Timeline
-              </button>
-            )}
+            <button ref={timelineTabRef} type="button"
+              onClick={() => {
+                if (view === "events" && listDate) { setTimelineEnd(listDate); setTimelineFromDate(undefined); }
+                setView("timeline");
+                content.current?.scrollTo(0, 0);
+              }}
+              className="browse-view-btn" aria-pressed={view === "timeline"}>
+              <Icon name="timeline" size={17} />Timeline
+            </button>
           </div>
+          <button onClick={() => onRefresh(refreshDays)}
+            disabled={!archive.restored && !Object.keys(archive.catalogs).length}
+            className="browse-refresh-btn" title="Refresh recordings">
+            <Icon name="refresh" size={16} /><span>Refresh</span>
+          </button>
           {view === "events" && (
             <>
               <div className="browse-filter-group" role="group" aria-label="Filter by type">
-                {(
-                  [
-                    ["all", "All"],
-                    ["SavedClips", "Saved"],
-                    ["SentryClips", "Sentry"],
-                    ["RecentClips", "Recent"],
-                  ] as [FilterType, string][]
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    onClick={() => setFilterAndReset(value)}
-                    className={`browse-filter-btn ${filter === value ? "active" : ""}`}
-                    aria-pressed={filter === value}
-                  >
-                    {label}
+                <button type="button" onClick={() => setFilterAndReset("all")} aria-pressed={filter === "all"}>All</button>
+                {SOURCE_TYPES.map((type) => (
+                  <button key={type} type="button" onClick={() => setFilterAndReset(type)} aria-pressed={filter === type}>
+                    <span className="browse-dot" style={{ background: BADGE_STYLES[type].color }} />
+                    {BADGE_STYLES[type].label}
                   </button>
                 ))}
               </div>
-              <div className="browse-search-wrapper">
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  placeholder="Search loaded recordings…"
-                  value={searchInput}
+              <button type="button" ref={searchButton} className="browse-search-toggle"
+                aria-label="Search loaded recordings" aria-expanded={mobileSearch}
+                onClick={() => setMobileSearch(!mobileSearch)}>
+                <Icon name="search" />
+              </button>
+              <div className={`browse-search-wrapper ${mobileSearch || searchInput ? "expanded" : ""}`}>
+                <Icon name="search" size={17} />
+                <input ref={searchInputRef} type="text" placeholder="Search city, date or reason" value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === "Escape" && searchInput) {
-                      event.preventDefault();
-                      clearSearch();
+                    if (event.key !== "Escape") return;
+                    event.preventDefault();
+                    if (searchInput) clearSearch();
+                    else {
+                      setMobileSearch(false);
+                      searchButton.current?.focus();
+                      searchInputRef.current?.blur();
                     }
                   }}
-                  className="browse-search"
-                  aria-label="Search loaded recordings by city, date or reason"
-                />
-                {searchInput && (
-                  <button
-                    onClick={clearSearch}
-                    className="browse-search-clear"
-                    aria-label="Clear search"
-                    title="Clear search (Esc)"
-                  >
-                    &times;
+                  className="browse-search" aria-label="Search loaded recordings by city, date or reason" />
+                {searchInput || mobileSearch ? (
+                  <button onClick={() => {
+                    if (searchInput) clearSearch();
+                    else { setMobileSearch(false); searchButton.current?.focus(); }
+                  }} className="browse-search-clear" aria-label={searchInput ? "Clear search" : "Close search"}>
+                    <Icon name="close" size={16} />
                   </button>
-                )}
+                ) : <kbd aria-hidden="true">/</kbd>}
               </div>
             </>
           )}
+          {view === "timeline" && <p className="browse-timeline-heading">Week ending</p>}
+          <ArchiveDatePicker dates={dates} value={archiveDate} onChange={changeDate}
+            emptyLabel={view === "timeline" ? "Latest week" : "All dates"} />
         </div>
       </header>
 
-      <div className="browse-content">
+      <main className="browse-content" ref={content} aria-label={view === "events" ? "Recordings" : "Timeline"}>
+        <div className="browse-inner">
         {archive.cacheError && <p className="browse-error" role="alert">{archive.cacheError}</p>}
-        {pending && (
-          <p className="browse-scope" role="status">
-            {events.length > 0 ? "Checking for recording updates…" : "Loading recordings…"}
-          </p>
-        )}
         {failedResources.map((resource) => (
           <div className="browse-error" role="alert" key={resource.key}>
             {resource.label}: {archive.errors[resource.key]}
@@ -342,23 +382,37 @@ export function EventBrowser({
             >Retry {resource.label}</button>
           </div>
         ))}
-        {view === "events" && (
-          <p className="browse-scope" aria-live="polite">
-            {scopeSummary}
-            {search.trim() && oldestLoadedDate && (
-              <> · Loaded dates: {oldestLoadedDate}{oldestLoadedDate !== newestLoadedDate && `–${newestLoadedDate}`}</>
-            )}
-            {hasMoreRemote && " · Older recordings are available"}
-          </p>
-        )}
+        <div className="browse-scope"
+          data-compact={view === "timeline" || (!search.trim() && filter === "all" && !listDate && visible.length > 0)}>
+          {view === "events" &&
+            <span aria-live="polite" className={search.trim() || filter !== "all" || listDate ? undefined : "sr-only"}>
+              {scopeSummary}
+              {search.trim() && oldestLoadedDate && (
+                <> · {oldestLoadedDate}{oldestLoadedDate !== newestLoadedDate && ` – ${newestLoadedDate}`}</>
+              )}
+            </span>}
+          {listDate && <button type="button" className="browse-reset-day" onClick={() => changeDate("")}>
+            All dates <Icon name="close" size={14} />
+          </button>}
+          {pending || !archive.restored ? (
+            <span className="browse-progress" role="status">
+              <span className="browse-busy" />
+              {events.length > 0 ? "Checking for recording updates…" : "Loading recordings…"}
+              {loadingSources.length > 0 && <span className="browse-progress-sources">{loadingSources.join(" · ")}</span>}
+            </span>
+          ) : <span className="browse-tz"><Icon name="clock" size={14} />Times shown as recorded</span>}
+        </div>
 
         {view === "timeline" ? (
           <>
             <div className="recent-scan-status" aria-live="polite">
               <span>
                 {timelinePage.fromDate && timelinePage.newestDate
-                  ? <>Timeline range: {timelinePage.fromDate}–{timelinePage.newestDate}.
-                    {" "}{timelineRangeStatus}</>
+                  ? <>
+                    <span className="sr-only">Timeline range: {timelinePage.fromDate}–{timelinePage.newestDate}. </span>
+                    <strong>{RANGE_FORMATTER.formatRange(Date.parse(timelinePage.fromDate), Date.parse(timelinePage.newestDate))}</strong>
+                    <span className={timelinePage.rangeIncomplete ? "timeline-loading" : "sr-only"}>{timelineRangeStatus}</span>
+                  </>
                   : timelinePage.rangeIncomplete
                     ? "The common time range is not available yet."
                     : "No older recordings."}
@@ -368,6 +422,7 @@ export function EventBrowser({
               <Timeline
                 events={events}
                 fromDate={timelinePage.fromDate}
+                throughDate={timelineThrough}
                 onSelectEvent={onSelectEvent}
                 footer={timelineFooter}
               />
@@ -375,11 +430,12 @@ export function EventBrowser({
           </>
         ) : filtered.length === 0 ? (
           <div className="browse-empty">
-            {listReady && (search.trim() || filter !== "all" ? (
+            {loadingList && <LoadingCards />}
+            {listReady && (search.trim() || filter !== "all" || listDate ? (
               <>
                 <p>No loaded recordings match your filters</p>
                 <button
-                  onClick={() => { setFilter("all"); clearSearch(); }}
+                  onClick={() => { setFilter("all"); setSelectedDate(""); clearSearch(); }}
                   className="browse-clear-filters-btn"
                 >
                   Clear filters
@@ -388,7 +444,7 @@ export function EventBrowser({
             ) : (
               <p>No recordings in the loaded archive days</p>
             ))}
-            {hasMoreRemote && (
+            {hasMoreRemote && !listDate && (listReady || failedResources.length > 0) && (
               <button className="browse-clear-filters-btn" onClick={handleLoadMore} disabled={!canLoadRemote}>
                 Load older recordings
               </button>
@@ -404,18 +460,19 @@ export function EventBrowser({
                 return (
                   <Fragment key={`${event.type}/${event.id}`}>
                     {showHeader && (
-                      <div className="browse-date-header">
+                      <h2 className="browse-date-header">
                         {formatDateGroup(event.timestamp)}
                         <span className="browse-date-count">
                           {dateCounts.get(curDate) || 0} recording{(dateCounts.get(curDate) || 0) !== 1 ? "s" : ""}
                         </span>
-                      </div>
+                      </h2>
                     )}
                     <EventCard
                       event={event}
                       showUtcOffset={clockOffsetsByDate.get(curDate)!.size > 1}
                       onSelect={handleCardSelect}
                       active={active}
+                      onPrepare={onPreparePlayer}
                     />
                   </Fragment>
                 );
@@ -437,11 +494,24 @@ export function EventBrowser({
             )}
           </>
         )}
-      </div>
+        {view === "timeline" && <span className="sr-only">{loadedEventCount} recordings loaded</span>}
+        </div>
+      </main>
+    </div>
+  );
+// Let the transition to hidden run to release previews and shortcuts.
+// Preserve the browsing position while the player is receiving updates.
+}, (previous, next) => !previous.active && !next.active);
 
-      <footer className="browse-status-bar">
-        <span>{loadedEventCount} recordings loaded · Times shown as recorded</span>
-      </footer>
+function LoadingCards() {
+  return (
+    <div className="browse-grid browse-skeleton" aria-hidden="true">
+      {Array.from({ length: 8 }, (_, i) => (
+        <div className="browse-card" key={i}>
+          <div className="browse-card-thumb"><div className="browse-card-shimmer" /></div>
+          <div className="browse-card-info"><span /><span /></div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -456,13 +526,16 @@ const EventCard = memo(function EventCard({
   event,
   showUtcOffset,
   onSelect,
+  onPrepare,
   active,
 }: {
   event: DashcamEvent;
   showUtcOffset: boolean;
+  onPrepare?: () => void;
   onSelect: (event: DashcamEvent) => void;
   active: boolean;
 }) {
+  const detailId = useId();
   const openButton = useRef<HTMLButtonElement>(null);
   const badge = BADGE_STYLES[event.type];
   const formattedTimestamp = useMemo(
@@ -478,7 +551,8 @@ const EventCard = memo(function EventCard({
     if (event.cameraCount != null) return event.cameraCount;
     return new Set(event.clips.flatMap((c) => c.cameras)).size;
   }, [event]);
-  const previewUrl = thumbnailUrl(event.type, event.id, event.thumbnailVersion);
+  const compact = Boolean(event.city || (event.lat != null && event.lon != null));
+  const previewUrl = thumbnailUrl(event.type, event.id, event.thumbnailVersion, event.thumbnailSegment);
   const previewKey = `${event.hasThumbnail}:${previewUrl}`;
   const [preview, setPreview] = useState<{
     key: string; status: "loading" | "loaded" | "error"; attempt: number;
@@ -495,7 +569,11 @@ const EventCard = memo(function EventCard({
 
   return (
     <article className="browse-card">
-      <button ref={openButton} onClick={handleClick} className="browse-card-open" aria-label={`Open ${badge.label} recording from ${formattedTimestamp}${clockLabel ? `; ${clockLabel}` : ""}${event.city ? ` in ${event.city}` : ""}`}>
+      <button ref={openButton} type="button" className="browse-card-open"
+        onPointerDown={onPrepare} onFocus={onPrepare} onClick={handleClick}
+        aria-label={`Open ${badge.label} recording from ${formattedTimestamp}${clockLabel ? `; ${clockLabel}` : ""}${event.city ? ` in ${event.city}` : ""}`}
+        aria-describedby={detailId} />
+      <div aria-hidden="true">
         <div className="browse-card-thumb">
           {active && event.hasThumbnail && thumbState !== "error" ? (
             <>
@@ -513,14 +591,15 @@ const EventCard = memo(function EventCard({
             </>
           ) : (
             <div className="browse-card-placeholder">
-              {event.clips.length > 0 && <svg width="32" height="32" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z" /></svg>}
-              {thumbState === "error" && <span>Preview couldn’t load</span>}
+              <Icon name={event.clips.length ? "video" : "film"} size={30} />
+              <span>{thumbState === "error" ? "Preview couldn’t load" : "No preview"}</span>
             </div>
           )}
-          <span
-            className="browse-card-badge"
-            style={{ background: badge.color }}
-          >
+          {event.clips.length > 0 && thumbState !== "error" && (
+            <span className="browse-card-play"><Icon name="play" size={19} /></span>
+          )}
+          <span className="browse-card-badge">
+            <span className="browse-dot" style={{ background: badge.color }} />
             {badge.label}
           </span>
           <span className="browse-card-duration">
@@ -528,30 +607,33 @@ const EventCard = memo(function EventCard({
           </span>
         </div>
         <div className="browse-card-info">
-          <div className="browse-card-date" title={`Recorded local time: ${event.timestamp}`}>
-            {formattedTimestamp}
+          <div className="browse-card-title">
+            <span className="browse-card-date" title={`Recorded local time: ${event.timestamp}`}>
+              {TIME_FORMATTER.format(recordingWallTimeMs(event.timestamp))}
+            </span>
             {clockLabel && <span className="browse-card-clock">{clockLabel}</span>}
+            {event.reason && <span className="browse-card-reason" title={formatReason(event.reason)}>{formatReason(event.reason)}</span>}
           </div>
-          {event.city && (
-            <div className="browse-card-city">{event.city}</div>
-          )}
-          {event.reason && (
-            <div className="browse-card-reason">
-              {formatReason(event.reason)}
-            </div>
-          )}
           <div className="browse-card-meta">
-            {event.clips.length === 0 ? (
-              "No archived video"
-            ) : (
+            {event.clips.length === 0 ? "No archived video" : (
               <>
-                {event.clips.length} segment{event.clips.length !== 1 ? "s" : ""} &middot;{" "}
-                {cameraCount} camera{cameraCount !== 1 ? "s" : ""}
+                <span title={`${event.clips.length} segments`}><Icon name="film" size={14} />
+                  {compact ? event.clips.length : `${event.clips.length} segment${event.clips.length === 1 ? "" : "s"}`}
+                </span>
+                <span title={`${cameraCount} cameras`}><Icon name="video" size={15} />
+                  {compact ? cameraCount : `${cameraCount} camera${cameraCount === 1 ? "" : "s"}`}
+                </span>
               </>
             )}
+            {event.city && (event.lat == null || event.lon == null) &&
+              <span className="browse-card-city"><Icon name="pin" size={14} />{event.city}</span>}
           </div>
         </div>
-      </button>
+      </div>
+      <span id={detailId} hidden>
+        {formatReason(event.reason)} {formatDuration(event.totalDurationSec)}
+        {event.clips.length > 0 && `, ${event.clips.length} segment${event.clips.length === 1 ? "" : "s"}, ${cameraCount} camera${cameraCount === 1 ? "" : "s"}`}
+      </span>
       {active && thumbState === "error" && (
         <button
           type="button"
@@ -564,7 +646,9 @@ const EventCard = memo(function EventCard({
         >Retry</button>
       )}
       {event.lat != null && event.lon != null && (
-        <a href={`https://maps.google.com/?q=${event.lat},${event.lon}`} target="_blank" rel="noopener noreferrer" className="browse-card-gps" aria-label={`Open location of ${formattedTimestamp} in Google Maps`}>Map</a>
+        <a href={`https://maps.google.com/?q=${event.lat},${event.lon}`} target="_blank" rel="noopener noreferrer" className="browse-card-gps" aria-label={`Open ${event.city || "location"} of ${formattedTimestamp} in Google Maps`}>
+          <Icon name="pin" size={14} /><span>{event.city || "Map"}</span><Icon name="external" size={12} />
+        </a>
       )}
     </article>
   );

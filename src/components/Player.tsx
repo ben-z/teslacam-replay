@@ -1,10 +1,11 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
-import Hls, { type FragBufferedData } from "hls.js";
+import Hls, { type FragBufferedData } from "hls.js/light";
 import { hlsManifestUrl } from "../api";
 import type { DashcamEvent, CameraAngle } from "../types";
 import { ALL_CAMERAS, CAMERA_LABELS, formatReason } from "../types";
 import { useTelemetry } from "../useTelemetry";
 import { TelemetryOverlay } from "./TelemetryOverlay";
+import { Icon } from "./Icon";
 import { DrivingDataPanel } from "./DrivingDataPanel";
 import { hasReachedPlaybackEnd, playbackBoundary, playbackParticipants, playbackTimeline, recordingWallTimeMs, recordingClockAt, recordingTimeCandidates, formatUtcOffset, type CompletedDurations } from "../playback";
 import { RecordingNavigation } from "./RecordingNavigation";
@@ -29,6 +30,8 @@ function cameraSeekTime(time: number, completedDuration: number | undefined): nu
 }
 
 const SYNC_THRESHOLD = 0.15; // seconds - max drift before re-syncing
+const SEEK_THRESHOLD = 0.5; // larger offsets require a seek even while playing
+const RATE_TOLERANCE = 0.04; // ignore differences of about one frame
 const SYNC_INTERVAL = 200; // ms - how often to check sync
 const SPEED_OPTIONS = [0.5, 1, 1.5, 2];
 const NEXT_SEGMENT_PREFETCH_WINDOW = 15; // seconds before boundary
@@ -47,16 +50,6 @@ const HEADER_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
   minute: "2-digit",
   timeZone: "UTC",
 });
-
-// Grid positions for 3x2 layout
-const GRID_POS = [
-  [1, 1],
-  [2, 1],
-  [3, 1],
-  [1, 2],
-  [2, 2],
-  [3, 2],
-];
 
 const BADGE_MAP = {
   SentryClips: { label: "Sentry", color: "var(--sentry-color)" },
@@ -90,7 +83,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   const completedDurationsRef = useRef(completedDurations);
   completedDurationsRef.current = completedDurations;
   const pendingFinalSeekRef = useRef<{ eventKey: string; timestamp: string; time: number; cameras: CameraAngle[]; layout: Layout; focusCamera: CameraAngle } | null>(null);
-  const hlsSourcesRef = useRef<Map<CameraAngle, { url: string; eventKey: string; timestamp: string }>>(new Map());
+  const hlsSourcesRef = useRef<Map<CameraAngle, { url: string; eventKey: string; timestamp: string; startPosition: number }>>(new Map());
   const eventKeyRef = useRef(eventKey);
   eventKeyRef.current = eventKey;
 
@@ -107,13 +100,11 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   const segmentIdxRef = useRef(0);
   const playbackRateRef = useRef(1);
   const displayTimeRef = useRef(0);
-  const syncIntervalRef = useRef<ReturnType<typeof setInterval>>(undefined);
   const segmentLoadingRef = useRef(false);
   const canplayCleanupRef = useRef<(() => void) | null>(null);
   const segmentOffsetsRef = useRef<number[]>([0]);
   const bufferingCamerasRef = useRef<Set<CameraAngle>>(new Set());
   const videoErrorsRef = useRef<Set<CameraAngle>>(new Set());
-  const endedCamerasRef = useRef<Set<CameraAngle>>(new Set());
   const prefetchedSegmentsRef = useRef<Set<string>>(new Set());
 
   // Keep refs in sync with state (displayTimeRef is omitted — it's the
@@ -121,10 +112,11 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   playbackRateRef.current = playbackRate;
   bufferingCamerasRef.current = bufferingCameras;
   videoErrorsRef.current = videoErrors;
-  endedCamerasRef.current = endedCameras;
 
   const timeline = useMemo(() => playbackTimeline(event.clips, completedDurations), [event.clips, completedDurations]);
-  const completedSegments = event.clips.map((clip) => clip.cameras.length > 0 && clip.cameras.every((camera) => completedDurations[clip.timestamp]?.[camera] !== undefined));
+  const completedSegments = useMemo(() => event.clips.map((clip) =>
+    clip.cameras.length > 0 && clip.cameras.every((camera) => completedDurations[clip.timestamp]?.[camera] !== undefined)),
+    [event.clips, completedDurations]);
   const segmentOffsets = timeline.offsets;
 
   segmentOffsetsRef.current = segmentOffsets;
@@ -183,13 +175,13 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   const { frame: currentTelemFrame, data: telemetryData, loading: telemetryLoading, error: telemetryError, available: telemetryAvailable } =
     useTelemetry(event, showTelemetry && participantCameras.length > 0 ? segmentIdx : -1, displayTime, segmentOffsets);
 
-  const setRef = useCallback(
-    (camera: CameraAngle, el: HTMLVideoElement | null) => {
+  const videoRefs = useMemo(() => new Map(ALL_CAMERAS.map((camera) => [
+    camera,
+    (el: HTMLVideoElement | null) => {
       if (el) videoElsRef.current.set(camera, el);
       else videoElsRef.current.delete(camera);
     },
-    []
-  );
+  ])), []);
 
   // --- HLS helpers ---
 
@@ -279,7 +271,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   const attachHls = useCallback((cam: CameraAngle, url: string, timestamp: string, startPosition: number) => {
     const video = videoElsRef.current.get(cam);
     if (!video) return;
-    hlsSourcesRef.current.set(cam, { url: new URL(url, location.href).href, eventKey: eventKeyRef.current, timestamp });
+    hlsSourcesRef.current.set(cam, { url: new URL(url, location.href).href, eventKey: eventKeyRef.current, timestamp, startPosition });
 
     const existing = hlsInstancesRef.current.get(cam);
     if (existing) {
@@ -369,7 +361,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
     const localTime = displayTimeRef.current - segmentOffsetsRef.current[segmentIdxRef.current];
     handleWaiting(cam);
     const seekTime = cameraSeekTime(localTime, completedDurationsRef.current[seg.timestamp]?.[cam]);
-    attachHls(cam, hlsManifestUrl(event.type, event.id, seg.timestamp, cam), seg.timestamp, seekTime);
+    attachHls(cam, hlsManifestUrl(event.type, event.id, seg.timestamp, cam, seekTime), seg.timestamp, seekTime);
 
     // Sync to current displayTime
     const v = videoElsRef.current.get(cam);
@@ -383,15 +375,30 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   // Videos share a recording-clock position. Missing intervals retain their
   // original positions; the next segment starts at its recorded timestamp.
   const advanceSegmentRef = useRef<() => void>(() => {});
-  const lastTickRef = useRef(0);
-  useEffect(() => {
-    syncIntervalRef.current = setInterval(() => {
-      const now = performance.now();
-      const elapsed = lastTickRef.current > 0
-        ? (now - lastTickRef.current) / 1000 * playbackRateRef.current
-        : 0;
-      lastTickRef.current = now;
 
+  // Follow the first healthy camera (normally Front, which carries audio).
+  // Elapsed wall time also includes stalls, delayed timers and time spent
+  // seeking. Using it to drive the video makes it skip frames after a stall.
+  const samplePlayback = useCallback((segmentStart: number, boundary: number | null) => {
+    if (!isPlayingRef.current || segmentLoadingRef.current) return;
+    const previous = displayTimeRef.current;
+    for (const camera of participantCamerasRef.current) {
+      if (videoErrorsRef.current.has(camera) || bufferingCamerasRef.current.has(camera)) continue;
+      const video = videoElsRef.current.get(camera);
+      if (!video?.currentSrc || video.paused || video.ended || video.seeking || video.readyState < 3) continue;
+      const time = segmentStart + video.currentTime;
+      if (time < previous - SYNC_THRESHOLD) continue; // a camera still catching up
+      const next = Math.max(previous, Math.min(time, boundary ?? Infinity));
+      if (next !== previous) {
+        displayTimeRef.current = next;
+        setDisplayTime(next);
+      }
+      return camera;
+    }
+  }, []);
+
+  useEffect(() => {
+    const syncInterval = setInterval(() => {
       if (segmentLoadingRef.current) return;
 
       const segOff = segmentOffsetsRef.current[segmentIdxRef.current] || 0;
@@ -419,44 +426,56 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         return;
       }
 
-      const hasPlayingVideo = playable.some((cam) => {
-        const video = videoElsRef.current.get(cam);
-        return video && !video.paused && !video.ended && !buffering.has(cam) && video.readyState >= 3;
-      });
-      if (isPlayingRef.current && hasPlayingVideo) {
-        const nextTime = displayTimeRef.current + elapsed;
-        displayTimeRef.current = boundary === null ? nextTime : Math.min(nextTime, boundary);
-        setDisplayTime(displayTimeRef.current);
-      }
+      const leader = samplePlayback(segOff, boundary);
 
-      // 2. Sync each video independently to displayTime
+      // Correct each camera independently. On a loaded grid a seek can take
+      // longer than one tick, so repeated seeks never let the decoder catch up.
       const expectedLocal = displayTimeRef.current - segOff;
       const finishingLastSegment = nextStart === null && boundary !== null && displayTimeRef.current >= boundary;
 
       for (const cam of active) {
         const v = videoElsRef.current.get(cam);
-        if (!v?.currentSrc || errors.has(cam)) continue;
+        if (!v?.currentSrc || errors.has(cam) || v.seeking) continue;
         // Skip videos past their data range (short cameras)
         if (v.ended || (isFinite(v.duration) && expectedLocal > v.duration + 0.5)) continue;
         // Resume videos that should be playing but got paused (e.g., ended then seeked)
         if (isPlayingRef.current && v.paused && !buffering.has(cam)) {
           playCamera(cam, v);
         }
-        // Correct drift — only when video has data ready
-        if (!finishingLastSegment && !buffering.has(cam) && Math.abs(v.currentTime - expectedLocal) > SYNC_THRESHOLD) {
+        if (finishingLastSegment || v.readyState < 2 || buffering.has(cam)) continue;
+        const drift = expectedLocal - v.currentTime;
+        const baseRate = playbackRateRef.current;
+        const adjustRate = leader !== undefined && cam !== leader && !v.paused &&
+          Math.abs(drift) > RATE_TOLERANCE && Math.abs(drift) <= SEEK_THRESHOLD;
+        const correction = adjustRate ? Math.max(-0.15, Math.min(0.15, drift * 1.5 / baseRate)) : 0;
+        const rate = baseRate * (1 + correction);
+        if (Math.abs(v.playbackRate - rate) > 0.01) v.playbackRate = rate;
+        if (!adjustRate && Math.abs(drift) > SYNC_THRESHOLD) {
           const source = hlsSourcesRef.current.get(cam);
           v.currentTime = cameraSeekTime(expectedLocal, source && completedDurationsRef.current[source.timestamp]?.[cam]);
         }
       }
 
-      // 3. Auto-advance at segment boundary
+      // Auto-advance at the next clip's recorded time.
       if (isPlayingRef.current) {
         if (nextStart !== null && boundary !== null && displayTimeRef.current >= boundary) {
           advanceSegmentRef.current();
         }
       }
     }, SYNC_INTERVAL);
-    return () => clearInterval(syncIntervalRef.current);
+    return () => clearInterval(syncInterval);
+  }, [samplePlayback, playCamera]);
+
+  // A seek beyond a growing EVENT playlist is clamped to its temporary
+  // live edge by the browser. Ask for a playlist covering the target instead.
+  const needsPlaylist = useCallback((camera: CameraAngle, position: number) => {
+    const source = hlsSourcesRef.current.get(camera);
+    if (!source || completedDurationsRef.current[source.timestamp]?.[camera] !== undefined) return false;
+    const details = hlsInstancesRef.current.get(camera)?.latestLevelDetails;
+    if (details) return details.live && position >= details.totalduration;
+    const ranges = videoElsRef.current.get(camera)?.seekable;
+    if (ranges?.length) return position >= ranges.end(ranges.length - 1);
+    return Math.abs(source.startPosition - position) > SYNC_THRESHOLD;
   }, []);
 
   // Loading a new segment resets its errors. Changing the displayed cameras
@@ -524,9 +543,10 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
           const video = videoElsRef.current.get(camera);
           if (!video || !participantCamerasRef.current.includes(camera)) continue;
           const completedDuration = completedDurationsRef.current[seg.timestamp]?.[camera];
-          video.currentTime = cameraSeekTime(localTime, completedDuration);
+          const target = cameraSeekTime(localTime, completedDuration);
+          if (Math.abs(video.currentTime - target) > SYNC_THRESHOLD) video.currentTime = target;
           video.playbackRate = playbackRateRef.current;
-          if (isPlayingRef.current) playCamera(camera, video);
+          if (isPlayingRef.current && video.paused) playCamera(camera, video);
         }
       };
 
@@ -535,11 +555,12 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         const video = videoElsRef.current.get(camera);
         if (!video) continue;
         const source = hlsSourcesRef.current.get(camera);
-        const sameSource = source?.eventKey === eventKey && source.timestamp === seg.timestamp;
         const cameraTime = cameraSeekTime(seekTime, completedDurationsRef.current[seg.timestamp]?.[camera]);
         const existing = hlsInstancesRef.current.get(camera);
-        if (!sameSource || (!existing && !video.hasAttribute("src"))) {
-          attachHls(camera, hlsManifestUrl(event.type, event.id, seg.timestamp, camera), seg.timestamp, cameraTime);
+        const sameSource = source?.eventKey === eventKey && source.timestamp === seg.timestamp
+          && (existing || video.hasAttribute("src")) && !needsPlaylist(camera, cameraTime);
+        if (!sameSource) {
+          attachHls(camera, hlsManifestUrl(event.type, event.id, seg.timestamp, camera, cameraTime), seg.timestamp, cameraTime);
         }
         const hls = hlsInstancesRef.current.get(camera);
         const expectedSource = hlsSourcesRef.current.get(camera);
@@ -560,7 +581,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
           video.addEventListener("canplay", readyHandler);
           cleanups.push(() => video.removeEventListener("canplay", readyHandler));
         }
-        video.currentTime = cameraTime;
+        if (Math.abs(video.currentTime - cameraTime) > (sameSource ? SYNC_THRESHOLD : 0)) video.currentTime = cameraTime;
         video.playbackRate = playbackRateRef.current;
         if (sameSource && (!hls || hls.latestLevelDetails?.url === expectedSource?.url) && video.readyState >= 2) {
           clearBuffering(camera);
@@ -575,7 +596,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
       canplayCleanupRef.current = () => cleanups.forEach((cleanup) => cleanup());
       if (bufferedAtPosition) onReady();
     },
-    [event.clips, event.type, event.id, eventKey, allEventCameras, attachHls, playCamera, clearBuffering]
+    [event.clips, event.type, event.id, eventKey, allEventCameras, needsPlaylist, attachHls, playCamera, clearBuffering]
   );
 
   // Advance to next segment
@@ -626,6 +647,8 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         segmentIdxRef.current = newSegIdx;
         setSegmentIdx(newSegIdx);
         loadSegment(newSegIdx, localTime, true);
+      } else if (cameras.some((cam) => needsPlaylist(cam, localTime))) {
+        loadSegment(newSegIdx, localTime, false);
       } else {
         // Failed cameras remain available through their explicit Retry control.
         setEndedCameras(new Set());
@@ -636,7 +659,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         });
       }
     },
-    [event.clips, eventKey, loadSegment, totalDuration, playCamera]
+    [event.clips, eventKey, loadSegment, totalDuration, playCamera, needsPlaylist]
   );
 
   // An explicit seek can precede the final playlist becoming complete.
@@ -657,6 +680,9 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   const togglePlay = useCallback(() => {
     if (participantCamerasRef.current.length === 0) return;
     if (isPlayingRef.current) {
+      const offsets = segmentOffsetsRef.current;
+      const index = segmentIdxRef.current;
+      samplePlayback(offsets[index], index < offsets.length - 2 ? offsets[index + 1] : null);
       isPlayingRef.current = false;
       setIsPlaying(false);
       videoElsRef.current.forEach((v) => v.pause());
@@ -678,7 +704,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         playCamera(cam, v);
       });
     }
-  }, [event.clips, seekTo, playCamera]);
+  }, [event.clips, seekTo, playCamera, samplePlayback]);
 
   useEffect(() => {
     if (finalDurationKnown && displayTimeRef.current > totalDuration) {
@@ -748,6 +774,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
       if (prefetchedSegmentsRef.current.has(prefetchKey)) continue;
       prefetchedSegmentsRef.current.add(prefetchKey);
       fetch(hlsManifestUrl(event.type, event.id, nextSegment.timestamp, cam), { cache: "no-store" })
+        .then((response) => response.body?.cancel())
         .catch(() => {});
     }
   }, [
@@ -846,13 +873,18 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      const t = e.target as HTMLElement;
+      const t = e.target instanceof HTMLElement ? e.target : null;
       if (showShortcuts) {
         if (e.key === "Escape") setShowShortcuts(false);
+        // The dialog has only one interactive element.
+        if (e.key === "Tab") {
+          e.preventDefault();
+          shortcutsCloseRef.current?.focus();
+        }
         return;
       }
-      if (e.altKey || e.ctrlKey || e.metaKey || t.closest("input, textarea, select") || t.isContentEditable) return;
-      if (t.closest("button, a") && (e.key === " " || e.key === "Enter")) return;
+      if (e.altKey || e.ctrlKey || e.metaKey || t?.closest("input, textarea, select") || t?.isContentEditable) return;
+      if (t?.closest("button, a") && (e.key === " " || e.key === "Enter")) return;
       switch (e.key) {
         case " ":
           e.preventDefault();
@@ -918,26 +950,6 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
     return () => window.removeEventListener("keydown", handle);
   }, [togglePlay, seekTo, onBack, onNavigate, hasPrev, hasNext, toggleMute, allEventCameras, showShortcuts, toggleFullscreen]);
 
-  // Compute cell position based on layout
-  // Uses allEventCameras index for stable grid positions (prevents layout shift on segment change)
-  const getCellStyle = (
-    cam: CameraAngle,
-    allIdx: number,
-    isActive: boolean
-  ): React.CSSProperties => {
-    if (layout === "grid") {
-      const [col, row] = GRID_POS[allIdx] || [1, 1];
-      return {
-        gridColumn: col,
-        gridRow: row,
-        visibility: isActive ? "visible" : "hidden",
-      };
-    }
-    return isActive && cam === focusCamera
-      ? { gridColumn: 1, gridRow: 1 }
-      : { display: "none" };
-  };
-
   const recordedClock = event.clips.length ? recordingClockAt(event.clips, displayTime) : null;
   const wallClockDisplay = recordedClock === null ? null
     : `${WALL_CLOCK_FORMATTER.format(recordedClock.wallTimeMs)} ${formatUtcOffset(recordedClock.utcOffsetMs)}`;
@@ -951,7 +963,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   const navigation = (
     <div className="player-nav-group">
       <button onClick={onBack} className="player-back-btn" aria-label="Back to browse">
-        &larr; Back
+        <Icon name="back" /><span>Back</span>
       </button>
       {onNavigate && (hasPrev || hasNext) && (
         <div className="player-recording-nav" role="group" aria-label="Recording navigation">
@@ -963,7 +975,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
             title="Previous recording ([)"
             aria-label="Previous recording"
           >
-            &lsaquo;
+            <Icon name="previous" />
           </button>
           <button
             onClick={() => onNavigate(1)}
@@ -972,11 +984,11 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
             title="Next recording (])"
             aria-label="Next recording"
           >
-            &rsaquo;
+            <Icon name="next" />
           </button>
         </div>
       )}
-      <button onClick={onRefresh} className="player-back-btn player-refresh-btn" aria-label="Refresh recording" title="Reload this recording's event details">Refresh</button>
+      <button onClick={onRefresh} className="player-back-btn player-refresh-btn" aria-label="Refresh recording" title="Refresh recording"><Icon name="refresh" size={16} /></button>
     </div>
   );
 
@@ -986,7 +998,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
       <div className="player-header-info">
         <span
           className="player-badge"
-          style={{ background: badgeColor }}
+          style={{ color: badgeColor }}
         >
           {badgeLabel}
         </span>
@@ -998,7 +1010,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         >
           {event.city}
           <span className={event.city ? "player-header-date" : undefined} title="Recorded local time">
-            {event.city && <> &middot; </>}
+            {event.city && <span className="player-date-separator"> · </span>}
             {headerDateDisplay}
           </span>
         </h1>
@@ -1015,7 +1027,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
             className="player-header-gps"
             title={`${event.lat.toFixed(4)}, ${event.lon.toFixed(4)}`}
           >
-            Map
+            <Icon name="pin" size={16} /><span className="sr-only">Open in Google Maps</span>
           </a>
         )}
       </div>
@@ -1030,7 +1042,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
                 className={`player-layout-btn ${layout === l ? "active" : ""}`}
                 aria-pressed={layout === l}
               >
-                {l === "grid" ? "Grid" : "Focus"}
+                <Icon name={l} size={16} /><span>{l === "grid" ? "Grid" : "Focus"}</span>
               </button>
             ))}
           </div>
@@ -1040,7 +1052,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
             title={`${showTelemetry ? "Hide" : "Show"} driving data (T)`}
             onClick={() => setShowTelemetry((visible) => !visible)}
           >
-            Driving data
+            <Icon name="stats" /><span>Driving data</span>
           </button>
           <button
             className={`player-view-btn ${isFullscreen ? "active" : ""}`}
@@ -1050,13 +1062,13 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
             title={document.fullscreenEnabled ? (isFullscreen ? "Exit fullscreen" : "Enter fullscreen") : "This browser does not support fullscreen"}
             onClick={toggleFullscreen}
           >
-            Fullscreen
+            <Icon name={isFullscreen ? "collapse" : "expand"} /><span>Fullscreen</span>
           </button>
         </div>
       )}
       {allEventCameras.length > 0 && layout === "focus" && (
         <label className="player-camera-picker">
-          Camera
+          <span>Camera</span>
           <select className="player-camera-select" aria-label="Focused camera" value={focusCamera} onChange={(e) => setFocusCamera(e.target.value as CameraAngle)}>
             {allEventCameras.map((camera) => <option key={camera} value={camera}>{CAMERA_LABELS[camera]}</option>)}
           </select>
@@ -1067,25 +1079,25 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         onClick={() => setShowShortcuts((s) => !s)}
         aria-label="Keyboard shortcuts"
       >
-        ?
+        <Icon name="help" />
       </button>}
     </header>
   );
 
   if (allEventCameras.length === 0) {
     return (
-      <div className="player-container" ref={containerRef}>
+      <main className="player-container" ref={containerRef}>
         {header}
         <div className="player-empty">
           <h2>No archived video</h2>
           <p>This recording has no playable video files in the archive.</p>
         </div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className={`player-container${showTelemetry ? " player-container-with-data" : ""}`} ref={containerRef}>
+    <main className={`player-container${showTelemetry ? " player-container-with-data" : ""}`} ref={containerRef}>
       {/* Header */}
       {header}
 
@@ -1126,8 +1138,8 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
       )}
 
       {/* Video area: stable DOM — all cameras always rendered, inactive hidden */}
-      <div className={`player-videos player-videos-${layout}`}>
-        {ALL_CAMERAS.map((cam, allIdx) => {
+      <div className={`player-videos player-videos-${layout}`} data-cameras={allEventCameras.length}>
+        {allEventCameras.map((cam) => {
           const isActive = activeCameras.includes(cam);
           const video = videoElsRef.current.get(cam);
           const hls = hlsInstancesRef.current.get(cam);
@@ -1144,25 +1156,16 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
             <div
               key={cam}
               className={`player-video-cell ${isFocused ? "focused" : ""}`}
-              style={getCellStyle(cam, allIdx, isActive)}
-              onClick={() => {
-                if (layout === "grid") {
-                  setFocusCamera(cam);
-                  setLayout("focus");
-                } else if (cam !== focusCamera) {
-                  setFocusCamera(cam);
-                } else {
-                  togglePlay();
-                }
-              }}
+              hidden={layout === "focus" && (!isActive || !isFocused)}
+              onClick={isFocused && isActive ? togglePlay : undefined}
               onDoubleClick={isFocused ? toggleFullscreen : undefined}
             >
               <video
-                ref={(el) => setRef(cam, el)}
+                ref={videoRefs.get(cam)}
                 muted={cam === "front" ? isMuted : true}
                 playsInline
                 aria-label={`${CAMERA_LABELS[cam]} camera`}
-                style={{ visibility: inRecordingGap || initialLoading ? "hidden" : undefined }}
+                style={{ visibility: !isActive || inRecordingGap || initialLoading ? "hidden" : undefined }}
                 onError={(e) => {
                   // Only report error if video has media loaded (ignore errors from clearing src)
                   if ((e.target as HTMLVideoElement).currentSrc) handleVideoError(cam);
@@ -1173,16 +1176,29 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
                 onCanPlay={() => handleMediaReady(cam)}
                 onPlaying={() => handlePlaying(cam)}
               />
-              <span className="player-cam-label">{CAMERA_LABELS[cam]}</span>
+              {layout === "grid" && isActive ? (
+                <button type="button" className="player-focus-cell" aria-label={`Focus ${CAMERA_LABELS[cam]} camera`}
+                  onClick={() => {
+                    setFocusCamera(cam);
+                    setLayout("focus");
+                    recordingTitleRef.current?.focus({ preventScroll: true });
+                  }}>
+                  <span className="player-cam-label">{CAMERA_LABELS[cam]}</span>
+                </button>
+              ) : (
+                <span className="player-cam-label">{CAMERA_LABELS[cam]}</span>
+              )}
+              {layout === "grid" && !isActive && <span className="player-missing">No footage</span>}
               {bufferingCameras.has(cam) && !videoErrors.has(cam) && (
                 <span className="player-video-buffering" role="status">{initialLoading ? "Loading" : "Buffering"} {CAMERA_LABELS[cam]}...</span>
               )}
               {!inRecordingGap && (endedCameras.has(cam) || atCompletedEnd) && !videoErrors.has(cam) && (
                 <span className="player-video-ended">End of clip</span>
               )}
-              {videoErrors.has(cam) && (
+              {isActive && videoErrors.has(cam) && (
                 <button
                   className="player-video-error player-video-retry"
+                  aria-label={`Retry ${CAMERA_LABELS[cam]} camera`}
                   onClick={(e) => { e.stopPropagation(); retryCamera(cam); }}
                 >
                   Failed to load &middot; Retry
@@ -1196,11 +1212,19 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         {selectedCameraMissing && (
           <div className="player-loading-overlay" role="status">{CAMERA_LABELS[focusCamera]} camera has no recorded video in this segment. Choose another camera or segment.</div>
         )}
-        {segmentLoading && (
-          <div className="player-loading-overlay">Loading segment...</div>
-        )}
         {inRecordingGap && <div className="player-loading-overlay" role="status">{layout === "focus" ? "This camera has no video for this interval. Choose another camera or use Next segment." : "No archived video for this interval. Use Next segment to continue."}</div>}
       </div>
+
+      {layout === "focus" && allEventCameras.length > 1 && (
+        <div className="player-camera-strip" role="group" aria-label="Camera angles">
+          {allEventCameras.map((camera) => (
+            <button type="button" key={camera} aria-pressed={focusCamera === camera}
+              disabled={!activeCameras.includes(camera)} onClick={() => setFocusCamera(camera)}>
+              <Icon name={camera === focusCamera ? "check" : "video"} size={15} />{CAMERA_LABELS[camera]}
+            </button>
+          ))}
+        </div>
+      )}
 
       {event.clips.length > 0 && totalDuration > 0 && <RecordingNavigation
         key={eventKey}
@@ -1227,14 +1251,12 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
           aria-label={isPlaying ? "Pause" : "Play"}
         >
           {isPlaying ? (
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="white">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
               <rect x="6" y="4" width="4" height="16" />
               <rect x="14" y="4" width="4" height="16" />
             </svg>
           ) : (
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="white">
-              <polygon points="6,4 20,12 6,20" />
-            </svg>
+            <Icon name="play" size={19} />
           )}
         </button>
 
@@ -1266,7 +1288,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         })}
 
         <span className="player-time">
-          {formatTime(displayTime)} / {timeline.estimated ? "~" : ""}{formatTime(totalDuration)}
+          <span>{formatTime(displayTime)} / {timeline.estimated ? "~" : ""}{formatTime(totalDuration)}</span>
           {wallClockDisplay && (
             <span className="player-wall-clock" title="Recorded local time"> {wallClockDisplay}</span>
           )}
@@ -1281,7 +1303,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
             title="Previous segment (Shift+Left)"
             aria-label="Previous segment"
           >
-            &lsaquo;
+            <Icon name="previous" />
           </button>
           <span className="player-segment" aria-label={`Segment ${segmentIdx + 1} of ${event.clips.length}`}>
             {segmentIdx + 1}/{event.clips.length}
@@ -1293,18 +1315,18 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
             title="Next segment (Shift+Right)"
             aria-label="Next segment"
           >
-            &rsaquo;
+            <Icon name="next" />
           </button>
         </div>}
 
         <label className="player-speed-group">
-          Speed
+          <span>Speed</span>
           <select className="player-speed-select" aria-label="Playback speed" value={playbackRate} onChange={(e) => changeRate(Number(e.target.value))}>
             {SPEED_OPTIONS.map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
           </select>
         </label>
       </div>
       {showTelemetry && <DrivingDataPanel frame={inRecordingGap ? null : currentTelemFrame} data={telemetryData} loading={telemetryLoading} error={telemetryError} available={telemetryAvailable} />}
-    </div>
+    </main>
   );
 }

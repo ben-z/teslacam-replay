@@ -5,6 +5,9 @@ import { mkdir, readFile, writeFile, rename, rm, lstat } from "fs/promises";
 import path from "path";
 import { promisify } from "util";
 import { HLS_CACHE_DIR } from "./paths.js";
+import { openMovieStream } from "./movie-stream.js";
+import { WorkPool } from "./work-pool.js";
+import { HlsCache } from "./hls-cache.js";
 import { HLS_CACHE_VERSION } from "../src/types.js";
 
 const execFileAsync = promisify(execFile);
@@ -17,6 +20,10 @@ const HLS_CONFIG = {
 // Re-encoding and scaling are optional; an empty bitrate preserves source video.
 const HLS_BITRATE = process.env.HLS_BITRATE || "";
 const HLS_WIDTH = process.env.HLS_WIDTH || "";
+if (HLS_BITRATE && !/^[1-9]\d*(?:\.\d+)?[kKmM]?$/.test(HLS_BITRATE)) {
+  throw new Error("HLS_BITRATE must be a positive bitrate such as 4M");
+}
+if (HLS_WIDTH && !/^[1-9]\d*$/.test(HLS_WIDTH)) throw new Error("HLS_WIDTH must be a positive integer");
 
 async function detectEncoder(): Promise<string | null> {
   if (!HLS_BITRATE) return null;
@@ -32,6 +39,15 @@ const hlsEncoder = await detectEncoder();
 const HLS_ENCODING_LABEL = HLS_BITRATE
   ? `${HLS_BITRATE}${HLS_WIDTH ? `_${HLS_WIDTH}` : ""}`
   : "copy";
+const encodingRoot = path.join(HLS_CACHE_DIR, `v${HLS_CACHE_VERSION}`, HLS_ENCODING_LABEL);
+const cacheBytes = Number(process.env.HLS_CACHE_MAX_MIB || 8192) * 1024 * 1024;
+if (!Number.isSafeInteger(cacheBytes) || cacheBytes <= 0) throw new Error("HLS_CACHE_MAX_MIB must be a positive cache size");
+const cache = new HlsCache(cacheBytes);
+void cache.restore(encodingRoot).catch(() => console.warn("Could not index the existing HLS cache"));
+
+export function touchHlsCache(dir: string) {
+  cache.touch(dir);
+}
 
 export function hlsCacheDir(
   type: string,
@@ -39,7 +55,7 @@ export function hlsCacheDir(
   segment: string,
   camera: string
 ): string {
-  return path.join(HLS_CACHE_DIR, `v${HLS_CACHE_VERSION}`, HLS_ENCODING_LABEL, type, eventId, segment, camera);
+  return path.join(encodingRoot, type, eventId, segment, camera);
 }
 
 export function hlsManifestPath(
@@ -64,15 +80,56 @@ export interface HlsSource {
   url: string;
   headers: Record<string, string>;
   identity: string;
+  sizeBytes: number;
 }
 
-interface HlsJob {
-  sourceHash: string;
-  ready: Promise<boolean>;
-  failed: boolean;
+// FFmpeg publishes an EVENT playlist as chunks are written. A player seeking
+// further than its current end would otherwise start at the temporary live edge.
+// Share progress across ordinary playback, prefetch, and independent seeks.
+class HlsJob {
+  private published = 0;
+  private waiting = new Map<number, { ready: Promise<boolean>; resolve: (ok: boolean) => void }>();
+  private failed = false;
+
+  constructor(readonly sourceHash: string) {}
+
+  waitFor(position: number): Promise<boolean> {
+    if (this.failed) return Promise.resolve(false);
+    if (this.published > position) return Promise.resolve(true);
+    // Round up to share promises between nearby requests. Positions well
+    // beyond a minute clip (e.g. a recording gap) need its final duration.
+    const target = position > 600 ? Number.MAX_VALUE : Math.ceil(position);
+    let entry = this.waiting.get(target);
+    if (!entry) {
+      let resolve!: (ok: boolean) => void;
+      const ready = new Promise<boolean>((done) => { resolve = done; });
+      entry = { ready, resolve };
+      this.waiting.set(target, entry);
+    }
+    return entry.ready;
+  }
+
+  advance(seconds: number) {
+    if (this.failed || this.published >= seconds) return;
+    this.published = seconds;
+    for (const [target, entry] of this.waiting) {
+      if (target >= seconds) continue;
+      entry.resolve(true);
+      this.waiting.delete(target);
+    }
+  }
+
+  fail() {
+    this.failed = true;
+    for (const entry of this.waiting.values()) entry.resolve(false);
+    this.waiting.clear();
+  }
 }
 
 const activeJobs = new Map<string, HlsJob>();
+// Allow a full grid and two additional conversions. Requests for the same
+// file share a job; validated caches do not need an encoder slot.
+const encoders = new WorkPool(8, 16);
 
 function isMissing(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -116,6 +173,10 @@ async function chunkReceipt(cacheDir: string, names: string[]): Promise<HlsChunk
   return chunks.every((chunk) => chunk !== null) ? chunks : null;
 }
 
+function registerComplete(cacheDir: string, chunks: HlsChunk[]) {
+  cache.complete(cacheDir, chunks.reduce((bytes, chunk) => bytes + chunk.size, 0));
+}
+
 async function isCompleteCache(cacheDir: string, sourceHash: string): Promise<boolean> {
   try {
     const [manifest, receipt] = await Promise.all([
@@ -127,12 +188,14 @@ async function isCompleteCache(cacheDir: string, sourceHash: string): Promise<bo
     if (source?.sourceHash !== sourceHash || !names || !Array.isArray(source.chunks)
       || source.chunks.length !== names.length) return false;
     const chunks = await chunkReceipt(cacheDir, names);
-    return chunks !== null && chunks.every((chunk, index) => {
+    if (!chunks || !chunks.every((chunk, index) => {
       const recorded = source.chunks![index];
       return recorded?.name === chunk.name && recorded.size === chunk.size;
-    });
+    })) return false;
+    registerComplete(cacheDir, chunks);
+    return true;
   } catch (error) {
-    if (isMissing(error)) return false;
+    if (isMissing(error) || error instanceof SyntaxError) return false;
     throw error;
   }
 }
@@ -140,10 +203,10 @@ async function isCompleteCache(cacheDir: string, sourceHash: string): Promise<bo
 async function runSegmentation(
   source: HlsSource,
   cacheDir: string,
-  cacheKey: string,
   job: HlsJob,
-  ready: (value: boolean) => void,
 ): Promise<void> {
+  let release: (() => void) | null = null;
+  let movie: Awaited<ReturnType<typeof openMovieStream>> | undefined;
   let watcher: FSWatcher | undefined;
   let child: ChildProcess | undefined;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
@@ -152,8 +215,14 @@ async function runSegmentation(
   const manifestFile = path.join(cacheDir, "stream.m3u8");
 
   try {
+    await cache.checkout(cacheDir);
     if (await isCompleteCache(cacheDir, job.sourceHash)) {
-      ready(true);
+      job.advance(Infinity);
+      return;
+    }
+    release = await encoders.acquire();
+    if (!release) {
+      job.fail();
       return;
     }
     await rm(cacheDir, { recursive: true, force: true });
@@ -162,12 +231,16 @@ async function runSegmentation(
     const observeManifest = () => {
       void readFile(manifestFile, "utf-8").then(
         (content) => {
-          if (!job.failed && content.includes("#EXTINF:")) ready(true);
+          let duration = 0;
+          for (const [, seconds] of content.matchAll(/^#EXTINF:(\d+(?:\.\d+)?),/gm)) {
+            duration += Number(seconds);
+          }
+          if (Number.isFinite(duration)) job.advance(duration);
         },
         (error: unknown) => {
           if (isMissing(error)) return;
           observationError = error;
-          job.failed = true;
+          job.fail();
           child?.kill("SIGKILL");
         },
       );
@@ -177,19 +250,17 @@ async function runSegmentation(
     });
     watcher.on("error", (error) => {
       observationError = error;
-      job.failed = true;
+      job.fail();
       child?.kill("SIGKILL");
     });
 
-    const args: string[] = [];
-    const headers = Object.entries(source.headers).map(([key, value]) => `${key}: ${value}`).join("\r\n");
-    if (headers) args.push("-headers", `${headers}\r\n`);
-    args.push(
+    movie = await openMovieStream(source);
+    const args = [
       "-seekable", "1",
       "-reconnect", "1",
       "-reconnect_on_network_error", "1",
       "-reconnect_delay_max", "5",
-      "-i", source.url,
+      "-i", movie.url,
       ...codecArgs(),
       "-hls_time", String(HLS_CONFIG.segmentDurationSeconds),
       "-hls_segment_filename", path.join(cacheDir, `chunk_${job.sourceHash}_%03d.ts`),
@@ -199,18 +270,18 @@ async function runSegmentation(
       "-f", "hls",
       "-v", "error",
       manifestFile,
-    );
-    console.log(`HLS: segmenting ${cacheKey}`);
+    ];
     child = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr!.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+    // Drain the pipe but never retain or log FFmpeg's URLs and headers.
+    let stderr = false;
+    child.stderr!.on("data", (chunk: Buffer) => { if (chunk.toString().trim()) stderr = true; });
     const exited = new Promise<number | null>((resolve, reject) => {
       child!.once("error", reject);
       child!.once("close", resolve);
     });
     killTimer = setTimeout(() => {
       timedOut = true;
-      job.failed = true;
+      job.fail();
       child!.kill("SIGKILL");
     }, HLS_CONFIG.processTimeoutMs);
     observeManifest();
@@ -218,8 +289,8 @@ async function runSegmentation(
     const exitCode = await exited;
     if (observationError) throw observationError;
     if (timedOut) throw new Error(`ffmpeg exceeded ${HLS_CONFIG.processTimeoutMs}ms`);
-    if (exitCode !== 0 || stderr.trim()) {
-      throw new Error(`ffmpeg failed (exit ${exitCode}): ${stderr.trim()}`);
+    if (exitCode !== 0 || stderr) {
+      throw new Error(`ffmpeg failed (exit ${exitCode})`);
     }
     const manifest = await readFile(manifestFile, "utf-8");
     const finalManifest = `${manifest.trimEnd()}\n#EXT-X-ENDLIST\n`;
@@ -230,48 +301,49 @@ async function runSegmentation(
     await writeFile(path.join(cacheDir, "source.json"), JSON.stringify({ sourceHash: job.sourceHash, chunks }));
     await writeFile(`${manifestFile}.tmp`, finalManifest);
     await rename(`${manifestFile}.tmp`, manifestFile);
-    ready(true);
+    registerComplete(cacheDir, chunks);
+    job.advance(Infinity);
   } catch (error) {
-    job.failed = true;
-    ready(false);
+    job.fail();
     await rm(cacheDir, { recursive: true, force: true });
     throw error;
   } finally {
+    movie?.close();
     watcher?.close();
     clearTimeout(killTimer);
+    release?.();
   }
 }
 
-/** Return as soon as ffmpeg publishes the first playable segment. */
+/** Wait only until the requested recording position is playable or the source ends. */
 export function ensureHlsSegments(
   source: HlsSource,
   type: string,
   eventId: string,
   segment: string,
-  camera: string
+  camera: string,
+  startPosition = 0,
 ): Promise<boolean> {
   const cacheKey = `${type}/${eventId}/${segment}/${camera}`;
-  const sourceHash = createHash("sha256").update(source.identity).digest("hex").slice(0, 16);
+  // Chunk URLs are immutable. A different encoder, bitrate, scale or
+  // segmentation policy must never reuse cached bytes from a previous build.
+  const variant = [HLS_CACHE_VERSION, HLS_ENCODING_LABEL, hlsEncoder, HLS_CONFIG.segmentDurationSeconds, source.identity];
+  const sourceHash = createHash("sha256").update(JSON.stringify(variant)).digest("hex").slice(0, 16);
   const existing = activeJobs.get(cacheKey);
   if (existing) {
-    return existing.failed || existing.sourceHash !== sourceHash
+    return existing.sourceHash !== sourceHash
       ? Promise.resolve(false)
-      : existing.ready;
+      : existing.waitFor(startPosition);
   }
 
-  let ready!: (value: boolean) => void;
-  const job: HlsJob = {
-    sourceHash,
-    ready: new Promise<boolean>((resolve) => { ready = resolve; }),
-    failed: false,
-  };
+  const job = new HlsJob(sourceHash);
   activeJobs.set(cacheKey, job);
-  void runSegmentation(source, hlsCacheDir(type, eventId, segment, camera), cacheKey, job, ready)
+  void runSegmentation(source, hlsCacheDir(type, eventId, segment, camera), job)
     .catch((error: unknown) => {
-      job.failed = true;
-      ready(false);
-      console.error(`HLS: failed ${cacheKey}:`, error);
+      job.fail();
+      const code = error instanceof Error && "code" in error ? error.code : "CONVERSION_FAILED";
+      console.error("HLS: failed to prepare video", { code });
     })
     .finally(() => activeJobs.delete(cacheKey));
-  return job.ready;
+  return job.waitFor(startPosition);
 }
