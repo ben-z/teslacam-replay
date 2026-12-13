@@ -3,6 +3,7 @@
 import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
+import { measureJourney } from "./playback-journey.mjs";
 
 const origin = process.env.TESLACAM_URL ?? "";
 const chrome = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
@@ -275,6 +276,9 @@ try {
   await page.addInitScript(observe);
   try {
     for (let run = 1; run <= 3; run++) await visit(page, run, address);
+    if (process.env.REPLAY_JOURNEY === "true") {
+      await measureJourney(page, (name) => { stage = "visit3-journey-" + name; }, (values) => report(stage, values));
+    }
   } catch (error) {
     await summarize(page, "partial", false).catch(() => {});
     await summarize(page, "partial", true).catch(() => {});

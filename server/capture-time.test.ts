@@ -98,6 +98,21 @@ describe("original MP4 creation time", () => {
     expect(last.readRange).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps an interactive read wide enough for the next folder's larger trailers", async () => {
+    const files = Array.from({ length: 33 }, (_, i) => trailingFixture(i, 20_000_000, i < 11 ? 21_000 : 38_000));
+    const reader = new CaptureTimeReader((file, start, end) =>
+      files[Number(file.id)].readRange(file, start, end), cacheDirectory);
+    for (const group of [files.slice(0, 11), files.slice(11)]) {
+      const result = await Promise.all(group.map((file) => reader.read(file.source, { preferTail: true })));
+      expect(result).toEqual(group.map((file) => CAPTURE_TIME + Number(file.source.id) * 1000));
+    }
+    for (const file of files) {
+      expect(file.readRange).toHaveBeenCalledTimes(1);
+      const [, start, end] = file.readRange.mock.calls[0];
+      expect(end - start + 1).toBeLessThanOrEqual(48 * 1024);
+    }
+  });
+
   it("learns across 4 KiB boundaries instead of splitting nearby clocks into unrelated bands", async () => {
     const files = Array.from({ length: 8 }, (_, i) => trailingFixture(i, 30_000_000, i % 2 ? 20_400 : 20_300));
     const reader = new CaptureTimeReader((file, start, end) =>

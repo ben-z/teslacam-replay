@@ -59,6 +59,9 @@ When the server also lacks a snapshot and the catalogs are still pending,
 the browser requests up to one newest Saved folder and one Sentry folder.
 This can add a short listing per source. The browser can play these folders
 immediately and still checks the complete days. Only full days are saved.
+The server can use a finished first folder's camera references while its
+day is still loading. Publishing a newer day invalidates any older preview
+that could otherwise put a removed recording back in the index.
 The Recent archive always requires a complete day to group recordings.
 The browser test holds all date lists through playback of the first folder
 and checks that reading its full day reuses the camera clocks.
@@ -66,7 +69,8 @@ and checks that reading its full day reuses the camera clocks.
 The original server comparison used six synthetic cameras with the same
 duration and header layout across the day. Different MP4 layouts may require
 more range reads. Large Saved and Sentry clips can use a broader first
-read of up to 48 KiB at the end of the file. This trades some bandwidth
+read of 48 KiB near the end of the file. Learning the location of a short
+trailer in one folder does not narrow the next folder's read. This trades some bandwidth
 for a shorter chain of requests. The aggregate header budget stays at
 64 KiB per clip. Concurrent Recent scans share a small sample of actual cache
 misses to learn the most common location. They then use a 4 KiB probe
@@ -125,6 +129,17 @@ also plays the Saved grid at 2× for five seconds. This can prepare several
 full camera files on the server and consumes Drive bandwidth. Run it when
 that traffic is appropriate. The first visit has a fresh browser profile.
 Server and sidecar caches may already be warm.
+
+Select **journey** to extend the third visit. It jumps to ten seconds before
+the first file change in Saved and plays through it. The boundary gap is
+the time between two video frame presentations, including one normal frame
+interval. It then checks the position after Refresh, picks an earlier date
+by keyboard at 390 × 844, opens a recording and reloads its direct link at
+844 × 390. The direct link should make zero archive requests. Stages can
+be skipped if there is no suitable second clip or earlier day. To repeat
+this against a local fixture set `REPLAY_JOURNEY=true` and
+`TESLACAM_URL=http://127.0.0.1:3001` when running
+`node test/live-performance.mjs`.
 
 - **Library** measures navigation to the first enabled card. **Open**
   measures click to player shell, decoded frame and first presented frame.

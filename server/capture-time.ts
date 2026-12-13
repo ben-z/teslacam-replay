@@ -29,12 +29,15 @@ class MovieLocations {
     if (this.recent.length > 64) this.recent.shift();
   }
 
-  predict(): number | undefined {
-    if (this.learning) return;
+  predict(wide: boolean): number | undefined {
+    if (this.learning) return wide ? HEADER_CONFIG.tailBytes : undefined;
     // Center the probe on the densest cluster, even if it straddles a
     // block boundary. Reserve space through the version 1 track header.
     const width = HEADER_CONFIG.windowBytes - (8 + 120 + 8);
     const offsets = this.recent.filter((n) => n > 0).sort((a, b) => a - b);
+    // Event folders mix partial minutes and different encoder layouts. A
+    // short trailer in one folder must not narrow the next folder's read.
+    if (wide && offsets.length && offsets.at(-1)! <= HEADER_CONFIG.tailBytes) return HEADER_CONFIG.tailBytes;
     let result, best = this.recent.length / 2;
     for (let left = 0, right = 0; right < offsets.length; right++) {
       while (offsets[right] - offsets[left] > width) left++;
@@ -43,7 +46,7 @@ class MovieLocations {
       best = count;
       result = Math.max(HEADER_CONFIG.windowBytes, Math.floor((offsets[left] + offsets[right] + width) / 2));
     }
-    return result;
+    return wide && offsets.length ? Math.max(result ?? 0, HEADER_CONFIG.tailBytes) : result;
   }
 }
 
@@ -189,9 +192,9 @@ async function readMovieCreationTime(
   // including short last clips with a smaller movie box. Bulk day scans
   // keep the narrow probe. Reserve at least 16 KiB for the fallback walk.
   const wide = preferTail && size >= 1024 * 1024;
-  const fromEnd = locations.predict() ?? (wide && locations.learning ? HEADER_CONFIG.tailBytes : undefined);
+  const fromEnd = locations.predict(wide);
   if (fromEnd && size > fromEnd + HEADER_CONFIG.windowBytes) {
-    const length = wide ? Math.min(fromEnd, HEADER_CONFIG.tailBytes) : HEADER_CONFIG.windowBytes;
+    const length = wide ? HEADER_CONFIG.tailBytes : HEADER_CONFIG.windowBytes;
     const probe = await bytes(size - fromEnd, length, size);
     const found = trailingMovie(probe, fromEnd);
     if (found) {
