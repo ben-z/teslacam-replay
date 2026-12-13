@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DashcamEvent } from "./types";
-import { fetchArchiveCatalog, fetchArchiveDay, fetchNewestEvent, fetchArchivePreview } from "./api";
+import { fetchArchiveCatalog, fetchArchiveDay, fetchEvent, fetchNewestEvent, fetchArchivePreview } from "./api";
 import { archiveDayKey, RECORDING_TYPES, type ArchiveCatalog, type ArchiveDay, type RecordingType, type SavedArchive } from "./archive";
 import { archiveEvents, catalogKey, RecordingArchive } from "./recordingArchive";
 import { readRecordingCache, writeArchiveCatalog, writeArchiveDay } from "./recordingCache";
 
-vi.mock("./api", () => ({ fetchArchiveCatalog: vi.fn(), fetchNewestEvent: vi.fn().mockResolvedValue(undefined), fetchArchivePreview: vi.fn().mockResolvedValue({ catalogs: [], days: [] }), fetchArchiveDay: vi.fn() }));
+vi.mock("./api", () => ({ fetchEvent: vi.fn(), fetchArchiveCatalog: vi.fn(), fetchNewestEvent: vi.fn().mockResolvedValue(undefined), fetchArchivePreview: vi.fn().mockResolvedValue({ catalogs: [], days: [] }), fetchArchiveDay: vi.fn() }));
 vi.mock("./recordingCache", () => ({ readRecordingCache: vi.fn(), writeArchiveCatalog: vi.fn(), writeArchiveDay: vi.fn() }));
 
 const type = "RecentClips";
@@ -41,6 +41,7 @@ function useSavedArchive() {
 }
 
 beforeEach(() => {
+  vi.mocked(fetchEvent).mockReset();
   vi.mocked(fetchNewestEvent).mockReset().mockResolvedValue(undefined);
   vi.mocked(fetchArchivePreview).mockReset().mockResolvedValue({ catalogs: [], days: [] });
   vi.mocked(readRecordingCache).mockReset().mockResolvedValue({ catalogs: [], days: [] });
@@ -50,7 +51,90 @@ beforeEach(() => {
   vi.mocked(fetchArchiveDay).mockReset().mockImplementation(async (key) => day(key.type, key.date, "Live recording"));
 });
 
+describe("direct link startup", () => {
+  const saved = day("SavedClips", head.date, "Selected").events[0];
+  const route = { type: saved.type, id: saved.id };
+  const current = () => true;
+
+  it("shares early results across both mounts without starting discovery", async () => {
+    const archive = new RecordingArchive();
+    vi.mocked(fetchEvent).mockResolvedValue(saved);
+    archive.prepareBookmark(route);
+    expect(fetchEvent).toHaveBeenCalledExactlyOnceWith(route.type, route.id, false);
+    await Promise.resolve();
+    const results = await Promise.all([archive.openRecording(route, false, current), archive.openRecording({ ...route }, false, current)]);
+    for (const result of results) expect(result).toEqual({ event: saved, fetched: true });
+    expect(fetchEvent).toHaveBeenCalledOnce();
+    expect(fetchArchiveCatalog).not.toHaveBeenCalled();
+    expect(readRecordingCache).not.toHaveBeenCalled();
+    await archive.openRecording(route, false, current);
+    expect(fetchEvent).toHaveBeenCalledTimes(2);
+  });
+
+  it("delivers a fast failure once and lets Retry request a new revision", async () => {
+    const archive = new RecordingArchive();
+    vi.mocked(fetchEvent).mockRejectedValueOnce(new Error("Drive unavailable")).mockResolvedValueOnce(saved);
+    archive.prepareBookmark(route);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expect(archive.openRecording(route, false, current)).rejects.toThrow("Drive unavailable");
+    await expect(archive.openRecording(route, true, current)).resolves.toEqual({ event: saved, fetched: true });
+    expect(fetchEvent).toHaveBeenLastCalledWith(route.type, route.id, true);
+  });
+
+  it("uses the saved Recent day during revalidation without a separate event read", async () => {
+    const archive = new RecordingArchive();
+    const data = savedArchive();
+    const currentDay = data.days[0];
+    currentDay.etag = 'W/"archive-1-' + "a".repeat(43) + '"';
+    const recording = currentDay.events[0];
+    vi.mocked(readRecordingCache).mockResolvedValue(data);
+    vi.mocked(fetchArchiveDay).mockResolvedValue(currentDay);
+    archive.prepareBookmark(recording);
+    const result = await archive.openRecording(recording, false, current);
+    expect(result).toEqual({ event: recording, fetched: false, sourceDay: currentDay });
+    expect(fetchEvent).not.toHaveBeenCalled();
+    expect(fetchArchiveDay).toHaveBeenCalledOnce();
+    expect(readRecordingCache).toHaveBeenCalledExactlyOnceWith(undefined, head);
+  });
+
+  it("discards a superseded bookmark before a slow local read can start a recording or day request", async () => {
+    const archive = new RecordingArchive();
+    const local = deferred<SavedArchive>();
+    const data = savedArchive();
+    data.days[0].etag = 'W/"archive-1-' + "a".repeat(43) + '"';
+    vi.mocked(readRecordingCache).mockReturnValue(local.promise);
+    vi.mocked(fetchEvent).mockResolvedValue(saved);
+    archive.prepareBookmark(data.days[0].events[0]);
+    await expect(archive.openRecording(route, false, current)).resolves.toEqual({ event: saved, fetched: true });
+    local.resolve(data);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetchArchiveDay).not.toHaveBeenCalled();
+    expect(fetchEvent).toHaveBeenCalledExactlyOnceWith(route.type, route.id, false);
+  });
+});
+
 describe("independent archive resources", () => {
+  it("uses a busy local database while the player is still loading", async () => {
+    vi.useFakeTimers();
+    try {
+      const archive = new RecordingArchive();
+      const saved = savedArchive();
+      const day = saved.days[0];
+      day.etag = 'W/"archive-1-' + "a".repeat(43) + '"';
+      const slow = deferred<SavedArchive>();
+      vi.mocked(readRecordingCache).mockReturnValue(slow.promise);
+      vi.mocked(fetchArchiveDay).mockResolvedValue(day);
+      const route = day.events[0];
+      archive.prepareBookmark(route);
+      const result = archive.openRecording(route, false, () => true);
+      await vi.advanceTimersByTimeAsync(150);
+      slow.resolve(saved);
+      expect((await result)?.event).toBe(route);
+      expect(fetchArchiveDay).toHaveBeenCalledOnce();
+      expect(fetchEvent).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("does not wait indefinitely for a blocked local bookmark or apply it late", async () => {
     const archive = new RecordingArchive();
     const saved = savedArchive();
@@ -60,7 +144,7 @@ describe("independent archive resources", () => {
     vi.useFakeTimers();
     try {
       const lookup = archive.restoreRecentBookmark(saved.days[0].events[0].id);
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(250);
       expect(await lookup).toBeUndefined();
       slow.resolve(saved);
       await vi.advanceTimersByTimeAsync(1);

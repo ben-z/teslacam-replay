@@ -254,6 +254,17 @@
   white-space: nowrap;
 }
 .player-video-cell.focused { cursor: pointer; }
+.player-opening-image canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: .52;
+  pointer-events: none;
+}
+.player-opening-image canvas[hidden] + span,
+.player-opening-image:has(canvas:not([hidden])) + .player-cam-label { display: none; }
 .player-focus-cell {
   position: absolute;
   inset: 0;

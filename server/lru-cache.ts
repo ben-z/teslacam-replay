@@ -3,10 +3,15 @@
 export class LruCache<T extends {}> {
   private readonly values = new Map<string, T>();
 
+  private used = 0;
+
+  get size() {
+    return this.values.size;
+  }
+
   completed() {
     return this.values.values();
   }
-  private used = 0;
 
   constructor(
     private readonly limit: number,

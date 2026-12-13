@@ -1,15 +1,13 @@
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore, Component } from "react";
 import type { ReactNode } from "react";
-import { fetchEvent } from "./api";
 import { canPrefetch } from "./connection";
 import { archiveEvents, RecordingArchive } from "./recordingArchive";
 import { archiveDayKey, type ArchiveDay } from "./archive";
-import { captureAt, createPositionSaver, currentEntry, parseHash, writeEntry, type RecordingRoute } from "./recordingRoute";
+import { captureAt, createPositionSaver, currentEntry, loadPlayer, parseHash, writeEntry, type RecordingRoute } from "./recordingRoute";
 import { EventBrowser } from "./components/EventBrowser";
 import type { DashcamEvent, ViewMode } from "./types";
 import { compareRecordingOrder } from "./events";
 
-const loadPlayer = () => import("./components/Player");
 function preloadPlayer() {
   // Fetch the player chunk on deliberate interaction, never the video itself.
   if (canPrefetch()) {
@@ -21,6 +19,7 @@ type OpenRecording = {
   event: DashcamEvent;
   sourceDay?: ArchiveDay;
   initialTime: number;
+  cardImage?: WeakRef<HTMLImageElement>;
   refreshing?: boolean;
   Player: typeof import("./components/Player").Player;
 };
@@ -81,8 +80,9 @@ export function App({ library }: { library?: RecordingArchive }) {
   const archiveNotice = !sourceDayKey ? undefined
     : archive.errors[sourceDayKey] ? "Couldn’t check for changes"
     : archive.days[sourceDayKey] !== opened?.sourceDay ? "Recordings changed for this day" : undefined;
-  // The filtered list of events the user was browsing when they selected an event
-  const [browseList, setBrowseList] = useState<DashcamEvent[]>([]);
+  // A direct link has no library to preserve. Once visited, keep even
+  // an empty library mounted so Back restores the filters and scroll.
+  const [browseList, setBrowseList] = useState<DashcamEvent[]>();
   const browseFocusRef = useRef<HTMLElement | null>(null);
   const recordingBackRef = useRef<HTMLButtonElement>(null);
 
@@ -100,7 +100,7 @@ export function App({ library }: { library?: RecordingArchive }) {
     }
   }, [view, selectedEvent, eventError]);
 
-  const loadRoute = useCallback(async (route: RecordingRoute, check?: "retry" | Refresh) => {
+  const loadRoute = useCallback(async (route: RecordingRoute, check?: "retry" | Refresh, image?: HTMLImageElement) => {
     const request = ++routeRequest.current;
     const active = typeof check === "object" ? check : undefined;
     const entry = currentEntry();
@@ -108,16 +108,12 @@ export function App({ library }: { library?: RecordingArchive }) {
     setOpened(active ? { ...active.current, refreshing: true } : null);
     setEventError(null);
     try {
-      const resolve = async () => {
-        if (!check && route.type === "RecentClips") await recordings.restoreRecentBookmark(route.id);
-        if (request !== routeRequest.current) return;
-        const known = !check && recordings.readyRecording(route.type, route.id);
-        if (known) return { ...known, fetched: false };
-        return { event: await fetchEvent(route.type, route.id, !!check), fetched: true, sourceDay: undefined };
-      };
-      // Resolve the code and recording together. Suspending on a second
-      // import during render delays even a fully cached first frame.
-      const [result, { Player }] = await Promise.all([resolve(), active?.current ?? loadPlayer()]);
+      // Resolve the code and recording together. A direct link may
+      // already have started both before the library mounted.
+      const [result, { Player }] = await Promise.all([
+        recordings.openRecording(route, !!check, () => request === routeRequest.current),
+        active?.current ?? loadPlayer(),
+      ]);
       if (!result || request !== routeRequest.current) return;
       const { event: canonical, fetched, sourceDay } = result;
       // Keep the decoded frame, camera selections and buffers when Drive
@@ -133,7 +129,11 @@ export function App({ library }: { library?: RecordingArchive }) {
       writeEntry(canonical, { ...entry, captureTimeMs: requestedCaptureTime });
       const initialTime = requestedCaptureTime === undefined || !canonical.clips.length ? 0 : Math.max(0,
         (requestedCaptureTime - canonical.clips[0].captureTimeMs) / 1000);
-      setOpened({ event: canonical, initialTime, Player, sourceDay });
+      // The player takes ownership during startup. The route can outlive
+      // the detached thumbnail by hours, so let the browser reclaim it.
+      const cardImage = image && canonical === route && !initialTime && typeof WeakRef === "function"
+        ? new WeakRef(image) : undefined;
+      setOpened({ event: canonical, initialTime, Player, sourceDay, cardImage });
     } catch (error) {
       if (request === routeRequest.current) {
         if (active) setOpened({ ...active.current, refreshing: false });
@@ -166,13 +166,13 @@ export function App({ library }: { library?: RecordingArchive }) {
     };
   }, [loadRoute]);
 
-  const handleSelectEvent = useCallback((event: DashcamEvent, filteredList?: DashcamEvent[], startTime?: number) => {
+  const handleSelectEvent = useCallback((event: DashcamEvent, filteredList?: DashcamEvent[], startTime?: number, image?: HTMLImageElement) => {
     if (view === "browse" && document.activeElement instanceof HTMLElement) {
       browseFocusRef.current = document.activeElement;
     }
     if (filteredList) setBrowseList(filteredList);
     writeEntry(event, { fromLibrary: view === "browse", captureTimeMs: captureAt(event, startTime) }, view === "browse");
-    void loadRoute(event);
+    void loadRoute(event, undefined, image);
   }, [view, loadRoute]);
 
   const handleBack = () => {
@@ -181,6 +181,7 @@ export function App({ library }: { library?: RecordingArchive }) {
       history.back();
     } else {
       // Direct load via URL or navigation - just go to browse
+      setBrowseList([]);
       setOpened(null);
       setView("browse");
       history.replaceState(null, "", location.pathname + location.search);
@@ -190,7 +191,7 @@ export function App({ library }: { library?: RecordingArchive }) {
   // Navigation uses the filtered list the user was browsing
   const navList = useMemo(() => {
     if (view !== "player") return [];
-    if (browseList.length === 0) return [...events].sort(compareRecordingOrder);
+    if (!browseList?.length) return [...events].sort(compareRecordingOrder);
     const keys = new Set<string>();
     const recent = new Set<string>();
     for (const event of browseList) {
@@ -227,7 +228,7 @@ export function App({ library }: { library?: RecordingArchive }) {
     <ErrorBoundary>
       <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
         <div hidden={view !== "browse"} style={{ height: "100%" }}>
-          <EventBrowser
+          {(view === "browse" || browseList !== undefined) && <EventBrowser
             active={view === "browse"}
             events={events}
             archive={archive}
@@ -236,7 +237,7 @@ export function App({ library }: { library?: RecordingArchive }) {
             onRefresh={recordings.refresh}
             onLoadCatalog={recordings.loadCatalog}
             onLoadDays={recordings.loadDays}
-          />
+          />}
         </div>
         {view === "player" && (opened ? (
           <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
@@ -244,6 +245,7 @@ export function App({ library }: { library?: RecordingArchive }) {
               event={opened.event}
               archiveNotice={archiveNotice}
               initialTime={opened.initialTime}
+              cardImage={opened.cardImage}
               onBack={handleBack}
               onPosition={rememberPosition}
               refreshing={opened.refreshing}

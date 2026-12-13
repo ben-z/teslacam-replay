@@ -3,7 +3,9 @@ import { LruCache } from "./lru-cache.js";
 import { countClockHit } from "./server-timing.js";
 
 export const CLOCK_PATH = "/api/clock-cache/v1";
-const CAPACITY = 16_384;
+export const CLOCK_LIMIT_HEADER = "X-Replay-Clock-Limit";
+const LEGACY_CAPACITY = 16_384;
+const CAPACITY = 65_536;
 const ID = 16;
 const NONCE = 12;
 const TAG = 16;
@@ -56,8 +58,16 @@ export class ClockHandoff {
     this.entries.set(id.toString("hex"), { record, inherited: false });
   }
 
-  snapshot() {
-    const bytes = Buffer.concat(Array.from(this.entries.completed(), (entry) => entry.record));
+  get size() {
+    return this.entries.size;
+  }
+
+  snapshot(maxRecords?: string) {
+    // A version that doesn't advertise the larger budget can only
+    // restore the original 832 KiB response, including on rollback.
+    const limit = maxRecords === String(CAPACITY) ? CAPACITY : LEGACY_CAPACITY;
+    const records = Array.from(this.entries.completed(), (entry) => entry.record);
+    const bytes = Buffer.concat(records.slice(-limit));
     return new Response(bytes, { headers: {
       "Content-Type": "application/octet-stream",
       "Content-Length": String(bytes.length),
@@ -72,7 +82,8 @@ export class ClockHandoff {
     }
     try {
       const res = await fetch(new URL(CLOCK_PATH, peer), {
-        headers: { "Accept-Encoding": "identity" }, redirect: "error", signal: AbortSignal.timeout(1500),
+        headers: { "Accept-Encoding": "identity", [CLOCK_LIMIT_HEADER]: String(CAPACITY) },
+        redirect: "error", signal: AbortSignal.timeout(1500),
       });
       const size = Number(res.headers.get("Content-Length"));
       if (res.status !== 200 || res.headers.get("Content-Type") !== "application/octet-stream" ||

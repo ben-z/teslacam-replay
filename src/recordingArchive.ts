@@ -1,8 +1,11 @@
-import { fetchArchiveCatalog, fetchArchiveDay, fetchArchivePreview, fetchNewestEvent } from "./api";
+import { fetchArchiveCatalog, fetchArchiveDay, fetchArchivePreview, fetchEvent, fetchNewestEvent } from "./api";
 import { archiveDayKey, isDayETag, RECORDING_TYPES, type ArchiveCatalogs, type ArchiveDay, type ArchiveDays, type ArchiveDayKey, type RecordingType, type SavedArchive } from "./archive";
 import { readRecordingCache, writeArchiveCatalog, writeArchiveDay } from "./recordingCache";
 import { replaceEventSnapshot } from "./events";
 import type { DashcamEvent } from "./types";
+import type { RecordingRoute } from "./recordingRoute";
+
+type Recording = { event: DashcamEvent; sourceDay?: ArchiveDay; fetched: boolean };
 
 export interface ArchiveState {
   catalogs: ArchiveCatalogs;
@@ -30,6 +33,7 @@ export class RecordingArchive {
   private readonly requests = new Map<string, Promise<void>>();
   private readonly previews = new WeakSet<ArchiveDay | DashcamEvent>();
   private started: Promise<void> | undefined;
+  private bookmark?: { route: RecordingRoute; result: Promise<Recording | undefined> };
 
   getSnapshot = (): ArchiveState => this.state;
   subscribe = (listener: () => void): (() => void) => {
@@ -44,6 +48,7 @@ export class RecordingArchive {
 
   /** Restore saved data, check catalogs, and start (but do not await) newest-day reads. */
   start(): Promise<void> {
+    this.bookmark = undefined;
     this.started ??= this.restore();
     return this.started;
   }
@@ -119,6 +124,35 @@ export class RecordingArchive {
     this.rememberRecording(event);
   }
 
+  /** A direct link can start before React is downloaded. Hold that one
+   * result until the route takes it, including a fast failure for Retry. */
+  prepareBookmark(route: RecordingRoute) {
+    const result = this.lookup(route, false, () => this.bookmark?.route === route);
+    void result.catch(() => { /* The opening route reports the error. */ });
+    this.bookmark = { route, result };
+  }
+
+  async openRecording(route: RecordingRoute, refresh: boolean, current: () => boolean): Promise<Recording | undefined> {
+    const bookmark = this.bookmark;
+    if (!refresh && bookmark && bookmark.route.type === route.type && bookmark.route.id === route.id) {
+      // Both StrictMode effects can join the initial request.
+      try { return await bookmark.result; }
+      finally { if (this.bookmark === bookmark) this.bookmark = undefined; }
+    }
+    this.bookmark = undefined;
+    return this.lookup(route, refresh, current);
+  }
+
+  private async lookup({ type, id }: RecordingRoute, refresh: boolean, current: () => boolean) {
+    if (!refresh && type === "RecentClips") {
+      await this.restoreRecentBookmark(id, current);
+      if (!current()) return;
+    }
+    const known = !refresh && this.readyRecording(type, id);
+    if (known) return { ...known, fetched: false };
+    return { event: await fetchEvent(type, id, refresh), fetched: true };
+  }
+
   /** Playback can use any complete recording already shown on a card.
    * Limit the lookup to that folder date, even on a multi-year archive. */
   readyRecording(type: RecordingType, id: string) {
@@ -135,15 +169,17 @@ export class RecordingArchive {
   /** A cold Recent bookmark can otherwise wait for every clock on the
    * day. Check just its saved date, then reuse the normal revalidation
    * path. A slow or blocked database must not strand the direct link. */
-  async restoreRecentBookmark(id: string): Promise<void> {
+  async restoreRecentBookmark(id: string, current: () => boolean = () => true): Promise<void> {
     const key = { type: "RecentClips", date: id.slice(0, 10) } as const;
     if (this.started || this.state.days[archiveDayKey(key)]) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const fallback = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 100); });
+    // Opening a busy IndexedDB connection and cloning one day can take
+    // more than 100 ms in WebKit. This runs alongside the player import.
+    const fallback = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 250); });
     try {
       const saved = await Promise.race([readRecordingCache(undefined, key).catch(() => undefined), fallback]);
       const day = saved?.days[0];
-      if (this.started || !saved || !day || day.type !== key.type || day.date !== key.date
+      if (!current() || this.started || !saved || !day || day.type !== key.type || day.date !== key.date
         || !isDayETag(day.etag) || !day.events.some((event) => event.id === id)) return;
       this.mergeSaved(saved);
       if (this.state.days[archiveDayKey(key)] === day) void this.loadDay(key, true);

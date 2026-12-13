@@ -67,6 +67,7 @@ export async function startDrive(directory, { minutes = 0, latency = 0, previews
 
   if (previews) {
     const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    add("SavedClips/2026-07-01_10-00-00/thumb.png", pixel);
     for (let minute = 0; minute < previews; minute++) {
       const folder = "SavedClips/2026-10-01_09-" + String(minute).padStart(2, "0") + "-00";
       add(folder);

@@ -101,8 +101,10 @@ lifecycle Sleep action (enabled by default in Kubernetes 1.30 and newer).
 
 The new pod also makes one read from the existing ClusterIP Service
 before readiness. `CLOCK_HANDOFF_ORIGIN=http://teslacam-replay` enables
-an in-memory cache of at most 16,384 capture times. The old pod can
-return a private, binary snapshot of those records. Startup waits at
+an in-memory cache of at most 65,536 capture times. The old pod can
+return a private, binary snapshot of those records (up to 3.25 MiB).
+Requests without the new limit receive only the 16,384 most recently
+used records to stay compatible with the previous version. Startup waits at
 most 1.5 seconds for this optional read, in parallel with checking Drive.
 The first deployment and a replacement without a healthy peer start
 with an empty cache. No shared volume, Kubernetes API access or new

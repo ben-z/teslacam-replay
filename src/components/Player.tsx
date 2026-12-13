@@ -11,6 +11,7 @@ import { TelemetryOverlay } from "./TelemetryOverlay";
 import { Icon } from "./Icon";
 import { DrivingDataPanel } from "./DrivingDataPanel";
 import { hasReachedPlaybackEnd, playbackBoundary, playbackParticipants, playbackTimeline, recordingWallTimeMs, recordingClockAt, recordingSegmentAt, recordingTimeCandidates, formatUtcOffset, type CompletedDurations } from "../playback";
+import { OpeningImage } from "./OpeningImage";
 import { RecordingNavigation } from "./RecordingNavigation";
 import { PlayerShortcuts } from "./PlayerShortcuts";
 import { GridQuality, useGridQuality } from "./GridQuality";
@@ -21,6 +22,7 @@ interface Props {
   event: DashcamEvent;
   archiveNotice?: string;
   initialTime: number;
+  cardImage?: WeakRef<HTMLImageElement>;
   onBack: () => void;
   onPosition?: (event: DashcamEvent, seconds: number) => void;
   onRefresh: (position: () => number, reload: boolean) => void;
@@ -58,9 +60,11 @@ const BADGE_MAP = {
   SavedClips: { label: "Saved", color: "var(--saved-color)" },
 } as const;
 
-export function Player({ event, archiveNotice, initialTime, onBack, onPosition, onRefresh, refreshing, refreshError, onNavigate, hasPrev, hasNext }: Props) {
+export function Player({ event, archiveNotice, initialTime, cardImage, onBack, onPosition, onRefresh, refreshing, refreshError, onNavigate, hasPrev, hasNext }: Props) {
   const recordingTitleRef = useRef<HTMLHeadingElement>(null);
   const [dismissedNotice, setDismissedNotice] = useState<string>();
+  const [openingCard, setOpeningCard] = useState(cardImage);
+  const openingImage = openingCard === cardImage ? openingCard?.deref() : undefined;
   const [layout, setLayout] = useState<Layout>("focus");
   const qualityControl = useRef<HTMLSelectElement>(null);
   const [focusCamera, setFocusCamera] = useState<CameraAngle>("front");
@@ -175,13 +179,9 @@ export function Player({ event, archiveNotice, initialTime, onBack, onPosition, 
   // --- HLS helpers ---
 
   const clearBuffering = useCallback((cam: CameraAngle) => {
+    setOpeningCard(undefined);
     setCamera("bufferingCameras", cam, false);
   }, []);
-
-  const handleMediaReady = useCallback((cam: CameraAngle) => {
-    if (!participantCamerasRef.current.includes(cam) || streams.get(cam)?.eventKey !== eventKeyRef.current) return;
-    if (streams.ready(cam)) clearBuffering(cam);
-  }, [clearBuffering, streams]);
 
   const handleVideoError = useCallback((cam: CameraAngle) => {
     if (!participantCamerasRef.current.includes(cam)) return;
@@ -210,6 +210,10 @@ export function Player({ event, archiveNotice, initialTime, onBack, onPosition, 
       }
       return;
     }
+    // Calling play() while MediaSource is still appending its first
+    // frame can hang WebKit. Muted cameras can wait for loadeddata.
+    // Keep native HLS and audible playback inside the user gesture.
+    if (source.hls && video.muted && video.readyState < 2) return;
     const attempt = video.play();
     source.lastPlay = attempt;
     attempt.catch((error: unknown) => {
@@ -222,6 +226,17 @@ export function Player({ event, archiveNotice, initialTime, onBack, onPosition, 
       setPlayerError(`Playback could not start: ${error instanceof Error ? error.message : String(error)}`);
     });
   }, [sync, streams]);
+
+  const handleMediaReady = useCallback((cam: CameraAngle) => {
+    const source = streams.get(cam);
+    if (!source || source.eventKey !== eventKeyRef.current || !participantCamerasRef.current.includes(cam) || !streams.ready(cam)) return;
+    const wasBuffering = live.current.bufferingCameras.has(cam);
+    clearBuffering(cam);
+    const { video } = source;
+    if (wasBuffering && live.current.isPlaying && !live.current.segmentLoading && video.paused && !video.ended) {
+      playCamera(cam, video);
+    }
+  }, [clearBuffering, playCamera, streams]);
 
   const recordCompletedDuration = useCallback((cam: CameraAngle, url: string, duration: number) => {
     const source = streams.get(cam);
@@ -418,8 +433,10 @@ export function Player({ event, archiveNotice, initialTime, onBack, onPosition, 
       const selection = selectionRef.current;
       const participants = playbackParticipants(available, selection.layout === "focus" ? selection.focusCamera : null);
       participantCamerasRef.current = participants;
+      const key = `${eventKey}/${seg.timestamp}/${participants.join(",")}`;
+      if (loadedParticipantsRef.current.key && loadedParticipantsRef.current.key !== key) setOpeningCard(undefined);
       const changedQuality = loadedParticipantsRef.current.preview !== selection.preview;
-      loadedParticipantsRef.current = { key: `${eventKey}/${seg.timestamp}/${participants.join(",")}`, preview: selection.preview };
+      loadedParticipantsRef.current = { key, preview: selection.preview };
 
       streams.cancelStart();
       const errors = newSegment || changedQuality ? new Set<CameraAngle>() : live.current.videoErrors;
@@ -507,6 +524,7 @@ export function Player({ event, archiveNotice, initialTime, onBack, onPosition, 
       const offsets = segmentOffsetsRef.current;
       const requested = Math.max(0, Math.min(globalTime, totalDuration));
       if (!event.clips.length) return;
+      setOpeningCard(undefined);
       const newSegIdx = recordingSegmentAt(event.clips, requested);
       const target = event.clips[newSegIdx];
       const selection = selectionRef.current;
@@ -1004,6 +1022,9 @@ export function Player({ event, archiveNotice, initialTime, onBack, onPosition, 
                 onCanPlay={() => handleMediaReady(cam)}
                 onPlaying={() => handlePlaying(cam)}
               />
+              {openingImage && initialLoading && isFocused && !videoErrors.has(cam) && segmentIdx === 0 && !displayTime && !inRecordingGap && (
+                <OpeningImage image={openingImage} />
+              )}
               {layout === "grid" && isActive ? (
                 <button type="button" className="player-focus-cell" aria-label={`Focus ${CAMERA_LABELS[cam]} camera`}
                   onClick={() => {

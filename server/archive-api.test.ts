@@ -272,6 +272,7 @@ describe("conditional archive days", () => {
     vi.stubGlobal("fetch", fetch);
     await start();
     expect(fetch).toHaveBeenCalledWith(new URL(peer + cachePath), expect.objectContaining({ redirect: "error" }));
+    expect((await request("/api/archive")).headers.get("Server-Timing")).toContain('handoff;desc="restored=3 entries=3"');
     const response = await request(day);
     expect(response.headers.get("Server-Timing")).toContain("inherited=1 local=0");
     const { events } = await response.json();

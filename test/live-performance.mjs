@@ -3,7 +3,7 @@
 import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
-import { measureJourney, measurePreviews, measureRecentBookmark, measureRecentListing, selectPreviousDate } from "./playback-journey.mjs";
+import { measureJourney, measurePreviews, measureBookmark, measureRecentListing, selectPreviousDate } from "./playback-journey.mjs";
 
 const origin = process.env.TESLACAM_URL ?? "";
 const chrome = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
@@ -38,14 +38,16 @@ function observe() {
   new MutationObserver(() => {
     if (!marks.card && document.querySelector(".browse-card-open:enabled")) mark("card");
     if (marks.click && !marks.shell && document.querySelector(".player-container")) mark("shell");
-  }).observe(document, { childList: true, subtree: true });
+    if (marks.click && !marks.poster && !marks.frame &&
+        document.querySelector(".player-opening-image canvas:not([hidden])")) mark("poster");
+  }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
   document.addEventListener("load", (event) => {
     if (event.target instanceof HTMLImageElement && event.target.closest(".browse-card")) mark("preview");
   }, true);
   document.addEventListener("click", (event) => {
     if (event.target.closest(".browse-card-open, .timeline-session-button")) {
       Object.assign(marks, {
-        click: performance.now(), shell: null, decoded: null, frame: null, played: null, furthest: 0, rewind: 0,
+        click: performance.now(), shell: null, poster: null, decoded: null, frame: null, played: null, furthest: 0, rewind: 0,
       });
     }
   }, true);
@@ -70,6 +72,7 @@ function resources(mediaOnly) {
       : /^\/assets\/index-.*\.js$/.test(path) ? "LibraryJS"
       : /^\/assets\/startup-.*\.js$/.test(path) ? "StartupJS"
       : /^\/assets\/Player-.*\.js$/.test(path) ? "PlayerJS"
+      : /^\/assets\/Icon-.*\.js$/.test(path) ? "SharedJS"
       : /^\/assets\/index-.*\.css$/.test(path) ? "LibraryCSS"
       : path.endsWith("/stream.m3u8") ? "Manifest" : path.endsWith(".ts") ? "Chunk" : null;
     if (!key || (key === "Manifest" || key === "Chunk") !== mediaOnly) continue;
@@ -108,6 +111,14 @@ function resources(mediaOnly) {
       if (metric.name === "joined") {
         const joined = /^files=(\d+)$/.exec(metric.description);
         if (joined) values.joined = Number(joined[1]);
+        continue;
+      }
+      if (metric.name === "handoff") {
+        const cache = /^restored=(\d+) entries=(\d+)$/.exec(metric.description);
+        if (cache) {
+          values.handoffRestored = Number(cache[1]);
+          values.handoffEntries = Number(cache[2]);
+        }
         continue;
       }
       if (metric.name === "clocks") {
@@ -205,7 +216,7 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
     if (ahead < 250) low++;
     const recovery = document.querySelector(".player-sync-status");
     if (recovery) limited++;
-    if (document.querySelector(".player-timeline-loading") && angles.every((v) => v.paused)) filling++;
+    if (document.querySelector('.player-timeline[aria-busy="true"]') && angles.every((v) => v.paused)) filling++;
     if (recovery?.dataset.recovery === "buffering") holding++;
     if (angles.some((v) => v.seeking)) seeking++;
     if (angles.some((v) => v.paused || v.seeking || v.readyState < 3)) waiting++;
@@ -323,8 +334,11 @@ async function play(page, prefix, rate, { playUntil = 1.2, mode = "standard", re
   await page.locator(".browse-card-open").first().click();
   await page.waitForFunction(() => window.bench.decoded && window.bench.frame &&
     [...document.querySelectorAll("video")].some((v) => v.currentSrc && v.readyState >= 2 && !v.seeking));
-  const { click, shell, frame, decoded } = await page.evaluate(() => window.bench);
-  report(stage, { click, shell: shell - click, frame: frame - click, decoded: decoded - click });
+  const { click, shell, poster, frame, decoded } = await page.evaluate(() => window.bench);
+  report(stage, {
+    click, shell: shell - click, frame: frame - click, decoded: decoded - click,
+    poster: poster ? poster - click : 0, ahead: poster ? Math.max(0, frame - poster) : 0,
+  });
   if (later) {
     // Keep the same event but request different fragments so the fixed
     // quality trials cannot precompute the conversions for this visit.
@@ -457,7 +471,7 @@ async function visit(page, visit, address) {
   const prefix = "visit" + visit;
   await openLibrary(page, prefix, address);
   const button = (name) => page.getByRole("button", { name, exact: true });
-  let recent;
+  const bookmarks = {};
   for (const source of sources) {
     const group = prefix + "-" + source;
     stage = group + "-card";
@@ -468,8 +482,7 @@ async function visit(page, visit, address) {
       report(stage, { empty: 1 });
       continue;
     }
-    const bookmark = await play(page, group, source === "Saved" ? 2 : 0);
-    if (source === "Recent") recent = bookmark;
+    bookmarks[source] = await play(page, group, source === "Saved" ? 2 : 0);
   }
   stage = prefix + "-archive";
   // A filtered view finishes independently. Include every source when
@@ -483,7 +496,7 @@ async function visit(page, visit, address) {
   report(stage, summary);
   if (summary.errors) failed = true;
   await summarize(page, prefix, false);
-  return recent;
+  return bookmarks;
 }
 
 async function freshPage(viewport, run) {
@@ -682,17 +695,27 @@ try {
   page.setDefaultTimeout(150_000);
   await page.addInitScript(observe);
   try {
-    let recent;
-    for (let run = 1; run <= 3; run++) recent = await visit(page, run, address);
+    let bookmarks;
+    for (let run = 1; run <= 3; run++) bookmarks = await visit(page, run, address);
     if (process.env.REPLAY_JOURNEY === "true") {
       await measureJourney(page, (name) => { stage = "visit3-journey-" + name; }, (values) => {
         report(stage, values);
         if (values.failed) failed = true;
       });
-      if (recent) {
+      if (bookmarks.Recent) {
         stage = "visit3-journey-bookmark";
-        report(stage, await measureRecentBookmark(page, recent, origin));
-
+        report(stage, await measureBookmark(page, bookmarks.Recent, origin, "Recent"));
+      }
+      for (const source of sources) {
+        if (!bookmarks[source]) continue;
+        stage = "visit3-journey-direct" + source;
+        await freshPage({ width: 390, height: 844 }, async (tab) => {
+          const result = await measureBookmark(tab, bookmarks[source], origin, source);
+          report(stage, result);
+          if (result.checked || result.events !== 1) failed = true;
+        });
+      }
+      if (bookmarks.Recent) {
         // A newly started recording date may contain only a few minutes.
         // Exercise the previous date through the full UI before the
         // comparison requests can warm the gateway's listing cache.
@@ -713,7 +736,7 @@ try {
       await constrainedGrid(address, 1, "auto");
       await constrainedGrid(address, 2, "auto");
       await constrainedGrid(address, 2, "auto", true);
-      if (recent) {
+      if (bookmarks.Recent) {
         stage = "visit3-journey-listing";
         const listing = await measureRecentListing(page);
         report(stage, listing);
