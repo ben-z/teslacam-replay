@@ -18,6 +18,9 @@ TeslaCam Replay is a full-stack TypeScript application for browsing and replayin
 ```
 src/                    # Frontend (React + TypeScript)
   App.tsx               # Root component, hash-based routing, event state
+  startup.ts            # Shared entry starts library reads during the production JS download
+  recordingArchive.ts   # Client catalogs, day snapshots, requests and recovery
+  cameraSync.ts         # Multi-camera clock correction and overload recovery
   api.ts                # API client (events, HLS, telemetry)
   types.ts              # Shared TypeScript interfaces
   useTelemetry.ts       # Custom hook for telemetry frame syncing
@@ -33,7 +36,8 @@ server/                 # Backend (Hono + Node.js)
   gdrive-lite.ts        # Thin HTTP client for gdrive-serve-lite
   scan.ts               # Drive listing scanner (SavedClips, SentryClips, RecentClips)
   capture-time.ts       # Cached MP4 clock and bounded range reads
-  recording-library.ts  # One index and shared scans for catalogs, day queries, bookmarks and older clients\n  recording-index.ts    # Recording references and aliases by archive day
+  recording-library.ts  # One index and shared scans for catalogs, day queries, bookmarks and older clients
+  recording-index.ts    # Recording references and aliases by archive day
   hls.ts                # On-demand HLS segmentation via ffmpeg
   movie-stream.ts       # Per-job loopback source with overlapped MP4 reads
   hls-cache.ts          # Completed video output budget and eviction
@@ -41,7 +45,7 @@ server/                 # Backend (Hono + Node.js)
   paths.ts              # Cache/config path constants
   dashcam.proto         # Protobuf schema for SEI telemetry
   *.test.ts             # Tests co-located with source
-test/                   # Browser checks and a synthetic archive benchmark
+test/                   # Browser checks, synthetic archive benchmark and private playback measurements
 docs/                   # Performance notes and reproducible measurements
 ```
 

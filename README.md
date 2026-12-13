@@ -6,7 +6,7 @@ Web app for browsing and replaying Tesla dashcam footage with synchronized multi
 
 - **Find a recording.** Choose Saved, Sentry or Recent. Use **All dates** to jump directly to a day, or press `/` to search loaded recordings by date, time, city or reason.
 - **Browse the timeline.** Choose a week ending on any archive date. Expand a day for a keyboard-accessible list, or click the coverage bar to start at a specific time. **Earlier 7 days** extends the range.
-- **Watch up to six cameras.** Each recording opens in Focus. Switch cameras or select Grid to compare angles at the same playback position and speed. FFmpeg prepares HLS segments on demand.
+- **Watch up to six cameras.** Each recording opens in Focus. Switch cameras or select Grid to compare angles. If the connection or device cannot keep the angles together at higher speeds, Grid briefly buffers and plays at 1×. Select **Retry** to restore your chosen speed immediately, or let the player retry automatically. FFmpeg prepares HLS segments on demand.
 - **Go to an exact time.** Choose a window or the whole recording, drag the seek bar or use **Jump to time**. Times follow the car’s clock. If a local time repeats, choose the occurrence by UTC offset.
 - **Refresh a recording.** The player rechecks Drive and pauses at your current moment, even if earlier clips have been added to a Recent recording.
 - **Inspect driving data.** Press `T` to show speed, GPS and other information when the clip contains H.264 SEI metadata.

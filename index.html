@@ -4,11 +4,23 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0c1016" />
+    <meta name="color-scheme" content="dark" />
     <link rel="icon" href="/src/replay.svg" type="image/svg+xml" />
     <title>TeslaCam Replay</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <header class="browse-header">
+        <div class="browse-toolbar">
+          <h1 class="browse-title">TeslaCam Replay</h1>
+        </div>
+      </header>
+      <main class="app-starting">
+        <p role="status">Loading the viewer…</p>
+        <noscript>Turn on JavaScript to view recordings.</noscript>
+        <a href="./">Reload library</a>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

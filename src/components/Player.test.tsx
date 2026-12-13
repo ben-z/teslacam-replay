@@ -175,6 +175,52 @@ describe("seeking across recording gaps and missing cameras", () => {
 
 
 describe("media clock synchronization", () => {
+  it("shows a bounded grid recovery, respects Pause and lets the user retry the selected speed", async () => {
+    vi.useFakeTimers();
+    runtime.native = true;
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 0);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    const videos = [...container.querySelectorAll("video")];
+    let ready = false;
+    for (const video of videos) {
+      let paused = true;
+      Object.defineProperties(video, {
+        readyState: { configurable: true, get: () => ready ? 4 : 2 },
+        paused: { configurable: true, get: () => paused },
+        buffered: { configurable: true, value: { length: 1, start: () => 0, end: () => ready ? 10 : 0.1 } },
+        currentSrc: { configurable: true, get: () => video.src },
+      });
+      video.play = async () => { paused = false; };
+      video.pause = () => { paused = true; };
+      ready = true;
+      await act(async () => { video.dispatchEvent(new Event("canplay")); });
+    }
+    const speed = container.querySelector<HTMLSelectElement>('[aria-label="Playback speed"]')!;
+    await act(async () => { speed.value = "2"; speed.dispatchEvent(new Event("change", { bubbles: true })); });
+    const play = container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!;
+    await act(async () => play.click());
+    ready = false;
+    act(() => vi.advanceTimersByTime(200));
+    expect(container.querySelector(".player-sync-status")?.textContent).toContain("Buffering");
+    expect(videos.every((video) => video.paused)).toBe(true);
+    ready = true;
+    act(() => vi.advanceTimersByTime(200));
+    expect(videos.every((video) => !video.paused && video.playbackRate === 1)).toBe(true);
+    expect(container.querySelector(".player-sync-status")?.textContent).toContain("1×");
+    expect(speed.value).toBe("2");
+    await act(async () => container.querySelector<HTMLButtonElement>(".player-sync-status button")!.click());
+    expect(videos.every((video) => video.playbackRate === 2)).toBe(true);
+    expect(container.querySelector(".player-sync-status")).toBeNull();
+    ready = false;
+    act(() => vi.advanceTimersByTime(200));
+    await act(async () => play.click());
+    ready = true;
+    act(() => vi.advanceTimersByTime(2500));
+    expect(container.querySelector(".player-sync-status")).toBeNull();
+    expect(videos.every((video) => video.paused)).toBe(true);
+  });
+
   it("holds a single rate correction through a small drift and seeks only for a large gap", async () => {
     vi.useFakeTimers();
     runtime.native = true;

@@ -73,7 +73,7 @@ describe("original MP4 creation time", () => {
     return { reader, files };
   }
 
-  it("opens a cold event in one read and teaches bulk scans the actual location of the clock", async () => {
+  it("opens a cold event in one read and learns the actual location for later narrow probes", async () => {
     const files = Array.from({ length: 5 }, (_, i) => trailingFixture(i));
     const read = vi.fn((file: DriveFileSource, start: number, end: number) => files[Number(file.id)].readRange(file, start, end));
     const reader = new CaptureTimeReader(read, cacheDirectory);
@@ -122,6 +122,17 @@ describe("original MP4 creation time", () => {
     expect(samples.length).toBeGreaterThanOrEqual(4);
     expect(samples.length).toBeLessThanOrEqual(11);
     expect(samples.every(([, start, end]) => end - start + 1 <= 48 * 1024)).toBe(true);
+  });
+
+  it("keeps a burst of differently encoded event clips from redirecting a bulk page's probes", async () => {
+    const files = Array.from({ length: 100 }, (_, i) => trailingFixture(i, 30_000_000, i < 36 ? 8_000 : 26_000));
+    const reader = new CaptureTimeReader((file, start, end) =>
+      files[Number(file.id)].readRange(file, start, end), cacheDirectory);
+    for (const file of files.slice(0, 36)) await reader.read(file.source, { preferTail: true });
+    const page = files.slice(36);
+    const result = await Promise.all(page.map((file) => reader.read(file.source, { bulk: true })));
+    expect(result).toEqual(page.map((_, i) => CAPTURE_TIME + (i + 36) * 1000));
+    expect(page.flatMap((file) => file.readRange.mock.calls)).toHaveLength(page.length);
   });
 
   it("does not strand other pages or interactive opens when a learning sample fails", async () => {

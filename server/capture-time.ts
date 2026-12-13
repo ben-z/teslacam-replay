@@ -50,6 +50,10 @@ class MovieLocations {
 export class CaptureTimeReader {
   private readonly pending = new InFlight<number>();
   private readonly locations = new MovieLocations();
+  // A Saved/Sentry folder can complete dozens of wide probes just as a
+  // Recent page starts. Different layouts must not steer a whole page of
+  // narrow probes away from its own sample.
+  private readonly bulkLocations = new MovieLocations();
   private readonly samples = new Set<Promise<number>>();
 
   constructor(private readonly readRange: ReadRange, private readonly cacheDirectory: string) {}
@@ -92,21 +96,22 @@ export class CaptureTimeReader {
   }
 
   private async readRemote(source: DriveFileSource, { readRange = this.readRange, preferTail = false, bulk }: ReadOptions) {
+    const locations = bulk ? this.bulkLocations : this.locations;
     // Only actual cache misses teach us the layout. Share a small sample
     // across pages and days and let the rest start as soon as it is useful.
     // An interactive recording never waits on a bulk scan.
     if (bulk && source.sizeBytes! > HEADER_CONFIG.windowBytes) {
-      while (this.locations.learning && this.samples.size >= HEADER_CONFIG.sampleSize) {
+      while (locations.learning && this.samples.size >= HEADER_CONFIG.sampleSize) {
         // A sample error belongs to that file and its caller.
         await Promise.race(this.samples).catch(() => {});
       }
-      if (this.locations.learning) {
-        const sample = readMovieCreationTime(source, readRange, this.locations, true);
+      if (locations.learning) {
+        const sample = readMovieCreationTime(source, readRange, locations, true);
         this.samples.add(sample);
         try { return await sample; } finally { this.samples.delete(sample); }
       }
     }
-    return readMovieCreationTime(source, readRange, this.locations, preferTail);
+    return readMovieCreationTime(source, readRange, locations, preferTail);
   }
 }
 

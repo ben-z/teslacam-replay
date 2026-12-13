@@ -38,10 +38,32 @@ try {
     });
     assert.deepEqual(violations, [], label + " accessibility");
   }
-  await page.goto("http://127.0.0.1:" + server.address().port);
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const catalogs = ["SavedClips", "SentryClips", "RecentClips"].map((type) => "/api/archive/" + type);
+  // Hold the large bundle. The small startup entry should already be
+  // loading all catalogs, and React should reuse the very same requests.
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const mainScript = "**/assets/index-*.js";
+  await page.route(mainScript, async (route) => {
+    await gate;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await Promise.all([
+      page.goto(origin, { waitUntil: "commit" }),
+      page.waitForRequest(mainScript),
+      ...catalogs.map((path) => page.waitForRequest(origin + path)),
+    ]);
+    await page.getByText("Loading the viewer…").waitFor();
+  } finally {
+    release();
+  }
+  await page.waitForLoadState();
   await page.addScriptTag({ content: axe.source });
   const card = button(/^Open Saved recording/);
   await card.first().waitFor();
+  for (const path of catalogs) assert.equal(requests.filter((item) => item === path).length, 1, path);
   assert.match((await dayTiming).headers()["server-timing"], /header;dur=[\d.]+;desc="count=[1-9]/);
   await accessibility("Library");
   await button("Saved").click();
@@ -134,6 +156,11 @@ try {
   await button("Timeline").click();
   await page.locator(".timeline-segment").first().waitFor({ state: "attached" });
   await accessibility("Timeline");
+  await page.goto("about:blank");
+  requests.length = 0;
+  await page.goto(origin + "/#/event/SavedClips/2026-07-01_10-00-00");
+  await front.waitFor();
+  assert(!requests.some((path) => catalogs.includes(path)), "Direct playback should skip the library");
   assert.deepEqual(errors, []);
   console.log(`Passed ${engine} playback, date navigation, focus restoration, responsive layout and accessibility checks.`);
 } finally {
