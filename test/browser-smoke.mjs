@@ -202,7 +202,7 @@ try {
   await button("Pause").click();
   assert(await front.evaluate((video) => video.paused));
   const gridQuality = page.getByLabel("Grid quality");
-  assert.equal(await gridQuality.inputValue(), "standard");
+  assert.equal(await gridQuality.inputValue(), "auto");
   const pausedAt = await front.evaluate((video) => video.currentTime);
   await gridQuality.selectOption("preview");
   await page.waitForFunction((pausedAt) => {
