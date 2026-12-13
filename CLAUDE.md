@@ -41,6 +41,7 @@ server/                 # Backend (Hono + Node.js)
   recording-library.ts  # One index and shared scans for catalogs, day queries, bookmarks and older clients
   recording-index.ts    # Recording references and aliases by archive day
   hls.ts                # On-demand HLS segmentation via ffmpeg
+  grid-preview.ts       # Bounded previews of existing local HLS fragments
   movie-stream.ts       # Per-job loopback source with overlapped MP4 reads
   hls-cache.ts          # Completed video output budget and eviction
   sei.ts                # Telemetry extraction from H.264 SEI metadata
@@ -98,7 +99,7 @@ docker run -p 3001:3001 -e GDRIVE_BASE_URL=http://host.docker.internal:8765 tesl
 - 6 cameras: front, back, left_repeater, right_repeater, left_pillar, right_pillar
 - HLS.js light per active camera or native HLS. Check drift every 200 ms and on stalls, adjust follower rates for small differences, and seek for larger offsets.
 - `CameraStreams` owns the video element while a source is attached and clears it on release. Match callbacks to the current attachment because consecutive retries can use the same URL. Keep HLS downloads near the least buffered camera when the grid is low.
-- Layout modes include a responsive grid and single-camera focus.
+- Grid can use Standard or a tab-scoped Data saver setting. Focus always uses Standard. Changing quality replaces active sources at the same playhead. Keep the variant in chunk URLs and in the next-clip prefetch. Bump `GRID_PREVIEW_PATH` for any change to preview bytes because chunks are immutable.
 - Recording refresh keeps the player mounted during Drive checks. A matching recording revision can keep a healthy stream attached. Missing or different revisions and failed video require reloading. The revision covers every angle, including files that did not supply the clock.
 
 ## Development Notes

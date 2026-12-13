@@ -6,7 +6,8 @@ Web app for browsing and replaying Tesla dashcam footage with synchronized multi
 
 - **Find a recording.** Choose Saved, Sentry or Recent. Use **All dates** to jump directly to a day, or press `/` to search loaded recordings by date, time, city or reason.
 - **Browse the timeline.** Choose a week ending on any archive date. Expand a day for a keyboard-accessible list, or click the coverage bar to start at a specific time. **Earlier 7 days** extends the range.
-- **Watch up to six cameras.** Each recording opens in Focus. Switch cameras or select Grid to compare angles. If several cameras stall, Grid can pause briefly so they catch up together. At higher speeds it can temporarily return to 1×. Select **Retry** to restore your chosen speed immediately, or let the player retry automatically. For a slow connection, select a single camera to use less bandwidth. FFmpeg prepares HLS segments on demand.
+- **Watch up to six cameras.** Each recording opens in Focus. Switch cameras or select Grid to compare angles. If several cameras stall, Grid can pause briefly so they catch up together. At higher speeds it can temporarily return to 1×. Select **Retry** to restore your chosen speed immediately, or let the player retry automatically. FFmpeg prepares HLS segments on demand.
+- **Reduce Grid bandwidth.** Choose **Quality → Data saver** in Grid for smaller camera views at up to 512 pixels wide and 18 fps. The first conversion can take longer. The setting lasts for this tab. Choose a camera to see the standard stream in Focus at the same moment, or switch the grid back to Standard for fine detail.
 - **Go to an exact time.** Choose a window or the whole recording, drag the seek bar or use **Jump to time**. Times follow the car’s clock. If a local time repeats, choose the occurrence by UTC offset.
 - **Refresh a recording.** Refresh pauses at your current moment and checks Drive. If nothing changed, the player can keep the frame and buffered video. You can still watch or retry after a failed check. A change to how Recent clips are grouped preserves the capture time whenever that moment is still available.
 - **Reopen a Recent link.** With a matching saved day, the player opens the recording while checking for changes. If the day has changed or the check fails, a notice lets you refresh without losing your place.
@@ -35,7 +36,7 @@ The frontend is a static SPA. When hosting it separately, proxy `/api` to the ba
 ### Prerequisites
 
 - Node.js 22+
-- ffmpeg installed and on PATH
+- ffmpeg installed and on PATH with libx264 for Grid Data saver
 - `gdrive-serve-lite` serving the TeslaCam folder root
 
 ### Local Development

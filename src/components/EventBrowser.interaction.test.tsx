@@ -64,6 +64,26 @@ function earlier() {
 }
 
 describe("timeline requests remain independent", () => {
+  it("only signals scans that affect the selected source, day or week", async () => {
+    const head = deferred<ArchiveDay>();
+    vi.mocked(fetchArchiveDay).mockImplementation(({ date }) =>
+      date === "2026-11-05" ? head.promise : Promise.resolve(day(date, "Older")));
+    await act(async () => root.render(<App />));
+    const indicator = () => container.querySelector(".browse-progress")?.textContent;
+    expect(indicator()).toContain("Recent");
+    await click("Saved");
+    expect(indicator()).toBeUndefined();
+    expect(container.querySelector(".browse-header")?.getAttribute("data-loading")).toBe("false");
+    await click("Recent");
+    expect(indicator()).toContain("Recent");
+    await chooseDay("Wednesday, November 4, 2026");
+    expect(indicator()).toBeUndefined();
+    await click("Timeline");
+    expect(indicator()).toBeUndefined();
+    await act(async () => head.resolve(day("2026-11-05", "Newer")));
+    expect(container.textContent).not.toContain("Newer");
+  });
+
   it("mounts a dense day's keyboard links on expansion and leaves them usable after paging", async () => {
     const latest = day("2026-11-05", "Dense");
     const first = latest.events[0];

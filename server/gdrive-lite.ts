@@ -2,6 +2,7 @@ import path from "node:path";
 import { timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
 import { InFlight } from "./in-flight.js";
+import { WorkPool } from "./work-pool.js";
 import { CACHE_DIR } from "./paths.js";
 import { sourceIdentity } from "./source-identity.js";
 
@@ -123,9 +124,7 @@ export class GDriveLiteClient {
   private readonly pendingTexts = new InFlight<string>();
   private readonly eventTexts = new Map<string, string>();
   private readonly captureTimes: CaptureTimeReader;
-  private activeCaptureReads = 0;
-  private readonly waitingCaptureReads: (() => void)[] = [];
-  private readonly waitingBulkReads: (() => void)[] = [];
+  private readonly captureReads = new WorkPool(CAPTURE_CONFIG.concurrency);
 
   constructor(opts: { baseUrl: string; username?: string; password?: string }) {
     const base = URL.canParse(opts.baseUrl) ? new URL(opts.baseUrl) : undefined;
@@ -242,12 +241,9 @@ export class GDriveLiteClient {
 
   private async readRange(source: DriveFileSource, start: number, end: number, bulk = false): Promise<Buffer> {
     const stream = this.streamSource(source);
-    if (this.activeCaptureReads >= CAPTURE_CONFIG.concurrency) {
-      const queue = bulk ? this.waitingBulkReads : this.waitingCaptureReads;
-      await new Promise<void>((resolve) => queue.push(resolve));
-    } else {
-      this.activeCaptureReads++;
-    }
+    // Short event folders take priority over a week of Recent footage.
+    const release = await this.captureReads.acquire({ background: bulk });
+    if (!release) throw new Error("Too many pending camera reads");
     const endRead = timeDrive("header");
     try {
       const endWait = timeDrive("header-wait");
@@ -290,10 +286,7 @@ export class GDriveLiteClient {
       return Buffer.concat(chunks);
     } finally {
       endRead?.();
-      // Let a short event open without queuing behind a week of Recent footage.
-      const next = this.waitingCaptureReads.shift() ?? this.waitingBulkReads.shift();
-      if (next) next();
-      else this.activeCaptureReads--;
+      release();
     }
   }
 

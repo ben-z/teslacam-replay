@@ -1,4 +1,6 @@
 export const HLS_CACHE_VERSION = "2";
+// Change the path when the optional grid encoding changes. Chunk URLs are immutable.
+export const GRID_PREVIEW_PATH = "grid-v1";
 export const HLS_CHUNK_NAME = /^chunk_[0-9a-f]{16}_\d{3,}\.ts$/;
 
 export interface EventClip {

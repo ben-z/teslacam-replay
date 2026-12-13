@@ -1,6 +1,6 @@
 import { assertArchiveCatalog, assertArchiveDay, isDayETag, type ArchiveCatalog, type ArchiveDay, type ArchiveDayKey, type RecordingType, type SavedArchive } from "./archive";
 import type { DashcamEvent, TelemetryData } from "./types";
-import { HLS_CACHE_VERSION } from "./types";
+import { GRID_PREVIEW_PATH, HLS_CACHE_VERSION } from "./types";
 
 const API_BASE = "/api";
 const catalogTokens = new Map<RecordingType, string>();
@@ -108,7 +108,9 @@ export function hlsManifestUrl(
   segment: string,
   camera: string,
   startPosition = 0,
+  preview = false,
 ): string {
   const start = startPosition > 0 ? `&start=${Math.ceil(startPosition)}` : "";
-  return `${API_BASE}/hls/${type}/${eventId}/${segment}/${camera}/stream.m3u8?v=${HLS_CACHE_VERSION}${start}`;
+  const variant = preview ? `/${GRID_PREVIEW_PATH}` : "";
+  return `${API_BASE}/hls/${type}/${eventId}/${segment}/${camera}${variant}/stream.m3u8?v=${HLS_CACHE_VERSION}${start}`;
 }

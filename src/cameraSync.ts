@@ -7,6 +7,7 @@ const RATE_TOLERANCE = 0.03;
 const CORRECTION_COOLDOWN_MS = 1_000;
 const RECOVERY_MS = 8_000;
 const BUFFER_HOLD_MS = 1_500;
+const FAST_REFILL_MS = 650;
 const REFILL_MS = 800;
 
 type Video = Pick<HTMLVideoElement, "currentTime" | "duration" | "playbackRate" | "readyState"
@@ -32,6 +33,7 @@ export class CameraSync {
   private previous = new WeakMap<Video, VideoPlaybackQuality>();
   private decoderStrained = false;
   private recoverAt = 0;
+  private fastResumeBy = 0;
   private resumeBy = 0;
   private refillAfter = 0;
   private minimumBuffer = 1.5;
@@ -43,6 +45,7 @@ export class CameraSync {
   reset(rate: number) {
     this.rate = rate;
     this.recoverAt = 0;
+    this.fastResumeBy = 0;
     this.resumeBy = 0;
     this.refillAfter = 0;
     this.previous = new WeakMap();
@@ -60,6 +63,13 @@ export class CameraSync {
     }
     if (this.holding) {
       if (now >= this.resumeBy || videos.every((v) => !v.seeking && v.readyState >= 3 && bufferedAhead(v) >= this.minimumBuffer)) {
+        // A seek near the end of a fragment can starve a fast connection
+        // briefly. If every buffer refilled quickly, try the selected rate
+        // immediately. Another stall within the recovery window stays at 1×.
+        if (this.fastResumeBy > 0 && now <= this.fastResumeBy && videos.length === participants) {
+          this.rate = requested;
+        }
+        this.fastResumeBy = 0;
         this.resumeBy = 0;
         this.refillAfter = now + REFILL_MS;
       }
@@ -104,6 +114,7 @@ export class CameraSync {
     this.decoderStrained = strained;
     if ((starved >= 2 && (stalled || spread > RATE_THRESHOLD)) || overloaded) {
       if (this.rate > 1) {
+        this.fastResumeBy = !strained && now >= this.recoverAt ? now + FAST_REFILL_MS : 0;
         this.resumeBy = now + BUFFER_HOLD_MS;
         this.minimumBuffer = 1.5;
       } else if (starved >= 2 && stalled && now >= this.refillAfter) {
@@ -113,8 +124,8 @@ export class CameraSync {
         this.minimumBuffer = 0.4;
       }
       this.recoverAt = now + RECOVERY_MS;
-    }
-    this.rate = this.recoverAt > now ? 1 : requested;
+      this.rate = 1;
+    } else if (now >= this.recoverAt) this.rate = requested;
   }
 
   /** Use a fixed rate adjustment until the camera catches up. Some

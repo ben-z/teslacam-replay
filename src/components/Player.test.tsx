@@ -101,6 +101,40 @@ function position() {
 }
 
 describe("opening at a selected recording time", () => {
+  it("switches the grid without changing the moment and restores standard video in Focus", async () => {
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 12.5);
+    const toggle = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    await toggle();
+    const quality = () => container.querySelector<HTMLSelectElement>('[aria-label="Grid quality"]')!;
+    const change = async (value: string) => act(async () => {
+      quality().value = value;
+      quality().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const active = () => instances.filter((entry) => !entry.destroyed);
+    expect(quality().value).toBe("standard");
+    const original = active();
+    await change("preview");
+    expect(original.every((entry) => entry.destroyed)).toBe(true);
+    expect(active()).toHaveLength(2);
+    for (const hls of active()) {
+      expect(hls.url).toContain("/grid-v1/stream.m3u8");
+      expect(hls.video!.currentTime).toBe(12.5);
+    }
+    await toggle();
+    expect(quality()).toBeNull();
+    expect(active()).toHaveLength(1);
+    expect(active()[0].url).toContain("/front/stream.m3u8");
+    await toggle();
+    expect(quality().value).toBe("preview");
+    await act(async () => active()[0].queuedFailure()());
+    expect(container.querySelector(".player-video-error")).not.toBeNull();
+    await change("standard");
+    expect(container.querySelector(".player-video-error")).toBeNull();
+    expect(active()).toHaveLength(2);
+    expect(active().every((hls) => !hls.url.includes("/grid-v1/"))).toBe(true);
+    expect(position()).toBeCloseTo(12.5);
+  });
+
   it("identifies the repeated hour even when a recording stays within one offset", async () => {
     const event = recording(["2026-11-01_01-01-34"], ["front"]);
     event.clips[0].captureTimeMs = Date.parse("2026-11-01T09:01:34Z");
@@ -257,6 +291,7 @@ describe("media clock synchronization", () => {
     expect(videos[1].currentTime).toBe(0.09);
     expect(container.querySelector(".player-sync-status")?.textContent).toContain("Buffering");
     expect(videos.every((video) => video.paused)).toBe(true);
+    act(() => vi.advanceTimersByTime(700)); // A slow refill needs the temporary 1× rate.
     ready = true;
     act(() => { videos[0].dispatchEvent(new Event("canplay")); });
     act(() => vi.advanceTimersByTime(200));

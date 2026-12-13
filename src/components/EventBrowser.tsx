@@ -100,6 +100,7 @@ export const EventBrowser = memo(function EventBrowser({
   const timelineThrough = view === "timeline" ? archiveDate || undefined : undefined;
 
   function changeDate(value: string) {
+    onPreparePlayer?.();
     if (view === "timeline") {
       setTimelineEnd(value);
       setTimelineFromDate(undefined);
@@ -115,7 +116,6 @@ export const EventBrowser = memo(function EventBrowser({
   const recordingsTabRef = useRef<HTMLButtonElement>(null);
   const timelineTabRef = useRef<HTMLButtonElement>(null);
   const retryFocusRef = useRef<HTMLButtonElement | null>(null);
-  const pending = archive.pending.size > 0;
   const failedResources = useMemo(() => !Object.keys(archive.errors).length ? [] : SOURCE_TYPES.flatMap((type) => {
     const resources = [{ key: catalogKey(type), label: `${BADGE_STYLES[type].label} dates`, type, date: null as string | null }];
     for (const date of archive.catalogs[type]?.dates ?? []) {
@@ -187,12 +187,13 @@ export const EventBrowser = memo(function EventBrowser({
   const newestLoadedDate = loadedEvents[0]?.timestamp.slice(0, 10);
 
   const setFilterAndReset = useCallback((f: FilterType) => {
+    onPreparePlayer?.();
     setView("events");
     setFilter(f);
     if (f !== "all" && !archive.catalogs[f]?.dates.includes(selectedDate)) setSelectedDate("");
     setVisibleCount(PAGE_SIZE);
     content.current?.scrollTo(0, 0);
-  }, [archive.catalogs, selectedDate]);
+  }, [archive.catalogs, selectedDate, onPreparePlayer]);
 
   // Count events per date (from full filtered list for accurate counts)
   const dateCounts = useMemo(() => {
@@ -270,8 +271,16 @@ export const EventBrowser = memo(function EventBrowser({
     const keys = new Set([...visible.map((event) => `${event.type}/${event.id.slice(0, 10)}`), ...listDays.map(archiveDayKey)]);
     return Object.values(archive.days).filter((day) => keys.has(archiveDayKey(day))).map(({ type, date }) => ({ type, date }));
   }, [view, visible, listDays, timelinePage, archive.days]);
-  const loadingSources = sources.filter((type) => archive.pending.has(catalogKey(type)) ||
-    [...archive.pending].some((key) => key.startsWith(`${type}/`))).map((type) => BADGE_STYLES[type].label);
+  // A background Recent scan can outlast the entire visit to Saved.
+  // The indicator describes the current filter, date or week.
+  const loadingSources = sources.filter((type) => {
+    if (archive.pending.has(catalogKey(type))) return true;
+    if (view === "timeline") return timelinePage.requiredDays.some((day) =>
+      day.type === type && archive.pending.has(archiveDayKey(day)));
+    if (listDate) return archive.pending.has(archiveDayKey({ type, date: listDate }));
+    return [...archive.pending].some((key) => key.startsWith(`${type}/`));
+  }).map((type) => BADGE_STYLES[type].label);
+  const pending = loadingSources.length > 0;
   const missingFailed = timelinePage.loadDays.some((day) => archive.errors[archiveDayKey(day)] !== undefined)
     || SOURCE_TYPES.some((type) => !archive.catalogs[type] && archive.errors[catalogKey(type)] !== undefined);
   let timelineRangeStatus = "Archive days loaded for this range.";
@@ -303,6 +312,7 @@ export const EventBrowser = memo(function EventBrowser({
             </button>
             <button ref={timelineTabRef} type="button"
               onClick={() => {
+                onPreparePlayer?.();
                 if (view === "events" && listDate) { setTimelineEnd(listDate); setTimelineFromDate(undefined); }
                 setView("timeline");
                 content.current?.scrollTo(0, 0);
@@ -398,7 +408,7 @@ export const EventBrowser = memo(function EventBrowser({
           {pending || !archive.restored ? (
             <span className="browse-progress" role="status">
               <span className="browse-busy" />
-              {events.length > 0 ? "Checking for recording updates…" : "Loading recordings…"}
+              {(view === "timeline" ? events : loadedEvents).length > 0 ? "Checking for recording updates…" : "Loading recordings…"}
               {loadingSources.length > 0 && <span className="browse-progress-sources">{loadingSources.join(" · ")}</span>}
             </span>
           ) : <span className="browse-tz"><Icon name="clock" size={14} />Times shown as recorded</span>}
@@ -596,7 +606,7 @@ const EventCard = memo(function EventCard({
   return (
     <article className="browse-card">
       <button ref={openButton} type="button" className="browse-card-open"
-        onPointerDown={onPrepare} onFocus={onPrepare} onClick={handleClick}
+        onPointerEnter={onPrepare} onPointerDown={onPrepare} onFocus={onPrepare} onClick={handleClick}
         aria-label={`Open ${badge.label} recording from ${formattedTimestamp}${clockLabel ? `; ${clockLabel}` : ""}${event.city ? ` in ${event.city}` : ""}`}
         aria-describedby={detailId} />
       <div aria-hidden="true">

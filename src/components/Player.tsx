@@ -12,6 +12,7 @@ import { DrivingDataPanel } from "./DrivingDataPanel";
 import { hasReachedPlaybackEnd, playbackBoundary, playbackParticipants, playbackTimeline, recordingWallTimeMs, recordingClockAt, recordingTimeCandidates, formatUtcOffset, type CompletedDurations } from "../playback";
 import { RecordingNavigation } from "./RecordingNavigation";
 import { PlayerShortcuts } from "./PlayerShortcuts";
+import { GridQuality, readGridQuality } from "./GridQuality";
 import { formatPlaybackTime as formatTime, RECORDING_NAVIGATION } from "../recordingNavigation";
 import "./Player.css";
 
@@ -59,6 +60,8 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
   const recordingTitleRef = useRef<HTMLHeadingElement>(null);
   const [dismissedNotice, setDismissedNotice] = useState<string>();
   const [layout, setLayout] = useState<Layout>("focus");
+  const [saveData, setSaveData] = useState(readGridQuality);
+  const preview = layout === "grid" && saveData;
   const [focusCamera, setFocusCamera] = useState<CameraAngle>("front");
   const [isPlaying, setIsPlaying] = useState(false);
   const [displayTime, setDisplayTime] = useState(initialTime);
@@ -162,9 +165,9 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
   const inRecordingGap = Boolean(segment && participantDuration !== null && segmentIdx < event.clips.length - 1 && displayTime >= segmentOffsets[segmentIdx] + participantDuration && displayTime < segmentOffsets[segmentIdx + 1]);
   const participantCamerasRef = useRef<CameraAngle[]>([]);
   participantCamerasRef.current = participantCameras;
-  const selectionRef = useRef({ layout, focusCamera });
-  selectionRef.current = { layout, focusCamera };
-  const loadedParticipantsRef = useRef("");
+  const selectionRef = useRef({ layout, focusCamera, preview });
+  selectionRef.current = { layout, focusCamera, preview };
+  const loadedParticipantsRef = useRef({ key: "", preview: false });
   const allCamerasFailed = participantCameras.length > 0 && participantCameras.every((camera) => videoErrors.has(camera));
   const audioAvailable = participantCameras.includes("front");
   const { frame: currentTelemFrame, data: telemetryData, loading: telemetryLoading, error: telemetryError, available: telemetryAvailable } =
@@ -173,7 +176,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
   useEffect(() => {
     sync.reset(playbackRate);
     setRecovery(null);
-  }, [sync, playbackRate, layout, eventKey, isPlaying]);
+  }, [sync, playbackRate, layout, preview, eventKey, isPlaying]);
 
   const videoRefs = useMemo(() => new Map(ALL_CAMERAS.map((camera) => [
     camera,
@@ -261,13 +264,15 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     });
   }, [handleVideoError, streams]);
 
-  const attachHls = useCallback((cam: CameraAngle, url: string, timestamp: string, startPosition: number) => {
+  const attachHls = useCallback((cam: CameraAngle, timestamp: string, startPosition: number) => {
     const video = videoElsRef.current.get(cam);
     if (!video) return;
+    const { layout, preview } = selectionRef.current;
+    const url = hlsManifestUrl(event.type, event.id, timestamp, cam, startPosition, preview);
     streams.attach(cam, video, {
-      url, eventKey: eventKeyRef.current, timestamp, startPosition, focused: selectionRef.current.layout === "focus",
+      url, eventKey: eventKeyRef.current, timestamp, startPosition, preview, focused: layout === "focus",
     }, handleVideoError, recordCompletedDuration);
-  }, [handleVideoError, recordCompletedDuration, streams]);
+  }, [event.type, event.id, handleVideoError, recordCompletedDuration, streams]);
 
   // Ended events avoid an extra sync interval at each file change. The
   // sampling loop uses the same check if the browser missed a notification.
@@ -334,7 +339,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     const localTime = displayTimeRef.current - segmentOffsetsRef.current[segmentIdxRef.current];
     handleWaiting(cam);
     const seekTime = cameraSeekTime(localTime, completedDurationsRef.current[seg.timestamp]?.[cam]);
-    attachHls(cam, hlsManifestUrl(event.type, event.id, seg.timestamp, cam, seekTime), seg.timestamp, seekTime);
+    attachHls(cam, seg.timestamp, seekTime);
 
     // Sync to current displayTime
     const v = videoElsRef.current.get(cam);
@@ -343,7 +348,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       v.playbackRate = sync.rate;
       if (isPlayingRef.current) playCamera(cam, v);
     }
-  }, [event.clips, event.type, event.id, attachHls, playCamera, handleWaiting, sync]);
+  }, [event.clips, attachHls, playCamera, handleWaiting, sync]);
 
   // Follow the first healthy camera (normally Front, which carries audio).
   // Elapsed wall time also includes stalls, delayed timers and time spent
@@ -465,11 +470,12 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       const selection = selectionRef.current;
       const participants = playbackParticipants(available, selection.layout === "focus" ? selection.focusCamera : null);
       participantCamerasRef.current = participants;
-      loadedParticipantsRef.current = `${eventKey}/${seg.timestamp}/${participants.join(",")}`;
+      const changedQuality = loadedParticipantsRef.current.preview !== selection.preview;
+      loadedParticipantsRef.current = { key: `${eventKey}/${seg.timestamp}/${participants.join(",")}`, preview: selection.preview };
 
       canplayCleanupRef.current?.();
       canplayCleanupRef.current = null;
-      if (newSegment) {
+      if (newSegment || changedQuality) {
         videoErrorsRef.current = new Set();
         setVideoErrors(videoErrorsRef.current);
       }
@@ -524,9 +530,9 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
         const source = streams.get(camera);
         const cameraTime = cameraSeekTime(seekTime, completedDurationsRef.current[seg.timestamp]?.[camera]);
         const sameSource = source?.eventKey === eventKey && source.timestamp === seg.timestamp
-          && source.video === video && !needsPlaylist(camera, cameraTime);
+          && source.preview === selection.preview && source.video === video && !needsPlaylist(camera, cameraTime);
         if (!sameSource) {
-          attachHls(camera, hlsManifestUrl(event.type, event.id, seg.timestamp, camera, cameraTime), seg.timestamp, cameraTime);
+          attachHls(camera, seg.timestamp, cameraTime);
         }
         const cleanup = streams.whenReady(camera, onReady);
         if (cleanup) cleanups.push(cleanup);
@@ -545,7 +551,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       canplayCleanupRef.current = () => cleanups.forEach((cleanup) => cleanup());
       if (bufferedAtPosition) onReady();
     },
-    [event.clips, event.type, event.id, eventKey, allEventCameras, needsPlaylist, attachHls, playCamera, clearBuffering, sync, streams]
+    [event.clips, eventKey, allEventCameras, needsPlaylist, attachHls, playCamera, clearBuffering, sync, streams]
   );
 
   // Advance to next segment
@@ -719,8 +725,8 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     ? event.clips[segmentIdx + 1] : undefined;
   const focused = layout === "focus" ? focusCamera : null;
   useEffect(() => {
-    if (upcoming) return prepareNextClip(event, upcoming, focused);
-  }, [event, upcoming, focused]);
+    if (upcoming) return prepareNextClip(event, upcoming, focused, preview);
+  }, [event, upcoming, focused, preview]);
 
   // Reset state and load first segment when event changes
   useEffect(() => {
@@ -766,10 +772,10 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     const seg = event.clips[segmentIdxRef.current];
     if (!seg) return;
     const key = `${eventKey}/${seg.timestamp}/${participantCamerasRef.current.join(",")}`;
-    if (key === loadedParticipantsRef.current) return;
+    if (key === loadedParticipantsRef.current.key && preview === loadedParticipantsRef.current.preview) return;
     pendingFinalSeekRef.current = null;
     loadSegment(segmentIdxRef.current, displayTimeRef.current - segmentOffsetsRef.current[segmentIdxRef.current], false);
-  }, [layout, focusCamera, event.clips, eventKey, loadSegment]);
+  }, [layout, focusCamera, preview, event.clips, eventKey, loadSegment]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -956,6 +962,9 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
           </select>
         </label>
       )}
+      {allEventCameras.length > 0 && layout === "grid" && (
+        <GridQuality preview={preview} onChange={setSaveData} />
+      )}
       <PlayerShortcuts available={allEventCameras.length > 0} onKey={handleShortcut} />
     </header>
   );
@@ -1069,7 +1078,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
           );
         })}
         {layout === "grid" && recovery && !inRecordingGap && (
-          <div className="player-sync-status" role="status">
+          <div className="player-sync-status" role="status" data-recovery={recovery}>
             <span>{recovery === "buffering" ? "Buffering cameras…" : "1× to keep cameras in sync"}</span>
             <button type="button" onClick={() => changeRate(playbackRate)}>Retry {playbackRate}×</button>
           </div>

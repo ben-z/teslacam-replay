@@ -1,4 +1,5 @@
 import { hlsManifestUrl } from "./api";
+import { canPrefetch } from "./connection";
 import { playbackParticipants } from "./playback";
 import { ALL_CAMERAS, HLS_CHUNK_NAME, type CameraAngle, type DashcamEvent, type EventClip } from "./types";
 
@@ -19,13 +20,12 @@ async function prefetchCamera(url: string, signal: AbortSignal) {
   await chunk.arrayBuffer();
 }
 
-export function prepareNextClip(event: DashcamEvent, clip: EventClip, focused: CameraAngle | null) {
-  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-  if (connection?.saveData || connection?.effectiveType?.endsWith("2g")) return;
+export function prepareNextClip(event: DashcamEvent, clip: EventClip, focused: CameraAngle | null, preview = false) {
+  if (!canPrefetch()) return;
   const controller = new AbortController();
   const available = ALL_CAMERAS.filter((camera) => clip.cameras.includes(camera));
   for (const camera of playbackParticipants(available, focused)) {
-    const url = hlsManifestUrl(event.type, event.id, clip.timestamp, camera);
+    const url = hlsManifestUrl(event.type, event.id, clip.timestamp, camera, 0, preview);
     // An aborted or failed prefetch must never interrupt the current video.
     void prefetchCamera(url, controller.signal).catch(() => {});
   }

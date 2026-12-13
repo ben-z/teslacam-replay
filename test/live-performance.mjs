@@ -122,7 +122,7 @@ async function summarize(page, prefix, mediaOnly) {
 // time spent out of sync after the first alignment.
 async function measureGrid({ gridAt, rate }) {
   const start = performance.now();
-  const angles = [...document.querySelectorAll("video")].filter((v) => v.currentSrc);
+  const angles = [...document.querySelectorAll(".player-focus-cell")].map((node) => node.parentElement.querySelector("video"));
   if (!angles.length) throw new Error();
   const position = () => Math.min(...angles.map((v) => v.currentTime));
   const buffer = (video) => {
@@ -139,7 +139,8 @@ async function measureGrid({ gridAt, rate }) {
   const initialFrames = frames("totalVideoFrames");
   const initialDropped = frames("droppedVideoFrames");
   const samples = [], buffers = [];
-  let aligned = 0, waiting = 0, seeking = 0, low = 0, synchronized = 0, seeks = 0, stalls = 0, limited = 0;
+  let aligned = 0, waiting = 0, seeking = 0, low = 0, synchronized = 0, seeks = 0, stalls = 0;
+  let limited = 0, holding = 0;
   const listeners = new AbortController();
   for (const angle of angles) {
     angle.addEventListener("seeking", () => seeks++, { signal: listeners.signal });
@@ -152,7 +153,9 @@ async function measureGrid({ gridAt, rate }) {
     const ahead = Math.min(...angles.map(buffer));
     buffers.push(ahead);
     if (ahead < 250) low++;
-    if (document.querySelector(".player-sync-status")) limited++;
+    const recovery = document.querySelector(".player-sync-status");
+    if (recovery) limited++;
+    if (recovery?.dataset.recovery === "buffering") holding++;
     if (angles.some((v) => v.seeking)) seeking++;
     if (angles.some((v) => v.paused || v.seeking || v.readyState < 3)) waiting++;
     else if (Math.min(...times) > initial + 1 && spread < 0.15) {
@@ -164,24 +167,30 @@ async function measureGrid({ gridAt, rate }) {
   }
   listeners.abort();
   if (!samples.length) throw new Error();
-  const requests = performance.getEntriesByType("resource").filter((entry) =>
-    entry.startTime >= gridAt && new URL(entry.name).pathname.endsWith(".ts"));
+  const activity = performance.getEntriesByType("resource").filter((entry) => entry.startTime >= gridAt);
+  const requests = activity.filter((entry) => new URL(entry.name).pathname.endsWith(".ts"));
+  const previews = requests.filter((entry) => new URL(entry.name).pathname.includes("/grid-v1/"));
+  // Count manifests that opened a source movie, ignoring cached Server-Timing.
+  const movies = activity.filter((entry) => entry.transferSize && new URL(entry.name).pathname.endsWith("/stream.m3u8") &&
+    entry.serverTiming.some((metric) => metric.name === "movie"));
   const median = (items) => items.sort((a, b) => a - b)[Math.floor(items.length / 2)];
   const progress = (position() - initial) * 1000;
   const rateMet = Number(!limited && progress >= 0.9 * rate * (performance.now() - start));
   return {
     aligned, waiting, driftMedian: median(samples), driftMax: samples.at(-1),
     failed: document.querySelectorAll(".player-video-error").length,
-    cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls, limited,
+    cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls, limited, holding,
     initialBuffer, bufferMedian: median(buffers), low, progress, rateMet,
     frames: frames("totalVideoFrames") - initialFrames, dropped: frames("droppedVideoFrames") - initialDropped,
+    movies: movies.length, previewMovies: movies.filter((entry) => new URL(entry.name).pathname.includes("/grid-v1/")).length,
+    previewChunks: previews.length, previewBytes: previews.reduce((sum, entry) => sum + entry.transferSize, 0),
     chunks: requests.length, bytes: requests.reduce((sum, entry) => sum + entry.transferSize, 0),
     slowest: Math.max(0, ...requests.map((entry) => entry.duration)),
     failures: requests.filter((entry) => entry.responseStatus >= 400).length,
   };
 }
 
-async function play(page, prefix, rate, playUntil = 1.2) {
+async function play(page, prefix, rate, playUntil = 1.2, preview = false) {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const now = () => page.evaluate(() => performance.now());
   stage = prefix + "-open";
@@ -225,17 +234,39 @@ async function play(page, prefix, rate, playUntil = 1.2) {
     stage = prefix + "-grid";
     const gridAt = await now();
     await button("Grid").click();
-    await page.waitForFunction(() => {
+    if (preview) await page.getByLabel("Grid quality").selectOption("preview");
+    await page.waitForFunction(({ preview, gridAt }) => {
       const active = [...document.querySelectorAll(".player-focus-cell")].map((node) => node.parentElement.querySelector("video"));
+      if (preview && !performance.getEntriesByType("resource").some((r) =>
+        r.startTime >= gridAt && r.name.includes("/grid-v1/") && new URL(r.name).pathname.endsWith(".ts"))) return false;
       return active.length > 0 && active.every((v) => v?.currentSrc && v.readyState >= 3 && !v.seeking);
-    });
+    }, { preview, gridAt });
     const ready = await now();
     await page.getByLabel("Playback speed").selectOption(String(rate));
     await button("Play").click();
     const result = await page.evaluate(measureGrid, { gridAt, rate });
     report(stage, { rate, ready: ready - gridAt, ...result });
     if (!result.aligned || result.failed || result.failures || result.driftMedian >= 150 || result.progress < 2500) failed = true;
+    if (preview && result.previewChunks < result.cameras) failed = true;
     await button("Pause").click();
+    if (preview) {
+      stage = prefix + "-focus";
+      const cell = page.locator(".player-focus-cell").first();
+      const position = await cell.evaluate((node) => node.parentElement.querySelector("video").currentTime);
+      const focusAt = await now();
+      await cell.click();
+      await page.waitForFunction((from) => {
+        // Detached MSE elements can retain currentSrc after unloading.
+        const active = document.querySelector(".player-video-cell.focused video");
+        return active?.readyState >= 2 && !active.seeking && active.paused &&
+          performance.getEntriesByType("resource").some((r) => r.startTime >= from &&
+            !r.name.includes("/grid-v1/") && new URL(r.name).pathname.endsWith(".ts"));
+      }, focusAt);
+      const restored = await page.locator(".player-video-cell.focused video").evaluate((v) => v.currentTime);
+      const shift = Math.abs(position - restored) * 1000;
+      report(stage, { ms: (await now()) - focusAt, shift });
+      if (shift > 250) failed = true;
+    }
   }
   stage = prefix + "-return";
   const bookmark = page.url();
@@ -278,6 +309,9 @@ async function visit(page, visit, address) {
     if (source === "Recent") recent = bookmark;
   }
   stage = prefix + "-archive";
+  // A filtered view finishes independently. Include every source when
+  // collecting the whole archive's results, including late errors.
+  await button("All").click();
   await page.locator(".browse-progress").waitFor({ state: "hidden" });
   const summary = await page.evaluate(() => ({
     preview: window.bench.preview ?? 0, errors: document.querySelectorAll(".browse-error").length,
@@ -292,8 +326,8 @@ async function visit(page, visit, address) {
 // Recreate pressure on unequal camera bitrates without changing the server.
 // Each run has a new HTTP cache, so the high-bitrate stream competes for
 // bandwidth with all the others. Seek near the end of a one-second fragment.
-async function constrainedGrid(address, rate) {
-  const prefix = "visit3-journey-constrained" + rate;
+async function constrainedGrid(address, rate, preview) {
+  const prefix = "visit3-journey-" + (preview ? "saver" : "constrained") + rate;
   stage = prefix;
   const context = await browser.browser().newContext({
     viewport: { width: 1280, height: 800 }, locale: "en-US", serviceWorkers: "block", acceptDownloads: false,
@@ -312,7 +346,7 @@ async function constrainedGrid(address, rate) {
     await page.getByRole("button", { name: "Saved", exact: true }).click();
     await page.locator(".browse-progress").waitFor({ state: "hidden" });
     if (!await page.locator(".browse-card-open").count()) return report(prefix, { empty: 1 });
-    await play(page, prefix, rate, 1.65);
+    await play(page, prefix, rate, 1.65, preview);
   } finally {
     await context.close();
   }
@@ -349,7 +383,9 @@ try {
         report(stage, result);
         if (result.errors || result.visible !== result.ready) failed = true;
       }
-      for (const rate of [1, 2]) await constrainedGrid(address, rate);
+      for (const preview of [false, true]) {
+        for (const rate of [1, 2]) await constrainedGrid(address, rate, preview);
+      }
     }
   } catch (error) {
     await summarize(page, "partial", false).catch(() => {});
