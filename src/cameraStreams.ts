@@ -22,6 +22,7 @@ interface Stream extends Source {
   video: HTMLVideoElement;
   hls?: Hls;
   lastPlay?: Promise<void>;
+  recentTransfers?: number[];
 }
 
 function prepareShortSeek(hls: Hls, stream: Stream) {
@@ -55,6 +56,14 @@ export class CameraStreams {
 
   get(camera: CameraAngle) {
     return this.active.get(camera);
+  }
+
+  // If even the faster of two consecutive Focus transfers needs half
+  // its playback time, adding three or more angles risks an early stall.
+  // Ignore the initial server wait, which can include opening a movie.
+  tightBandwidth(camera: CameraAngle, angles: number, rate: number) {
+    const samples = this.get(camera)?.recentTransfers;
+    return angles >= 4 && samples?.length === 2 && Math.min(...samples) * rate >= 0.5;
   }
 
   // Small side-camera fragments can finish several requests while Front
@@ -118,8 +127,15 @@ export class CameraStreams {
       if (source.preview && source.startPosition > 0) prepareShortSeek(hls, stream);
       // A camera can present the first keyframe before the whole fragment
       // arrives. Leave later fragments intact for efficient buffered seeks.
-      if (hls.config.progressive) {
-        hls.once(Hls.Events.FRAG_LOADED, () => { hls.config.progressive = false; });
+      if (source.focused) {
+        hls.on(Hls.Events.FRAG_LOADED, (_, { frag }) => {
+          hls.config.progressive = false;
+          if (this.active.size !== 1 || frag.duration < 0.5 || document.hidden) return;
+          const { first, end } = frag.stats.loading;
+          const transfers = stream.recentTransfers ??= [];
+          transfers.push((end - first) / (1_000 * frag.duration));
+          if (transfers.length > 2) transfers.shift();
+        });
       }
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal && this.get(camera) === stream) {

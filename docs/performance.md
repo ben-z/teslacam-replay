@@ -203,9 +203,17 @@ network, device, cache ages and recording mix.
    request already in progress can exceed this margin. An empty camera
    can always request its next fragment.
 
-   Grid defaults to Standard. A viewer can choose Data saver from the
-   quality selector or directly from the Grid recovery message. Both
-   preserve position and playback intent. When changing quality during
+   Grid defaults to Auto. Before opening four or more cameras, the
+   HLS.js player checks the two most recent Focus transfers of at least
+   half a second of footage. If both took at least half the playback
+   budget at the selected speed, Auto starts with Data saver. The budget
+   excludes the wait for the first byte. With less evidence or native
+   HLS it starts with Standard. In either case, after 700 ms of continuous
+   multi-camera recovery, Auto can switch to Data saver. A failed
+   conversion returns it to Standard for this recording. Focus always
+   uses Standard. A viewer can override Auto in the quality selector or
+   choose Data saver directly from the recovery message.
+   Both preserve position and playback intent. When changing quality during
    playback, the first converted camera gives the others up to 2.5 seconds
    to refill before starting the group. Normal playback can still start
    immediately. Data saver reuses the same playlist with relative chunk URLs under
@@ -230,8 +238,9 @@ network, device, cache ages and recording mix.
    on a fragment, and leaving cancels unneeded work. A 64 MiB memory
    cache serves short rewinds. HLS.js buffers up to about four seconds
    ahead for this mode. Choosing Focus restores the standard stream at
-   the current position. The choice of Grid quality lasts for the tab
-   and is independent of the browser's Data Saver connection flag.
+   the current position. Explicit choices last for the tab. Automatic
+   decisions stay within one recording. Both are independent of the
+   browser's Data Saver connection flag.
 
    When a Data saver seek lands less than 600 ms from a fragment boundary,
    HLS.js can run out of frames before the next response arrives. On a
@@ -333,21 +342,28 @@ outside the scrolling area. Compare transfers only when the card counts
 match. Each visible preview must finish loading. These visits let Drive
 finish returning images that immediate playback might interrupt.
 
-Finally the extension opens Saved four times in separate empty browser contexts
+Finally the extension opens Saved seven times in separate empty browser contexts
 with Chrome's 30 Mbps download limit and 30 ms added latency. Each plays
 1.65 seconds before seeking five seconds, leaving less than half a second
 in a typical one-second fragment. Each Grid quality is tested at 1× and 2×.
 Data saver readiness includes the time to change the setting. Each run
 starts with an empty browser cache but shares the server cache, so the
 second Data saver run may reuse conversions. Both check the return to
-Focus within 250 ms of the paused position. The last run tests Standard
+Focus within 250 ms of the paused position. The fourth run tests Standard
 at 2×. If the cameras fall behind, another five seconds of playback
 measure the **Try Data saver** shortcut, including readiness and playhead
 advance while the streams switch. When all cameras have enough footage
 left in the current file, the test continues for another 12 seconds.
 Use the `sustained` row to see whether the new conversions keep up
-after the already prepared fragments run out. This runs last to avoid
-warming any of the preceding Data saver conversions.
+after the already prepared fragments run out. The first three visits
+and the fixed-quality trials start with an explicit Standard preference
+to keep results comparable. The next two profiles use the default
+Auto setting and may reuse conversions. The final Auto profile opens
+the next segment, if available, and plays at 2× for up to 12 seconds.
+Compare `encodes` and `previewHits` on this separate segment to
+distinguish fresh work from a repeat run. The `smallStart` and `smallEnd`
+flags indicate whether Data saver was active at the beginning and end
+of each sample.
 
 `encodes` counts new conversions completed for this sample's requests.
 `queueMedian`, `queueMax`, `encodeMedian` and `encodeMax` are milliseconds
@@ -393,7 +409,14 @@ counts, file counts and local hits before interpreting timing changes.
   transfer bytes and longest transfer cover completed media requests since
   grid selection. A healthy buffer with a high drop rate points to local
   playback pressure. An empty buffer calls for checking segment delivery.
-  `previewChunks` and `previewBytes` count only Data saver transfers.
+  For successful network responses (`deliveries`), compare the median
+  and longest waits for the first byte (`waitMedian`, `waitMax`) with
+  the longest body transfer (`bodyMax`). The total time receiving
+  response bodies (`receiving`) counts overlapping intervals once.
+  `activeMbps` is payload throughput during those intervals. It excludes
+  browser hits and gaps between downloads, so it can exceed sustained
+  playback throughput. `previewChunks` and `previewBytes` count only
+  Data saver transfers.
   `movies` and `previewMovies` count manifest responses reporting a
   source open. Check upstream logs for the actual number of range reads.
   `limited` counts samples showing the recovery message, including

@@ -62,9 +62,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
   const recordingTitleRef = useRef<HTMLHeadingElement>(null);
   const [dismissedNotice, setDismissedNotice] = useState<string>();
   const [layout, setLayout] = useState<Layout>("focus");
-  const [saveData, setSaveData] = useGridQuality();
   const qualityControl = useRef<HTMLSelectElement>(null);
-  const preview = layout === "grid" && saveData;
   const [focusCamera, setFocusCamera] = useState<CameraAngle>("front");
   const { state, live, update, setCamera } = usePlaybackState(initialTime);
   const { isPlaying, displayTime, segmentIdx, segmentLoading, videoErrors, bufferingCameras, endedCameras } = state;
@@ -94,6 +92,9 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
   const videoElsRef = useRef<Map<CameraAngle, HTMLVideoElement>>(new Map());
   const [sync] = useState(() => new CameraSync());
   const [recovery, setRecovery] = useState<"buffering" | "limited" | null>(null);
+  const { mode, preview, select: selectQuality, startSmall } = useGridQuality(
+    eventKey, layout === "grid", isPlaying && !segmentLoading && recovery !== null, videoErrors.size > 0,
+  );
   const segmentOffsetsRef = useRef<number[]>([0]);
 
   const timeline = useMemo(() => playbackTimeline(event.clips, completedDurations), [event.clips, completedDurations]);
@@ -734,13 +735,16 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
   // Sample it while the old camera and its source are still attached.
   function selectView(next: Layout, camera?: CameraAngle) {
     currentPosition();
+    if (layout === "focus" && next === "grid" && streams.tightBandwidth(focusCamera, activeCameras.length, playbackRate)) {
+      startSmall();
+    }
     if (camera) setFocusCamera(camera);
     setLayout(next);
   }
 
-  function changeQuality(value: boolean) {
+  function changeQuality(value: typeof mode) {
     currentPosition();
-    setSaveData(value);
+    selectQuality(value);
   }
 
   function handleShortcut(event: KeyboardEvent) {
@@ -912,7 +916,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
         </label>
       )}
       {allEventCameras.length > 0 && layout === "grid" && (
-        <GridQuality ref={qualityControl} preview={preview} onChange={changeQuality} />
+        <GridQuality ref={qualityControl} mode={mode} preview={preview} onChange={changeQuality} />
       )}
       <PlayerShortcuts available={allEventCameras.length > 0} onKey={handleShortcut} />
     </header>
@@ -1032,7 +1036,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onPosition,
             {!preview && (
               <button type="button" title="Lower Grid resolution to reduce data use and decoding load. Focus keeps standard quality."
                 onClick={() => {
-                  changeQuality(true);
+                  changeQuality("preview");
                   qualityControl.current?.focus({ preventScroll: true });
                 }}>Try Data saver</button>
             )}
