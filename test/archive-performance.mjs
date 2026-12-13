@@ -182,6 +182,22 @@ try {
       return { run, firstCardMs, restoreMs, timelineMs: Math.round(performance.now() - started) };
     }, run));
     assert.equal(await page.locator(".timeline-day").count(), 7);
+
+    // The full local history contains 40 recordings per date. An exact
+    // search must work without reading any more archive data.
+    await page.getByRole("button", { name: /^Recordings \(/ }).click();
+    await page.keyboard.press("/");
+    const search = page.getByRole("textbox", { name: /Search loaded recordings/ });
+    const summary = page.locator(".browse-scope");
+    const started = await page.evaluate(() => performance.now());
+    await search.fill("September 10");
+    await summary.getByText(/^40 matches in 4800 loaded recordings/).waitFor();
+    runs.at(-1).searchMs = Math.round(await page.evaluate((start) => performance.now() - start, started));
+    assert.equal(await page.locator(".browse-card-open").count(), 40);
+    await search.press("Escape");
+    await page.waitForFunction(() => document.querySelector(".browse-scope")?.textContent.includes("4800 recordings loaded"));
+    assert.equal(await page.locator(".browse-card-open").count(), 48);
+
     const { firstCardMs } = runs.at(-1);
     assert(previews - before <= 1, "Never request multiple previews on a visit");
     if (firstCardMs < 100) assert.equal(previews, before, "Fast local history should skip the server preview");

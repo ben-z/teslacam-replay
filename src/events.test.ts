@@ -1,6 +1,6 @@
 import { recordingWallTimeMs } from "./playback";
 import { describe, expect, it } from "vitest";
-import { compareRecordingOrder, mergeEvents, mergeRecentFragments, replaceEventSnapshot } from "./events";
+import { compareRecordingOrder, mergeEvents, mergeRecentFragments, navigationEvents, replaceEventSnapshot } from "./events";
 import type { DashcamEvent } from "./types";
 
 const saved: DashcamEvent = {
@@ -8,6 +8,37 @@ const saved: DashcamEvent = {
   hasThumbnail: true, totalDurationSec: 60, cameraCount: 2,
   clips: [{ timestamp: "2026-10-21_20-35-58", captureTimeMs: recordingWallTimeMs("2026-10-21_20-35-58"), durationSec: 60, cameras: ["front", "back"] }],
 };
+
+describe("navigation across archive changes", () => {
+  const recent: DashcamEvent = { ...saved, type: "RecentClips", id: saved.clips[0].timestamp };
+  const next = { ...recent.clips[0], timestamp: "2026-10-21_20-36-58", captureTimeMs: recent.clips[0].captureTimeMs + 60_000 };
+  const later: DashcamEvent = { ...recent, id: next.timestamp, clips: [next] };
+  const joined: DashcamEvent = { ...recent, clips: [...recent.clips, next] };
+
+  it("keeps the selected subset in capture order without traversing unchanged clips", () => {
+    const one = { ...recent, clips: new Proxy(recent.clips, {
+      get(clips, key, receiver) {
+        if (key === Symbol.iterator || key === "some") throw new Error("Scanned an unchanged recording");
+        return Reflect.get(clips, key, receiver);
+      },
+    }) };
+    const selection = [one, later];
+    const result = navigationEvents([saved, later, one], selection);
+    expect(result.length).toBe(2);
+    expect(result[0]).toBe(later);
+    expect(result[1]).toBe(one);
+    expect(selection[0]).toBe(one);
+  });
+
+  it("follows replacements, splits and joins while excluding unrelated recordings", () => {
+    const changed = { ...saved, city: "Updated" };
+    expect(navigationEvents([changed, joined], [saved])).toEqual([changed]);
+    expect(navigationEvents([saved, joined], [later])).toEqual([joined]);
+    expect(navigationEvents([recent, saved, later], [joined])).toEqual([later, recent]);
+    expect(navigationEvents([later], [saved])).toEqual([]);
+    expect(navigationEvents([recent, later])).toEqual([later, recent]);
+  });
+});
 
 describe("authoritative event snapshots", () => {
   it("does not resurrect removed cameras, thumbnails or segments after refresh", () => {
