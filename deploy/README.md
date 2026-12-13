@@ -65,6 +65,20 @@ It validates their structure and reverse chronological order and logs elapsed
 time for each source. No days, clips or thumbnails are downloaded by that check.
 Rollbacks skip catalog verification for compatibility with older images.
 
+A rolling update keeps the serving pod available while a second pod
+starts, checks the Drive root and passes readiness. Allow enough capacity
+for that temporary second pod. The old app stops accepting new work five
+seconds after endpoint removal and has another ten seconds to drain
+requests while its sidecar remains available. This uses the Kubernetes
+lifecycle Sleep action (enabled by default in Kubernetes 1.30 and newer).
+
+During rollout, the workflow samples the version endpoint over separate
+TLS connections to the validated private IP. The summary counts failed
+samples, including any period without a previous service during an initial
+installation. It does not retry those samples. Rollout errors and the final
+verification gates still fail the deployment. A successful sample alone
+cannot establish uninterrupted playback.
+
 For rollback, dispatch the current `main` workflow with the previously deployed
 immutable images and application SHA. This uses the current routing and
 deployment configuration without rebuilding the images.

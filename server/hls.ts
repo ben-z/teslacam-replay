@@ -8,7 +8,7 @@ import { HLS_CACHE_DIR } from "./paths.js";
 import { openMovieStream, type Movie } from "./movie-stream.js";
 import { WorkPool } from "./work-pool.js";
 import { HlsCache } from "./hls-cache.js";
-import { HLS_CACHE_VERSION } from "../src/types.js";
+import { HLS_CACHE_VERSION, HLS_CHUNK_NAME } from "../src/types.js";
 
 const execFileAsync = promisify(execFile);
 const HLS_CONFIG = {
@@ -84,22 +84,31 @@ export interface HlsSource extends Movie {
 
 // FFmpeg publishes an EVENT playlist as chunks are written. A player seeking
 // further than its current end would otherwise start at the temporary live edge.
-// Share progress across ordinary playback, prefetch, and independent seeks.
+// A client holding a playlist across a cache eviction needs the exact
+// fragment. Keyframes can be unevenly spaced, so its number isn't a time.
+type Target = number | string;
+
 class HlsJob {
   private published = 0;
-  private waiting = new Map<number, { ready: Promise<boolean>; resolve: (ok: boolean) => void; timer?: NodeJS.Timeout }>();
+  private manifest = "";
+  private waiting = new Map<Target, { ready: Promise<boolean>; resolve: (ok: boolean) => void; timer?: NodeJS.Timeout }>();
   private failed = false;
 
   constructor(readonly sourceHash: string) {}
 
-  waitFor(position: number): Promise<boolean> {
+  private covers(target: Target) {
+    if (typeof target === "number") return this.published > target;
+    return this.published === Infinity || this.manifest.includes(`\n${target}\n`);
+  }
+
+  waitFor(position: Target): Promise<boolean> {
     if (this.failed) return Promise.resolve(false);
     // Round up to share promises between nearby requests. Positions well
     // beyond a minute clip (e.g. a recording gap) need its final duration.
-    const target = position > 600 ? Number.MAX_VALUE : Math.ceil(position);
+    const target = typeof position === "string" ? position : position > 600 ? Number.MAX_VALUE : Math.ceil(position);
     let entry = this.waiting.get(target);
     if (!entry) {
-      if (this.published > position) return Promise.resolve(true);
+      if (this.covers(position)) return Promise.resolve(true);
       let resolve!: (ok: boolean) => void;
       const ready = new Promise<boolean>((done) => { resolve = done; });
       entry = { ready, resolve };
@@ -108,16 +117,17 @@ class HlsJob {
     return entry.ready;
   }
 
-  advance(seconds: number) {
+  advance(seconds: number, manifest = "") {
     if (this.failed || this.published >= seconds) return;
     this.published = seconds;
+    this.manifest = manifest;
     for (const [target, entry] of this.waiting) {
-      if (target >= seconds) continue;
+      if (!this.covers(target)) continue;
       // A cold seek landing on the last published chunk can run out of
       // frames at 2x before the browser polls the EVENT playlist again.
       // Include the next two seconds if FFmpeg is writing a burst of chunks.
       // Limit the extra wait on slow sources and skip it on ordinary opens.
-      if (target > 0 && seconds < target + HLS_CONFIG.seekBufferSeconds) {
+      if (typeof target === "number" && target > 0 && seconds < target + HLS_CONFIG.seekBufferSeconds) {
         entry.timer ??= setTimeout(() => {
           entry.resolve(true);
           this.waiting.delete(target);
@@ -249,7 +259,7 @@ async function runSegmentation(
           for (const [, seconds] of content.matchAll(/^#EXTINF:(\d+(?:\.\d+)?),/gm)) {
             duration += Number(seconds);
           }
-          if (Number.isFinite(duration)) job.advance(duration);
+          if (Number.isFinite(duration)) job.advance(duration, content);
         },
         (error: unknown) => {
           if (isMissing(error)) return;
@@ -329,25 +339,29 @@ async function runSegmentation(
   }
 }
 
-/** Wait for coverage of the requested position or the end of the source. */
+/** Wait for a position or immutable fragment, or the end of the source. */
 export function ensureHlsSegments(
   source: HlsSource,
   type: string,
   eventId: string,
   segment: string,
   camera: string,
-  startPosition = 0,
+  target: Target = 0,
 ): Promise<boolean> {
   const cacheKey = `${type}/${eventId}/${segment}/${camera}`;
   // Chunk URLs are immutable. A different encoder, bitrate, scale or
   // segmentation policy must never reuse cached bytes from a previous build.
   const variant = [HLS_CACHE_VERSION, HLS_ENCODING_LABEL, hlsEncoder, HLS_CONFIG.segmentDurationSeconds, source.identity];
   const sourceHash = createHash("sha256").update(JSON.stringify(variant)).digest("hex").slice(0, 16);
+  // A stale URL must never regenerate new bytes under an old revision.
+  if (typeof target === "string" && (!HLS_CHUNK_NAME.test(target) || !target.startsWith(`chunk_${sourceHash}_`))) {
+    return Promise.resolve(false);
+  }
   const existing = activeJobs.get(cacheKey);
   if (existing) {
     return existing.sourceHash !== sourceHash
       ? Promise.resolve(false)
-      : existing.waitFor(startPosition);
+      : existing.waitFor(target);
   }
 
   const job = new HlsJob(sourceHash);
@@ -359,5 +373,5 @@ export function ensureHlsSegments(
       console.error("HLS: failed to prepare video", { code });
     })
     .finally(() => activeJobs.delete(cacheKey));
-  return job.waitFor(startPosition);
+  return job.waitFor(target);
 }

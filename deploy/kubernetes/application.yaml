@@ -33,8 +33,13 @@ metadata:
   namespace: teslacam-replay
 spec:
   replicas: 1
+  # The old pod keeps serving requests until the new one can reach Drive.
+  minReadySeconds: 5
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: teslacam-replay
@@ -116,6 +121,11 @@ spec:
               cpu: 1800m
               memory: 3Gi
               ephemeral-storage: 20Gi
+          # Allow time for the endpoint change before draining connections.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           readinessProbe:
             httpGet:
               path: /healthz
@@ -143,6 +153,11 @@ spec:
               drop:
                 - ALL
             readOnlyRootFilesystem: true
+          # Keep the loopback proxy available while the app drains.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 15
           args:
             - --remote
             - gdrive-ro:/teslacam1

@@ -582,6 +582,29 @@ describe("RecentClips archive API", () => {
     expect(await response.json()).toEqual({ error: `Failed to list Drive folder ${rootId}: 503` });
   });
 
+  it("recovers an evicted fragment once and serves later reads directly", async () => {
+    const segment = "2026-10-20_12-00-00";
+    const chunk = "chunk_0123456789abcdef_042.ts";
+    const route = hls(segment, "front").replace("stream.m3u8", chunk);
+    provider.add("RecentClips/2026-10-20", true);
+    provider.add(`RecentClips/2026-10-20/${segment}-front.mp4`);
+    await start();
+    ensureHlsSegments.mockImplementationOnce(async () => {
+      await writeFile(path.join(testDirectory, chunk), "recovered");
+      return true;
+    });
+    const first = await request(route);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("Cache-Control")).toBe("private, max-age=86400, immutable");
+    expect(await first.text()).toBe("recovered");
+    expect(ensureHlsSegments.mock.calls[0].at(-1)).toBe(chunk);
+    expect(await (await request(route)).text()).toBe("recovered");
+    expect(ensureHlsSegments).toHaveBeenCalledTimes(1);
+    // A complete movie can be shorter than the request. Do not loop.
+    expect((await request(route.replace("042.ts", "777.ts"))).status).toBe(404);
+    expect(ensureHlsSegments).toHaveBeenCalledTimes(2);
+  });
+
   it("distinguishes missing chunks from a broken cache path", async () => {
     await start();
     const route = "/api/hls/RecentClips/2026-10-20_12-00-00/2026-10-20_12-00-00/front/chunk_0123456789abcdef_000.ts";

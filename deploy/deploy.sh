@@ -94,21 +94,6 @@ kubectl \
   --type=merge \
   --patch '{"spec":{"parameters":{"userAssignedIdentityID":null}}}'
 
-kubectl \
-  --namespace "$APP_NAMESPACE" \
-  rollout status "deployment/$APP_NAME" \
-  --timeout=15m
-
-task_live_app_image="$(kubectl -n "$APP_NAMESPACE" get "deployment/$APP_NAME" \
-  -o jsonpath='{.spec.template.spec.containers[?(@.name=="teslacam-replay")].image}')"
-task_live_gdrive_image="$(kubectl -n "$APP_NAMESPACE" get "deployment/$APP_NAME" \
-  -o jsonpath='{.spec.template.spec.containers[?(@.name=="gdrive-serve-lite")].image}')"
-
-if [[ "$task_live_app_image" != "$APP_IMAGE" ]] || [[ "$task_live_gdrive_image" != "$GDRIVE_IMAGE" ]]; then
-  echo "Live image mismatch after rollout." >&2
-  exit 1
-fi
-
 task_hostname="${TESLACAM_URL#https://}"
 task_ingress_ready=false
 for task_attempt in {1..60}; do
@@ -160,6 +145,39 @@ PYDNS
 done
 if [[ "$task_dns_ready" != true ]]; then
   echo "Private DNS did not converge to the Ingress address." >&2
+  exit 1
+fi
+
+# Sample service availability while Kubernetes changes the endpoints. Use
+# the verified Tailscale IP and a new TLS connection each time. A first
+# installation might have no previous pod, so report temporary failures
+# separately from the required verification of the deployed version.
+kubectl \
+  --namespace "$APP_NAMESPACE" \
+  rollout status "deployment/$APP_NAME" \
+  --timeout=15m &
+task_rollout_pid=$!
+task_checks=0
+task_misses=0
+while kill -0 "$task_rollout_pid" 2>/dev/null; do
+  task_checks=$((task_checks + 1))
+  if ! curl --disable --silent --noproxy "$task_hostname" \
+    --resolve "$task_hostname:443:$task_private_ip" --max-time 3 \
+    --output /dev/null --write-out '%{http_code}' "$TESLACAM_URL/api/version" | grep -qx 200; then
+    task_misses=$((task_misses + 1))
+  fi
+  sleep 1
+done
+wait "$task_rollout_pid"
+echo "Private HTTPS during rollout: $task_checks checks, $task_misses failed."
+
+task_live_app_image="$(kubectl -n "$APP_NAMESPACE" get "deployment/$APP_NAME" \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="teslacam-replay")].image}')"
+task_live_gdrive_image="$(kubectl -n "$APP_NAMESPACE" get "deployment/$APP_NAME" \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="gdrive-serve-lite")].image}')"
+
+if [[ "$task_live_app_image" != "$APP_IMAGE" ]] || [[ "$task_live_gdrive_image" != "$GDRIVE_IMAGE" ]]; then
+  echo "Live image mismatch after rollout." >&2
   exit 1
 fi
 
