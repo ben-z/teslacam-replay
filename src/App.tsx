@@ -7,7 +7,7 @@ import { archiveDayKey, type ArchiveDay } from "./archive";
 import { captureAt, createPositionSaver, currentEntry, loadPlayer, parseHash, PlayerUnavailable, writeEntry, type RecordingRoute } from "./recordingRoute";
 import { EventBrowser } from "./components/EventBrowser";
 import type { DashcamEvent, ViewMode } from "./types";
-import { compareRecordingOrder } from "./events";
+import { navigationEvents } from "./events";
 
 function preloadPlayer() {
   // Fetch the player chunk on deliberate interaction, never the video itself.
@@ -195,22 +195,8 @@ export function App({ library }: { library?: RecordingArchive }) {
     }
   };
 
-  // Navigation uses the filtered list the user was browsing
-  const navList = useMemo(() => {
-    if (view !== "player") return [];
-    if (!browseList?.length) return [...events].sort(compareRecordingOrder);
-    const keys = new Set<string>();
-    const recent = new Set<string>();
-    for (const event of browseList) {
-      keys.add(`${event.type}/${event.id}`);
-      if (event.type === "RecentClips") {
-        for (const clip of event.clips) recent.add(clip.timestamp);
-      }
-    }
-    return events.filter((event) => keys.has(`${event.type}/${event.id}`)
-      || (event.type === "RecentClips" && event.clips.some((clip) => recent.has(clip.timestamp))))
-      .sort(compareRecordingOrder);
-  }, [view, browseList, events]);
+  const navList = useMemo(() => view === "player" ? navigationEvents(events, browseList) : [],
+    [view, browseList, events]);
 
   const selectedIdx = useMemo(() => {
     if (!selectedEvent) return -1;

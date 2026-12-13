@@ -38,6 +38,8 @@ src/                    # Frontend (React + TypeScript)
     PlaybackControls.tsx # Transport, event times, speed and clip selection
     recordingSources.ts # Source labels and colors for library, timeline and player
     EventBrowser.tsx    # Event list with filtering, search, pagination
+    EventCard.tsx       # One recording and its lazy thumbnail
+    recordingLabels.ts  # Shared local date and time labels for cards and search
     ArchiveDatePicker.tsx # Direct archive date and week selection
     Timeline.tsx        # Wall-clock coverage by day and UTC offset
     RecordingNavigation.tsx # Player time window, seek and local time picker

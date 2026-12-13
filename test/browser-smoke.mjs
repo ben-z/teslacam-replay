@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, firefox, webkit } from "playwright-core";
 import axe from "axe-core";
+import { measureSearch } from "./playback-journey.mjs";
 import { checkViewerUpdate } from "./viewer-update.mjs";
 import { startDrive, startReplay } from "./drive-fixture.mjs";
 
@@ -113,6 +114,7 @@ try {
   assert.doesNotMatch((await dayTiming).headers()["server-timing"], /header;dur=/, "Reuse the first folder's movie clocks");
   await page.unroute(dateLists);
   await accessibility("Library");
+  assert.equal((await measureSearch(page)).failed, 0, "Find a recording by the time on its card");
   await button("Saved").click();
   await button(/^Archive date,/).click();
   await page.getByLabel("Archive month").selectOption("2026-07");
@@ -125,6 +127,13 @@ try {
   await unchanged;
   await page.keyboard.press("/");
   const search = page.getByRole("textbox", { name: /Search loaded recordings/ });
+  await search.pressSequentially("no such");
+  await search.press("Escape");
+  assert.equal(await search.inputValue(), "");
+  await card.waitFor();
+  // Replace a pending keystroke with a complete pasted query, then
+  // select the matching result by the reason displayed on its card.
+  await search.press("z");
   await search.fill("no such city");
   await card.waitFor({ state: "hidden" });
   await search.fill("saved by honk");

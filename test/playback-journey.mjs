@@ -7,6 +7,9 @@ export async function measureJourney(page, begin, report) {
   const playable = () => page.waitForFunction(() => [...document.querySelectorAll("video")].some((v) =>
     v.currentSrc && !v.seeking && v.readyState >= 3 && v.videoWidth > 0));
 
+  begin("search");
+  report(await measureSearch(page));
+
   begin("reopen");
   await button("Saved").click();
   const card = page.locator(".browse-card-open:enabled").first();
@@ -181,6 +184,29 @@ export async function measureJourney(page, begin, report) {
     v.currentSrc && v.paused && !v.seeking && v.readyState >= 2 && v.currentTime < 0.2));
   const atStart = Number(await slider.getAttribute("aria-valuenow")) === 0 && await button("Back 5 seconds").isDisabled();
   report({ ms: await now() - startStep, failed: Number(!atStart || page.url() !== link) });
+}
+
+export async function measureSearch(page) {
+  const now = () => page.evaluate(() => performance.now());
+  // Search for the clock already shown on a real card. Even if another
+  // day has the same time, the library must keep its first result.
+  const first = page.locator(".browse-card-date").first();
+  if (await first.count()) {
+    const clock = (await first.innerText()).trim();
+    await page.keyboard.press("/");
+    const field = page.getByRole("textbox", { name: /Search loaded recordings/ });
+    const start = await now();
+    await field.fill(clock);
+    const summary = page.locator(".browse-scope").getByText(/matches in/);
+    await summary.waitFor();
+    const ms = (await now()) - start;
+    const match = await first.count() && (await first.innerText()).trim() === clock;
+    const clearAt = await now();
+    await field.press("Escape");
+    await summary.waitFor({ state: "hidden" });
+    return { ms, clear: (await now()) - clearAt, failed: Number(!match || Boolean(await field.inputValue())) };
+  }
+  return { skipped: 1 };
 }
 
 // Exercise the same keyboard path on a phone-sized library. Wait for

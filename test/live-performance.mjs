@@ -35,7 +35,24 @@ function observe() {
   performance.setResourceTimingBufferSize(3000);
   const marks = window.bench = {};
   const mark = (key) => { marks[key] ??= performance.now(); };
+  // Account for main-thread work between navigation and the first card.
+  // Never export script names, attribution, URLs or individual task entries.
+  if (PerformanceObserver.supportedEntryTypes.includes("longtask")) {
+    marks.blocking = marks.longest = 0;
+    const tasks = new PerformanceObserver((list) => {
+      for (const task of list.getEntries()) {
+        const elapsed = Math.min(task.duration, (marks.card ?? Infinity) - task.startTime);
+        if (elapsed > 50) {
+          marks.blocking += elapsed - 50;
+          marks.longest = Math.max(marks.longest, elapsed);
+        }
+      }
+      if (marks.card) tasks.disconnect();
+    });
+    tasks.observe({ type: "longtask", buffered: true });
+  }
   new MutationObserver(() => {
+    if (!marks.library && document.querySelector(".browse-content")) mark("library");
     if (!marks.card && document.querySelector(".browse-card-open:enabled")) mark("card");
     if (marks.click && !marks.shell && document.querySelector(".player-container")) mark("shell");
     if (marks.click && !marks.poster && !marks.frame &&
@@ -470,10 +487,16 @@ async function openLibrary(page, prefix, address) {
     (await (await fetch("/api/version", { redirect: "error" })).json()).version === expected, process.env.GITHUB_SHA)) throw new Error();
   stage = prefix + "-library";
   await page.waitForFunction(() => window.bench.card);
-  const navigation = await page.evaluate(() => ({
-    ttfb: performance.getEntriesByType("navigation")[0].responseStart,
-    card: window.bench.card,
-  }));
+  const navigation = await page.evaluate(() => {
+    const { library, card, blocking, longest } = window.bench;
+    const preview = performance.getEntriesByName(location.origin + "/api/archive", "resource")[0];
+    return {
+      ttfb: performance.getEntriesByType("navigation")[0].responseStart,
+      card, shell: library, afterShell: card - library,
+      ...(preview?.responseEnd && preview.responseEnd <= card && { afterPreview: card - preview.responseEnd }),
+      ...(longest !== undefined && { longest, blocking }),
+    };
+  });
   report(stage, navigation);
 }
 

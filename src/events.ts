@@ -10,6 +10,27 @@ export function compareRecordingOrder(first: Pick<DashcamEvent, "timestamp" | "c
   return later.timestamp.localeCompare(first.timestamp);
 }
 
+/** Both the list and timeline pass their filtered recordings to the
+ * player. Keep that scope across refreshes, including a Recent recording
+ * that split or joined another. Only replaced snapshots need clip matching. */
+export function navigationEvents(events: DashcamEvent[], selection?: DashcamEvent[]): DashcamEvent[] {
+  if (!selection?.length) return [...events].sort(compareRecordingOrder);
+  const current = new Set(events);
+  const replaced = selection.filter((event) => !current.has(event));
+  if (!replaced.length) return [...selection].sort(compareRecordingOrder);
+
+  const keys = new Set(selection.map((event) => `${event.type}/${event.id}`));
+  const recent = new Set<string>();
+  for (const event of replaced) {
+    if (event.type === "RecentClips") {
+      for (const clip of event.clips) recent.add(clip.timestamp);
+    }
+  }
+  return events.filter((event) => keys.has(`${event.type}/${event.id}`)
+    || (recent.size > 0 && event.type === "RecentClips" && event.clips.some((clip) => recent.has(clip.timestamp))))
+    .sort(compareRecordingOrder);
+}
+
 export function mergeRecentFragments<T extends Pick<DashcamEvent, "id" | "type" | "clips">>(
   existing: T[],
   incoming: T,

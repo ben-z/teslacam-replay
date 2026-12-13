@@ -1,14 +1,14 @@
-import { Fragment, memo, useState, useMemo, useCallback, useEffect, useRef, useId } from "react";
+import { Fragment, memo, useState, useMemo, useCallback, useEffect, useRef } from "react";
+import { createRecordingLabels } from "./recordingLabels";
 import { RECORDING_SOURCES } from "./recordingSources";
-import { thumbnailUrl } from "../api";
+import { createPreviewLoader, EventCard } from "./EventCard";
 import { archiveDayKey, RECORDING_TYPES, type ArchiveDayKey, type RecordingType } from "../archive";
 import { catalogKey, type ArchiveState } from "../recordingArchive";
 import type { DashcamEvent } from "../types";
-import { formatReason } from "../types";
 import { Timeline } from "./Timeline";
 import { ArchiveDatePicker } from "./ArchiveDatePicker";
 import { Icon } from "./Icon";
-import { formatUtcOffset, recordingOffsetMs, recordingWallTimeMs } from "../playback";
+import { recordingOffsetMs } from "../playback";
 import { compareRecordingOrder } from "../events";
 import { earlierTimelineDate, timelinePaging, TIMELINE_WINDOW_DAYS } from "../timelinePaging";
 import "./EventBrowser.css";
@@ -30,23 +30,7 @@ type ViewType = "events" | "timeline";
 const PAGE_SIZE = 48;
 const EMPTY_TIMELINE = { fromDate: undefined, newestDate: undefined, requiredDays: [], loadDays: [], rangeIncomplete: false, hasOlder: false };
 const RANGE_FORMATTER = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const TIME_FORMATTER = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
-const TIMESTAMP_FORMATTER = new Intl.DateTimeFormat("en-US", {
-  weekday: "short",
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  timeZone: "UTC",
-});
-const DATE_GROUP_FORMATTER = new Intl.DateTimeFormat("en-US", {
-  timeZone: "UTC",
-  weekday: "long",
-  month: "long",
-  day: "numeric",
-  year: "numeric",
-});
+
 function timelineProgress(page: ReturnType<typeof timelinePaging>, archive: ArchiveState) {
   const loading = page.loadDays.filter((day) => archive.errors[archiveDayKey(day)] === undefined);
   const checking = page.requiredDays.filter((day) => archive.pending.has(archiveDayKey(day)));
@@ -64,24 +48,6 @@ function timelineProgress(page: ReturnType<typeof timelinePaging>, archive: Arch
     return "Some dates need a retry.";
   }
   return page.rangeIncomplete ? "Finding recording dates…" : "Checking for updates…";
-}
-
-function formatTimestamp(ts: string): string {
-  return TIMESTAMP_FORMATTER.format(new Date(recordingWallTimeMs(ts)));
-}
-
-function formatDuration(seconds: number): string {
-  if (seconds <= 0) return "No video";
-  if (seconds < 60) return `~${Math.round(seconds)} sec`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `~${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  const remainder = minutes % 60;
-  return remainder ? `~${hours}h ${remainder}m` : `~${hours}h`;
-}
-
-function formatDateGroup(ts: string): string {
-  return DATE_GROUP_FORMATTER.format(new Date(recordingWallTimeMs(ts)));
 }
 
 function dateKey(ts: string): string {
@@ -109,6 +75,7 @@ export const EventBrowser = memo(function EventBrowser({
   const [mobileSearch, setMobileSearch] = useState(false);
   const content = useRef<HTMLElement>(null);
   const loadPreview = useMemo(createPreviewLoader, []);
+  const labels = useMemo(createRecordingLabels, []);
   const searchButton = useRef<HTMLButtonElement>(null);
   const sources = useMemo(() => view === "timeline" || filter === "all" ? RECORDING_TYPES : [filter], [view, filter]);
   const dates = useMemo(() => [...new Set(sources.flatMap((type) => archive.catalogs[type]?.dates ?? []))].sort().reverse(),
@@ -157,12 +124,23 @@ export const EventBrowser = memo(function EventBrowser({
     }
   }, [active, archive.errors, view]);
 
-  const clearSearch = () => {
-    setSearchInput("");
-    setSearch("");
+  // Group adjacent keystrokes. Pasting a date or clearing the field
+  // can update the results immediately, even in a long history.
+  useEffect(() => {
+    if (searchInput === search) return;
+    const timer = window.setTimeout(() => setSearch(searchInput), 90);
+    return () => window.clearTimeout(timer);
+  }, [searchInput, search]);
+
+  const updateSearch = (value: string) => {
+    setSearchInput(value);
+    if (!value || Math.abs(value.length - searchInput.length) > 1) setSearch(value);
     setVisibleCount(PAGE_SIZE);
-    searchInputRef.current!.focus();
     content.current?.scrollTo(0, 0);
+  };
+  const clearSearch = () => {
+    updateSearch("");
+    searchInputRef.current!.focus();
   };
 
   useEffect(() => {
@@ -182,17 +160,6 @@ export const EventBrowser = memo(function EventBrowser({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [active, view]);
 
-  // Debounce search input
-  useEffect(() => {
-    if (searchInput === search) return;
-    const timeout = setTimeout(() => {
-      setSearch(searchInput);
-      setVisibleCount(PAGE_SIZE);
-      content.current?.scrollTo(0, 0);
-    }, 90);
-    return () => clearTimeout(timeout);
-  }, [searchInput, search]);
-
   const loadedEvents = useMemo(() => view !== "events" ? [] : events
     .filter((event) => (filter === "all" || event.type === filter) && (!listDate || event.id.slice(0, 10) === listDate))
     .sort(compareRecordingOrder), [events, filter, listDate, view]);
@@ -200,14 +167,8 @@ export const EventBrowser = memo(function EventBrowser({
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return loadedEvents;
-    return loadedEvents.filter((event) =>
-      event.city?.toLowerCase().includes(query) ||
-      event.id.toLowerCase().includes(query) ||
-      formatReason(event.reason).toLowerCase().includes(query) ||
-      formatTimestamp(event.timestamp).toLowerCase().includes(query) ||
-      formatDateGroup(event.timestamp).toLowerCase().includes(query)
-    );
-  }, [loadedEvents, search]);
+    return loadedEvents.filter((event) => labels.matches(event, query));
+  }, [loadedEvents, search, labels]);
   const oldestLoadedDate = loadedEvents.at(-1)?.timestamp.slice(0, 10);
   const newestLoadedDate = loadedEvents[0]?.timestamp.slice(0, 10);
 
@@ -372,7 +333,7 @@ export const EventBrowser = memo(function EventBrowser({
               <div className={`browse-search-wrapper ${mobileSearch || searchInput ? "expanded" : ""}`}>
                 <Icon name="search" size={17} />
                 <input ref={searchInputRef} type="text" placeholder="Search city, date or reason" value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
+                  onChange={(e) => updateSearch(e.target.value)}
                   onKeyDown={(event) => {
                     if (event.key !== "Escape") return;
                     event.preventDefault();
@@ -423,7 +384,7 @@ export const EventBrowser = memo(function EventBrowser({
         <div className="browse-scope"
           data-compact={view === "timeline" || (!search.trim() && filter === "all" && !listDate && visible.length > 0)}>
           {view === "events" &&
-            <span aria-live="polite" className={search.trim() || filter !== "all" || listDate ? undefined : "sr-only"}>
+            <span aria-live="polite" aria-busy={searchInput !== search} className={search.trim() || filter !== "all" || listDate ? undefined : "sr-only"}>
               {scopeSummary}
               {search.trim() && oldestLoadedDate && (
                 <> · {oldestLoadedDate}{oldestLoadedDate !== newestLoadedDate && ` – ${newestLoadedDate}`}</>
@@ -496,7 +457,7 @@ export const EventBrowser = memo(function EventBrowser({
                   <Fragment key={`${event.type}/${event.id}`}>
                     {showHeader && (
                       <h2 className="browse-date-header">
-                        {formatDateGroup(event.timestamp)}
+                        {labels.date(event.timestamp).long}
                         <span className="browse-date-count">
                           {dateCounts.get(curDate) || 0} recording{(dateCounts.get(curDate) || 0) !== 1 ? "s" : ""}
                         </span>
@@ -507,6 +468,7 @@ export const EventBrowser = memo(function EventBrowser({
                       showUtcOffset={clockOffsetsByDate.get(curDate)!.size > 1}
                       onSelect={handleCardSelect}
                       active={active}
+                      labels={labels}
                       loadPreview={loadPreview}
                       onPrepare={onPreparePlayer}
                     />
@@ -551,172 +513,3 @@ function LoadingCards() {
     </div>
   );
 }
-
-// Native lazy loading alone can request several screens of Drive previews
-// on a phone. Observe the scrolling library once and prepare the next rows.
-function createPreviewLoader() {
-  let observer: IntersectionObserver | undefined;
-  return (image: HTMLImageElement | null) => {
-    if (!image) return;
-    if (typeof IntersectionObserver === "undefined") {
-      image.src = image.dataset.src!;
-      return;
-    }
-    observer ??= new IntersectionObserver((entries, current) => {
-      for (const { target, isIntersecting } of entries) {
-        if (!isIntersecting || !target.isConnected || !(target instanceof HTMLImageElement)) continue;
-        current.unobserve(target);
-        target.src = target.dataset.src!;
-      }
-    }, { root: image.closest(".browse-content"), rootMargin: "420px 0px" });
-    observer.observe(image);
-    return () => observer?.unobserve(image);
-  };
-}
-
-const EventCard = memo(function EventCard({
-  event,
-  showUtcOffset,
-  onSelect,
-  onPrepare,
-  loadPreview,
-  active,
-}: {
-  event: DashcamEvent;
-  showUtcOffset: boolean;
-  onPrepare?: () => void;
-  loadPreview: ReturnType<typeof createPreviewLoader>;
-  onSelect: (event: DashcamEvent, image?: HTMLImageElement) => void;
-  active: boolean;
-}) {
-  const detailId = useId();
-  const openButton = useRef<HTMLButtonElement>(null);
-  const cardImage = useRef<HTMLImageElement>(null);
-  const observeImage = useCallback((image: HTMLImageElement | null) => {
-    cardImage.current = image;
-    const stop = loadPreview(image);
-    return () => {
-      stop?.();
-      cardImage.current = null;
-    };
-  }, [loadPreview]);
-  const badge = RECORDING_SOURCES[event.type];
-  const formattedTimestamp = useMemo(
-    () => formatTimestamp(event.timestamp),
-    [event.timestamp]
-  );
-  const clockLabel = useMemo(() => {
-    const offsets = new Set(event.clips.map(recordingOffsetMs));
-    if (offsets.size > 1) return "Clock changes";
-    return showUtcOffset && event.clips.length > 0 ? formatUtcOffset(recordingOffsetMs(event.clips[0])) : null;
-  }, [event.clips, showUtcOffset]);
-  const cameraCount = useMemo(() => {
-    if (event.cameraCount != null) return event.cameraCount;
-    return new Set(event.clips.flatMap((c) => c.cameras)).size;
-  }, [event]);
-  const compact = Boolean(event.city || (event.lat != null && event.lon != null));
-  const previewUrl = thumbnailUrl(event.type, event.id, event.thumbnailVersion, event.thumbnailSegment);
-  const previewKey = `${event.hasThumbnail}:${previewUrl}`;
-  const [preview, setPreview] = useState<{
-    key: string; status: "loading" | "loaded" | "error"; attempt: number;
-  } | null>(null);
-  const image = preview?.key === previewKey
-    ? preview
-    : { key: previewKey, status: "loading" as const, attempt: 0 };
-  const thumbState = event.hasThumbnail ? image.status : "absent";
-  const requestUrl = image.attempt === 0
-    ? previewUrl
-    : `${previewUrl}${previewUrl.includes("?") ? "&" : "?"}attempt=${image.attempt}`;
-
-  const handleClick = useCallback(() => {
-    const current = cardImage.current;
-    onSelect(event, current?.hasAttribute("src") ? current : undefined);
-  }, [event, onSelect]);
-
-  return (
-    <article className="browse-card">
-      <button ref={openButton} type="button" className="browse-card-open"
-        onPointerEnter={onPrepare} onPointerDown={onPrepare} onFocus={onPrepare} onClick={handleClick}
-        aria-label={`Open ${badge.label} recording from ${formattedTimestamp}${clockLabel ? `; ${clockLabel}` : ""}${event.city ? ` in ${event.city}` : ""}`}
-        aria-describedby={detailId} />
-      <div aria-hidden="true">
-        <div className="browse-card-thumb">
-          {active && event.hasThumbnail && thumbState !== "error" ? (
-            <>
-              {thumbState === "loading" && <div className="browse-card-shimmer" />}
-              <img
-                key={`${previewKey}:${image.attempt}`}
-                data-src={requestUrl}
-                ref={observeImage}
-                alt=""
-                className={`browse-card-img ${thumbState === "loaded" ? "loaded" : ""}`}
-                loading="lazy"
-                decoding="async"
-                onLoad={() => setPreview({ ...image, status: "loaded" })}
-                onError={() => setPreview({ ...image, status: "error" })}
-              />
-            </>
-          ) : (
-            <div className="browse-card-placeholder">
-              <Icon name={event.clips.length ? "video" : "film"} size={30} />
-              <span>{thumbState === "error" ? "Preview couldn’t load" : "No preview"}</span>
-            </div>
-          )}
-          {event.clips.length > 0 && thumbState !== "error" && (
-            <span className="browse-card-play"><Icon name="play" size={19} /></span>
-          )}
-          <span className="browse-card-badge">
-            <span className="browse-dot" style={{ background: badge.color }} />
-            {badge.label}
-          </span>
-          <span className="browse-card-duration">
-            {formatDuration(event.totalDurationSec)}
-          </span>
-        </div>
-        <div className="browse-card-info">
-          <div className="browse-card-title">
-            <span className="browse-card-date" title={`Recorded local time: ${event.timestamp}`}>
-              {TIME_FORMATTER.format(recordingWallTimeMs(event.timestamp))}
-            </span>
-            {clockLabel && <span className="browse-card-clock">{clockLabel}</span>}
-            {event.reason && <span className="browse-card-reason" title={formatReason(event.reason)}>{formatReason(event.reason)}</span>}
-          </div>
-          <div className="browse-card-meta">
-            {event.clips.length === 0 ? "No archived video" : (
-              <>
-                <span title={`${event.clips.length} segments`}><Icon name="film" size={14} />
-                  {compact ? event.clips.length : `${event.clips.length} segment${event.clips.length === 1 ? "" : "s"}`}
-                </span>
-                <span title={`${cameraCount} cameras`}><Icon name="video" size={15} />
-                  {compact ? cameraCount : `${cameraCount} camera${cameraCount === 1 ? "" : "s"}`}
-                </span>
-              </>
-            )}
-            {event.city && (event.lat == null || event.lon == null) &&
-              <span className="browse-card-city"><Icon name="pin" size={14} />{event.city}</span>}
-          </div>
-        </div>
-      </div>
-      <span id={detailId} hidden>
-        {formatReason(event.reason)} {formatDuration(event.totalDurationSec)}
-        {event.clips.length > 0 && `, ${event.clips.length} segment${event.clips.length === 1 ? "" : "s"}, ${cameraCount} camera${cameraCount === 1 ? "" : "s"}`}
-      </span>
-      {active && thumbState === "error" && (
-        <button
-          type="button"
-          className="browse-card-preview-retry"
-          aria-label={`Retry ${badge.label} preview for ${formattedTimestamp}`}
-          onClick={() => {
-            openButton.current!.focus();
-            setPreview({ ...image, status: "loading", attempt: image.attempt + 1 });
-          }}
-        >Retry</button>
-      )}
-      {event.lat != null && event.lon != null && (
-        <a href={`https://maps.google.com/?q=${event.lat},${event.lon}`} target="_blank" rel="noopener noreferrer" className="browse-card-gps" aria-label={`Open ${event.city || "location"} of ${formattedTimestamp} in Google Maps`}>
-          <Icon name="pin" size={14} /><span>{event.city || "Map"}</span><Icon name="external" size={12} />
-        </a>
-      )}
-    </article>
-  );
-});

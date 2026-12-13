@@ -29,6 +29,8 @@ generates one H.264/AAC movie, varies the MP4 creation times, and simulates
   and 144,000 clips. Hold network catalogs and previews to isolate local restore. Measure
   the first actionable card in the DOM, all loaded recordings and two
   animation frames after switching to Timeline in a 390 × 844 viewport.
+  Switch back and search for September 10. Check that exactly 40 recordings
+  match, then clear the search and verify that the first 48 cards return.
 
 The checks fail on missing clips, changed capture times, complete movie
 requests while browsing, repeated folder listings or header rereads on a
@@ -49,12 +51,30 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
 | Lazy player JavaScript, gzip | 174.5 kB | 125.8 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 83.3 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 83.6 kB |
 
 The player total includes 18.4 kB of controls and 107.4 kB of HLS.js.
 Browsers with MediaSource (including managed or prefixed variants) request
 both modules in parallel. Native-only playback skips HLS.js. The library
 loads neither until preparing to open a recording.
+
+The library shares the same local date and time labels between visible
+cards and search. It formats each day and minute on demand, regardless
+of how many recordings share that label. Closely spaced keystrokes are
+grouped for 90 ms. Clearing a query or changing its length by several
+characters updates results immediately. Opening a recording uses the
+filtered selection. Only a replaced Recent recording needs its clip
+timestamps matched against the new snapshot to preserve navigation.
+
+I compared this with `ddeb711` in a separate desktop Chromium test using
+the same 4,800 generated recordings. Four alternating pairs per CPU
+setting searched six queries, cleared the field and opened the first
+card with the player code already available. Search results appeared in
+a median of 20 ms instead of 130 ms. With a fourfold CPU slowdown, the
+median changed from 299 to 84 ms. Each query returned the same count.
+The delay from clicking the card to mounting the player fell from 77 to
+22 ms and from 431 to 138 ms respectively. These timings cover DOM
+updates. Decoding the first video frame is a separate measurement.
 
 React and HLS.js have their own immutable URLs. A controlled comparison
 changed a single player label and loaded the same direct link again.
@@ -427,6 +447,16 @@ also plays the Saved grid at 2× for five seconds. This can prepare several
 full camera files on the server and consumes Drive bandwidth. Run it when
 that traffic is appropriate. The first visit has a fresh browser profile.
 Server and sidecar caches may already be warm.
+
+The `library` row measures the first response byte, the mounted library
+shell, the first enabled card and the time from shell to card. If the
+server preview finishes before that card, `afterPreview` measures the
+remaining interval. Where supported, `longest` reports the longest
+observed main-thread task over 50 ms before the card. `blocking` sums
+the part above 50 ms per task. These intervals can overlap network
+requests. The optional journey searches for the clock shown on the
+first recording, verifies the result and clears it. It emits only
+elapsed times and a failure indicator.
 
 The separate **timeline** option opens a full week in another mobile
 profile. A cold week can read several thousand MP4 header ranges.
