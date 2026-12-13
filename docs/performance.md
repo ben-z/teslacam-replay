@@ -209,6 +209,10 @@ network, device, cache ages and recording mix.
    transfer can exceed that rate due to the keyframe, audio and framing.
    No second source download is needed to convert a cached fragment.
    The tradeoffs are less detail, server CPU and extra latency on a miss.
+   The deployment keeps three encoders, a 300m CPU request and a 2700m
+   ceiling. The extra capacity is available only if the node can supply
+   it. Evaluate the cost using `sustained` rows with fresh conversions.
+   A sample mostly served from preview cache can hide encoder saturation.
    At most three encodes run at once with 15 queued. Viewers share work
    on a fragment, and leaving cancels unneeded work. A 64 MiB memory
    cache serves short rewinds. HLS.js buffers up to about four seconds

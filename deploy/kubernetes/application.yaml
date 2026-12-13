@@ -121,7 +121,9 @@ spec:
               memory: 512Mi
               ephemeral-storage: 2Gi
             limits:
-              cpu: 1800m
+              # Allow the three existing Grid preview workers to burst
+              # while encoding new fragments at 2×. Reservations stay low.
+              cpu: 2700m
               memory: 3Gi
               ephemeral-storage: 20Gi
           # Allow time for the endpoint change before draining connections.
