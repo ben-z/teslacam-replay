@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, firefox, webkit } from "playwright-core";
 import axe from "axe-core";
-import { measureSearch } from "./playback-journey.mjs";
+import { measurePausedGrid, measureSearch } from "./playback-journey.mjs";
 import { checkViewerUpdate } from "./viewer-update.mjs";
 import { startDrive, startReplay } from "./drive-fixture.mjs";
 
@@ -22,7 +22,7 @@ assert(existsSync("dist/index.html"), "Build the frontend with npm run build fir
 const cache = await mkdtemp(join(tmpdir(), "replay-browser-"));
 let drive, server, browser;
 try {
-  drive = await startDrive(cache, { minutes: 3, previews: 24, videoSize: "640x360", telemetry: true });
+  drive = await startDrive(cache, { minutes: 3, previews: 24, videoSize: "640x360", telemetry: true, bFrames: true });
   server = await startReplay(cache, drive);
   browser = await browserType.launch({ executablePath });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: "en-US", timezoneId: "Asia/Tokyo" });
@@ -249,7 +249,7 @@ try {
     return angles.length === 6 && angles.every((v) => v.readyState >= 3 && !v.seeking &&
       v.videoWidth === 512 && v.paused && Math.abs(v.currentTime - pausedAt) < 0.25);
   }, pausedAt);
-  assert(requests.some((path) => path.includes("/grid-v1/") && path.endsWith(".ts")));
+  assert(requests.some((path) => path.includes("/grid-v2/") && path.endsWith(".ts")));
   await accessibility("Grid");
   for (const [width, height] of [[320, 568], [390, 844], [844, 390], [1280, 800]]) {
     await checkControls(width, height);
@@ -327,8 +327,19 @@ try {
     return video?.paused && video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - 5) < 0.2;
   });
   assert.equal(page.url(), recordingLink, "Resuming should keep the same link");
-  await button("Grid").click();
-  assert.equal(await gridQuality.inputValue(), "preview", "Reuse the selected Grid quality in this tab");
+  // Reuse the saved quality exactly on a fragment boundary, then seek
+  // with the same six cameras already attached in both directions.
+  const paused = await measurePausedGrid(page, 5);
+  assert.equal(paused.cameras, 6);
+  assert(paused.shift < 50);
+  for (const seconds of [10, 5]) {
+    await button(seconds === 10 ? "Forward 5 seconds" : "Back 5 seconds").click();
+    await page.waitForFunction((seconds) => {
+      const cameras = [...document.querySelectorAll("video")];
+      return cameras.length === 6 && cameras.every((v) => v.videoWidth === 512 && v.paused &&
+        v.readyState >= 2 && !v.seeking && Math.abs(v.currentTime - seconds) < 0.05);
+    }, seconds);
+  }
   await gridQuality.selectOption("standard");
 
   // The previously visited Recent day should play even while Drive checks

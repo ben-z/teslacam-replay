@@ -22,7 +22,12 @@ async function encode(file: FileHandle, sourceBytes: number, signal: AbortSignal
     "-skip_frame", "noref", "-skip_loop_filter", "all", "-flags2", "+fast",
     "-f", "mpegts", "-protocol_whitelist", "pipe", "-i", "pipe:0",
     "-map", "0:v:0", "-map", "0:a:0?", "-filter_threads", "1",
-    "-vf", "fps=18,scale='min(512,iw)':-2:flags=fast_bilinear",
+    // MPEG-TS clocks run at 90 kHz. Keep the first frame and take at
+    // most 18 per second (5,000 ticks apart on the sampling clock).
+    // Re-timing the first picture can put a paused seek in a gap after
+    // audio begins, especially with B-frames or a low input frame rate.
+    "-vf", "select='gte(pts-start_pts,selected_n*5000)',scale='min(512,iw)':-2:flags=fast_bilinear",
+    "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:90000",
     "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
     "-crf", "25", "-maxrate", String(rate), "-bufsize", String(rate / 2),
     "-bf", "0", "-threads", "1", "-c:a", "copy",

@@ -974,7 +974,7 @@ describe("RecentClips archive API", () => {
     const ahead = vi.spyOn(GridPreviews.prototype, "prepareNext");
     const segment = "2026-10-20_12-00-00";
     const chunk = "chunk_0123456789abcdef_041.ts";
-    const route = hls(segment, "front").replace("stream.m3u8", "grid-v1/" + chunk);
+    const route = hls(segment, "front").replace("stream.m3u8", "grid-v2/" + chunk);
     const headers = { "X-Grid-Playing": "1" };
     try {
       await writeFile(path.join(testDirectory, chunk), "small");
@@ -989,6 +989,9 @@ describe("RecentClips archive API", () => {
       await ahead.mock.results[0].value;
       // A missing next fragment must never trigger a rebuild or source lookup.
       expect(read).toHaveBeenCalledTimes(5);
+      const legacy = await request(route.replace("grid-v2", "grid-v1"));
+      expect(await legacy.text()).toBe("preview");
+      expect(legacy.headers.get("Cache-Control")).toBe("private, no-store");
       expect(ensureHlsSegments).not.toHaveBeenCalled();
       expect(provider.requests).toHaveLength(0);
     } finally {
@@ -1001,9 +1004,9 @@ describe("RecentClips archive API", () => {
     await start();
     const route = "/api/hls/RecentClips/2026-10-20_12-00-00/2026-10-20_12-00-00/front/chunk_0123456789abcdef_000.ts";
     expect((await request(route)).status).toBe(404);
-    expect((await request(route.replace("/front/", "/front/grid-v1/"))).status).toBe(404);
+    expect((await request(route.replace("/front/", "/front/grid-v2/"))).status).toBe(404);
     expect((await request(route.replace("/front/", "/front/invalid/"))).status).toBe(404);
-    expect((await request(route.replace("/front/", "/invalid/grid-v1/"))).status).toBe(400);
+    expect((await request(route.replace("/front/", "/invalid/grid-v2/"))).status).toBe(400);
     await rm(testDirectory, { recursive: true });
     await writeFile(testDirectory, "not a cache directory");
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -1670,7 +1673,7 @@ describe("hosted API origin policy", () => {
   it.each([
     ["/api/events/SavedClips/2026-10-02_10-00-00/thumbnail", "image/png", "thumbnail bytes"],
     ["/api/hls/SavedClips/2026-10-02_10-00-00/2026-10-02_10-00-00/front/stream.m3u8", "application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-ENDLIST\n"],
-    ["/api/hls/SavedClips/2026-10-02_10-00-00/2026-10-02_10-00-00/front/grid-v1/stream.m3u8", "application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-ENDLIST\n"],
+    ["/api/hls/SavedClips/2026-10-02_10-00-00/2026-10-02_10-00-00/front/grid-v2/stream.m3u8", "application/vnd.apple.mpegurl", "#EXTM3U\n#EXT-X-ENDLIST\n"],
     ["/api/hls/SavedClips/2026-10-02_10-00-00/2026-10-02_10-00-00/front/chunk_0123456789abcdef_000.ts", "video/mp2t", "segment bytes"],
   ])("preserves origin policy headers and streamed bytes for %s", async (route, contentType, body) => {
     vi.stubEnv("APP_ORIGIN", origin);

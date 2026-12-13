@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DashcamEvent } from "../types";
+import { GRID_PREVIEW_PATH, type DashcamEvent } from "../types";
 import Hls from "hls.js/light";
 import { Player } from "./Player";
 import { recordingWallTimeMs } from "../playback";
@@ -211,13 +211,13 @@ describe("opening at a selected recording time", () => {
     });
     const active = () => instances.filter((entry) => !entry.destroyed);
     expect(quality().value).toBe("auto");
-    expect(active().every((entry) => !entry.url.includes("/grid-v1/"))).toBe(true);
+    expect(active().every((entry) => !entry.url.includes(`/${GRID_PREVIEW_PATH}/`))).toBe(true);
     const original = active();
     await change("preview");
     expect(original.every((entry) => entry.destroyed)).toBe(true);
     expect(active()).toHaveLength(2);
     for (const hls of active()) {
-      expect(hls.url).toContain("/grid-v1/stream.m3u8");
+      expect(hls.url).toContain("/grid-v2/stream.m3u8");
       expect(hls.video!.currentTime).toBe(12.5);
     }
     await toggle();
@@ -231,7 +231,7 @@ describe("opening at a selected recording time", () => {
     await change("standard");
     expect(container.querySelector(".player-video-error")).toBeNull();
     expect(active()).toHaveLength(2);
-    expect(active().every((hls) => !hls.url.includes("/grid-v1/"))).toBe(true);
+    expect(active().every((hls) => !hls.url.includes(`/${GRID_PREVIEW_PATH}/`))).toBe(true);
     expect(position()).toBeCloseTo(12.5);
   });
 
@@ -256,7 +256,7 @@ describe("opening at a selected recording time", () => {
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
       const active = instances.filter((entry) => !entry.destroyed);
       expect(active).toHaveLength(count);
-      expect(active.every((entry) => entry.url.includes("/grid-v1/") === saver)).toBe(true);
+      expect(active.every((entry) => entry.url.includes(`/${GRID_PREVIEW_PATH}/`) === saver)).toBe(true);
       expect(position()).toBe(7);
       expect(sessionStorage.getItem("teslacam-grid-quality")).toBe(manual ? "standard" : null);
     });
@@ -471,22 +471,22 @@ describe("media clock synchronization", () => {
     if (scenario.startsWith("auto")) {
       const quality = container.querySelector<HTMLSelectElement>('[aria-label="Grid quality"]')!;
       act(() => vi.advanceTimersByTime(600));
-      expect(videos.every((video) => !video.src.includes("/grid-v1/"))).toBe(true);
+      expect(videos.every((video) => !video.src.includes(`/${GRID_PREVIEW_PATH}/`))).toBe(true);
       if (scenario === "auto pause") {
         await act(async () => play.click());
         act(() => vi.advanceTimersByTime(2000));
-        expect(videos.every((video) => !video.src.includes("/grid-v1/") && video.paused)).toBe(true);
+        expect(videos.every((video) => !video.src.includes(`/${GRID_PREVIEW_PATH}/`) && video.paused)).toBe(true);
         return;
       }
       act(() => vi.advanceTimersByTime(100));
       expect(quality.value).toBe("auto");
       expect(quality.selectedOptions[0].textContent).toContain("Saver");
       expect(sessionStorage.getItem("teslacam-grid-quality")).toBeNull();
-      expect(videos.every((video) => video.src.includes("/grid-v1/"))).toBe(true);
+      expect(videos.every((video) => video.src.includes(`/${GRID_PREVIEW_PATH}/`))).toBe(true);
       if (scenario === "auto failure") {
         Object.defineProperty(videos[0], "error", { configurable: true, value: { code: 3 } });
         act(() => { videos[0].dispatchEvent(new Event("error")); });
-        expect(videos.every((video) => !video.src.includes("/grid-v1/"))).toBe(true);
+        expect(videos.every((video) => !video.src.includes(`/${GRID_PREVIEW_PATH}/`))).toBe(true);
         expect(container.querySelector(".player-video-error")).toBeNull();
         expect(quality.value).toBe("auto");
       }
@@ -496,7 +496,7 @@ describe("media clock synchronization", () => {
       ready = false;
       act(() => { videos[0].dispatchEvent(new Event("waiting")); });
       act(() => vi.advanceTimersByTime(1000));
-      expect(videos.every((video) => video.src.includes("/grid-v1/") === (scenario === "auto"))).toBe(true);
+      expect(videos.every((video) => video.src.includes(`/${GRID_PREVIEW_PATH}/`) === (scenario === "auto"))).toBe(true);
       return;
     }
     act(() => vi.advanceTimersByTime(700)); // A slow refill needs the temporary 1× rate.
@@ -516,7 +516,7 @@ describe("media clock synchronization", () => {
       expect(quality.value).toBe("preview");
       expect(sessionStorage.getItem("teslacam-grid-quality")).toBe("preview");
       expect(position()).toBe(moment);
-      expect(videos.every((video) => video.src.includes("/grid-v1/"))).toBe(true);
+      expect(videos.every((video) => video.src.includes(`/${GRID_PREVIEW_PATH}/`))).toBe(true);
       Object.defineProperty(videos[1], "readyState", { configurable: true, value: 0 });
       await act(async () => { videos[0].dispatchEvent(new Event("canplay")); });
       act(() => vi.advanceTimersByTime(1_000));
@@ -849,7 +849,7 @@ describe("camera stream lifetime", () => {
       quality.dispatchEvent(new Event("change", { bubbles: true }));
     });
     for (const camera of instances.filter((camera) => !camera.destroyed)) {
-      expect(camera.url).toContain("/grid-v1/");
+      expect(camera.url).toContain(`/${GRID_PREVIEW_PATH}/`);
       expect(camera.video!.currentTime).toBeCloseTo(5.92);
     }
   });

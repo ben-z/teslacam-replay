@@ -42,7 +42,8 @@ describe("on-demand grid fragments", () => {
     const viewers = [new AbortController(), new AbortController()];
     const pending = Promise.allSettled(viewers.map((viewer) => previews.read("source", file, 500_000, viewer.signal)));
     await vi.waitFor(() => expect(encoders).toHaveLength(1));
-    expect(spawn).toHaveBeenCalledWith("ffmpeg", expect.arrayContaining(["pipe:0", "pipe:1", "-copyts"]),
+    expect(spawn).toHaveBeenCalledWith("ffmpeg",
+      expect.arrayContaining(["pipe:0", "pipe:1", "-copyts", "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:90000"]),
       expect.objectContaining({ stdio: [file.fd, "pipe", "ignore"], timeout: 15000 }));
     viewers[0].abort();
     expect(encoders[0].kill).not.toHaveBeenCalled();

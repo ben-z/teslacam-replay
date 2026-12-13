@@ -374,8 +374,18 @@ network, device, cache ages and recording mix.
    playback, the first converted camera gives the others up to 2.5 seconds
    to refill before starting the group. Normal playback can still start
    immediately. Data saver reuses the same playlist with relative chunk URLs under
-   `grid-v1`. FFmpeg encodes each requested local fragment at up to 512
-   pixels wide and 18 fps, preserving timestamps and copying the audio.
+   `grid-v2`. FFmpeg encodes each requested local fragment at up to 512
+   pixels wide. It keeps the first frame, selects up to 18 frames per
+   second on the original 90 kHz clock, and copies the audio. Forcing
+   a fixed output rate can move the first picture past a paused seek.
+   With 15 fps and B-frames, a 124 ms lead for audio grew to 146 ms
+   and Chromium never completed the seek. In a generated comparison
+   across 33 video and audio combinations at 4, 5 and 6 seconds, the
+   old preview stalled on 24 of 99 seeks. Both the original and the
+   timestamp-preserving preview completed all 99. The browser check
+   also jumps forward and back across a boundary on six cameras.
+   Existing tabs can still use `grid-v1` during an update. The server
+   prevents caching the new encoding under the previous URL.
    An x264 rate limit scales down for small fragments. A one-second
    transfer can exceed that rate due to the keyframe, audio and framing.
    No second source download is needed to convert a cached fragment.
@@ -597,7 +607,11 @@ by keyboard at 390 × 844, opens a recording and reloads its direct link at
 844 × 390. The Saved link should make zero archive requests. On a long
 enough clip the `resume` check uses the five-second forward button and
 reloads again. It checks the timeline and the decoded camera independently
-and reports only their offsets from the requested position. The `backstep`
+and reports only their offsets from the requested position. With a Grid
+available, the `paused` check opens Data saver at that same position,
+waits for each active decoder and reports the largest playhead shift
+in milliseconds, time to ready, camera count, playlists and chunks.
+A shift over 50 ms fails the check. It returns to Focus. The `backstep`
 check uses the matching back button and verifies the paused media, slider,
 disabled button at the start and unchanged link. The browser
 stores the capture time in that history entry on seeks and pauses and

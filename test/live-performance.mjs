@@ -252,7 +252,7 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
   const elapsed = performance.now() - start;
   const activity = performance.getEntriesByType("resource").filter((entry) => entry.startTime >= gridAt);
   const requests = activity.filter((entry) => new URL(entry.name).pathname.endsWith(".ts"));
-  const previews = requests.filter((entry) => new URL(entry.name).pathname.includes("/grid-v1/"));
+  const previews = requests.filter((entry) => new URL(entry.name).pathname.includes("/grid-v"));
   const deliveries = requests.filter((entry) => entry.transferSize && entry.responseStart > 0 && entry.responseStatus === 200);
   // Overlapping camera requests share one link. Count each interval of
   // active response bodies just once and omit browser cache hits.
@@ -267,7 +267,7 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
   const durations = (name) => metrics.filter((m) => m.name === name).map((m) => m.duration);
   // One high-resolution camera can be the limiting factor even with
   // short median queue and conversion times across the whole grid.
-  const frontAll = deliveries.filter((entry) => new URL(entry.name).pathname.includes("/front/grid-v1/"));
+  const frontAll = deliveries.filter((entry) => new URL(entry.name).pathname.includes("/front/grid-v"));
   const front = frontAll.filter((entry) => entry.serverTiming.some((m) => m.name === "grid-encode"));
   const frontTiming = (name) => front.flatMap((entry) => entry.serverTiming.filter((m) => m.name === name).map((m) => m.duration));
   const encodes = durations("grid-encode");
@@ -284,7 +284,7 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
     cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls, limited, holding, filling,
     initialBuffer, bufferMedian: median(buffers), low, progress, rateMet,
     frames, dropped, smallStart, smallEnd: small(),
-    movies: movies.length, previewMovies: movies.filter((entry) => new URL(entry.name).pathname.includes("/grid-v1/")).length,
+    movies: movies.length, previewMovies: movies.filter((entry) => new URL(entry.name).pathname.includes("/grid-v")).length,
     encodes: encodes.length, encodeMedian: median(encodes) ?? 0, encodeMax: Math.max(0, ...encodes),
     queueMedian: median(queues) ?? 0, queueMax: Math.max(0, ...queues),
     frontAll: frontAll.length, frontMedian: median(frontAll.map((entry) => entry.duration)) ?? 0,
@@ -333,7 +333,7 @@ async function measureRecovery(page, rate, cameras) {
   const ready = await page.waitForFunction(({ cameras, gridAt, position }) => {
     const angles = [...document.querySelectorAll(".player-focus-cell")].map((node) => node.parentElement.querySelector("video"));
     const chunks = performance.getEntriesByType("resource").filter((entry) => entry.startTime >= gridAt &&
-      entry.name.includes("/grid-v1/") && new URL(entry.name).pathname.endsWith(".ts"));
+      entry.name.includes("/grid-v") && new URL(entry.name).pathname.endsWith(".ts"));
     if (angles.length !== cameras || chunks.length < cameras ||
         !angles.every((v) => v?.currentSrc && !v.paused && v.readyState >= 3 && !v.seeking)) return false;
     const elapsed = Number(document.querySelector('[aria-label="Recording position"]').ariaValueNow) - position;
@@ -425,7 +425,7 @@ async function play(page, prefix, rate, { playUntil = 1.2, mode = "standard", re
     await page.waitForFunction(({ preview, gridAt }) => {
       const active = [...document.querySelectorAll(".player-focus-cell")].map((node) => node.parentElement.querySelector("video"));
       if (preview && !performance.getEntriesByType("resource").some((r) =>
-        r.startTime >= gridAt && r.name.includes("/grid-v1/") && new URL(r.name).pathname.endsWith(".ts"))) return false;
+        r.startTime >= gridAt && r.name.includes("/grid-v") && new URL(r.name).pathname.endsWith(".ts"))) return false;
       return active.length > 0 && active.every((v) => v?.currentSrc && v.readyState >= 3 && !v.seeking);
     }, { preview, gridAt });
     const ready = await now();
@@ -467,7 +467,7 @@ async function play(page, prefix, rate, { playUntil = 1.2, mode = "standard", re
         const active = document.querySelector(".player-video-cell.focused video");
         return active?.readyState >= 2 && !active.seeking && active.paused &&
           performance.getEntriesByType("resource").some((r) => r.startTime >= from &&
-            !r.name.includes("/grid-v1/") && new URL(r.name).pathname.endsWith(".ts"));
+            !r.name.includes("/grid-v") && new URL(r.name).pathname.endsWith(".ts"));
       }, focusAt);
       const restored = await page.locator(".player-video-cell.focused video").evaluate((v) => v.currentTime);
       const shift = Math.abs(position - restored) * 1000;
