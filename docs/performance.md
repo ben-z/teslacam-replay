@@ -49,7 +49,7 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
 | Lazy player JavaScript, gzip | 174.5 kB | 125.4 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 83.2 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 83.3 kB |
 
 The player total includes 18.0 kB of controls and 107.4 kB of HLS.js.
 Browsers with MediaSource (including managed or prefixed variants) request
@@ -121,9 +121,24 @@ to reload the media. The player remains mounted during the check and
 after a failed request. If the viewer seeks while waiting, changed
 recordings reopen at the latest capture time.
 
-If local history is empty or takes longer than 100 ms to show a day, the
-browser asks for an in-memory server preview. A cold browser and server can
-otherwise spend seconds listing folders before checking a single recording.
+On the library page, a browser that can confirm this origin has no
+IndexedDB databases starts one in-memory preview request while the scripts
+download. The startup module takes that response once and validates it
+like any other preview. It also prevents a late storage check from starting
+another request. A direct recording link skips this step. If the browser
+blocks this check or has an existing database, the usual fallback applies.
+It requests a preview if local history is empty or takes longer than 100 ms
+to show a day. Live catalog checks always proceed independently.
+
+In seven alternating Chromium pairs per condition with a complete server
+preview, first usable card time fell from 500 to 448 ms at 6 Mbps with
+100 ms of latency and from 379 to 292 ms at 30 Mbps with 55 ms of latency.
+Adding a 250 ms stylesheet delay at 30 Mbps gave 566 and 460 ms. Each
+visit made one preview and three catalog requests. WebKit showed little
+change in the separate local test with delayed static assets.
+
+A cold browser and server can otherwise spend seconds listing folders
+before checking a single recording.
 When the server also lacks a snapshot and the catalogs are still pending,
 the browser requests up to one newest Saved folder and one Sentry folder.
 This can add a short listing per source. The browser can play these folders

@@ -7,9 +7,9 @@ import { WorkPool } from "./workPool";
 const API_BASE = "/api";
 const catalogTokens = new Map<RecordingType, string>();
 
-export async function fetchArchivePreview(): Promise<SavedArchive> {
-  const res = await fetch(`${API_BASE}/archive`, { cache: "no-store" });
-  if (!res.ok) throw new Error("Archive preview is unavailable.");
+export async function fetchArchivePreview(early?: Promise<Response | null>): Promise<SavedArchive> {
+  const res = await (early ?? fetch(`${API_BASE}/archive`, { cache: "no-store" }));
+  if (!res?.ok) throw new Error("Archive preview is unavailable.");
   const preview = await res.json();
   if (!Array.isArray(preview?.catalogs) || !Array.isArray(preview.days)
     || preview.catalogs.length !== preview.days.length) throw new Error("Invalid archive preview.");

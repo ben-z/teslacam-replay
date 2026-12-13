@@ -11,6 +11,18 @@
       // This must work even when a rollout removed the main script.
       // Recheck only on a failed load and never execute the fetched HTML.
       (() => {
+        // Empty profiles can ask for a preview during the script download.
+        // The startup module takes ownership and closes this window.
+        if (!location.hash) {
+          try {
+            const start = window.replayStartup = {};
+            indexedDB.databases?.().then(dbs => {
+              if (dbs.length || location.hash || window.replayStartup !== start) return;
+              start.preview = fetch("/api/archive", { cache: "no-store" }).catch(() => null);
+            }).catch(() => {});
+          } catch { /* Storage can be blocked. */ }
+        }
+
         let checking = false;
         async function checkUpdate() {
           const page = location.href;

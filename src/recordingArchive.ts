@@ -48,9 +48,9 @@ export class RecordingArchive {
   }
 
   /** Restore saved data, check catalogs, and start (but do not await) newest-day reads. */
-  start(): Promise<void> {
+  start(preview?: Promise<SavedArchive>): Promise<void> {
     this.bookmark = undefined;
-    this.started ??= this.restore();
+    this.started ??= this.restore(preview);
     return this.started;
   }
 
@@ -70,10 +70,11 @@ export class RecordingArchive {
     this.update({ catalogs, days, details });
   };
 
-  private async restoreSaved(): Promise<void> {
+  private async restoreSaved(preview?: Promise<SavedArchive>): Promise<void> {
     // Give local history a head start. Opening IndexedDB in a new profile
     // can take hundreds of milliseconds or block behind another tab.
-    let checked = false;
+    let checked = !!preview;
+    if (preview) void this.restorePreview(preview);
     const previewIfEmpty = () => {
       if (checked || Object.keys(this.state.days).length || !this.state.pending.size) return;
       checked = true;
@@ -93,9 +94,9 @@ export class RecordingArchive {
 
   // A fresh profile has no IndexedDB snapshot. A warm server may already
   // know these days. Never delay the live requests or overwrite their results.
-  private async restorePreview(): Promise<void> {
+  private async restorePreview(read = fetchArchivePreview()): Promise<void> {
     try {
-      const saved = await fetchArchivePreview();
+      const saved = await read;
       if (!this.state.pending.size) return;
       if (!saved.days.length) {
         // A cold server has no days either. One folder can be opened
@@ -189,8 +190,8 @@ export class RecordingArchive {
     }
   }
 
-  private async restore(): Promise<void> {
-    const saved = this.restoreSaved();
+  private async restore(preview?: Promise<SavedArchive>): Promise<void> {
+    const saved = this.restoreSaved(preview);
     const checks = RECORDING_TYPES.map(async (type) => {
       await this.loadCatalog(type);
       // A failed check may still have usable dates on disk.

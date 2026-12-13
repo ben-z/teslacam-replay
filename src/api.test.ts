@@ -57,6 +57,16 @@ describe("archive resource API", () => {
     }
   });
 
+  it("validates an early response and never downloads a failed or malformed preview twice", async () => {
+    const fetch = reply({}, 200);
+    const empty = { catalogs: [], days: [] };
+    await expect(fetchArchivePreview(Promise.resolve(Response.json(empty)))).resolves.toEqual(empty);
+    for (const response of [null, Response.json({}, { status: 503 }), Response.json({})]) {
+      await expect(fetchArchivePreview(Promise.resolve(response))).rejects.toThrow();
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("fetches independently addressed catalogs and days without browser HTTP cache", async () => {
     const fetch = reply({ type: "RecentClips", dates: ["2026-11-01", "2026-10-31"] }, 200);
     expect((await fetchArchiveCatalog("RecentClips")).dates).toHaveLength(2);
