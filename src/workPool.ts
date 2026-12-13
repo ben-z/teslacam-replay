@@ -21,6 +21,10 @@ export class WorkPool {
 
   constructor(private readonly limit: number, private readonly queueLimit = Infinity) {}
 
+  get waiting() {
+    return this.queued;
+  }
+
   async acquire({ signal, priority = 0 }: Admission = {}): Promise<(() => void) | null> {
     signal?.throwIfAborted();
     if (this.active < this.limit) {

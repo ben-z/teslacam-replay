@@ -267,8 +267,8 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
   const durations = (name) => metrics.filter((m) => m.name === name).map((m) => m.duration);
   // One high-resolution camera can be the limiting factor even with
   // short median queue and conversion times across the whole grid.
-  const front = deliveries.filter((entry) => new URL(entry.name).pathname.includes("/front/grid-v1/")
-    && entry.serverTiming.some((m) => m.name === "grid-encode"));
+  const frontAll = deliveries.filter((entry) => new URL(entry.name).pathname.includes("/front/grid-v1/"));
+  const front = frontAll.filter((entry) => entry.serverTiming.some((m) => m.name === "grid-encode"));
   const frontTiming = (name) => front.flatMap((entry) => entry.serverTiming.filter((m) => m.name === name).map((m) => m.duration));
   const encodes = durations("grid-encode");
   const queues = durations("grid-queue");
@@ -287,6 +287,9 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
     movies: movies.length, previewMovies: movies.filter((entry) => new URL(entry.name).pathname.includes("/grid-v1/")).length,
     encodes: encodes.length, encodeMedian: median(encodes) ?? 0, encodeMax: Math.max(0, ...encodes),
     queueMedian: median(queues) ?? 0, queueMax: Math.max(0, ...queues),
+    frontAll: frontAll.length, frontMedian: median(frontAll.map((entry) => entry.duration)) ?? 0,
+    frontJoins: frontAll.filter((entry) => entry.serverTiming.some((m) => m.name === "grid-join")).length,
+    frontHits: frontAll.filter((entry) => entry.serverTiming.some((m) => m.name === "grid-cache")).length,
     frontNew: front.length, frontDelivery: median(front.map((entry) => entry.duration)) ?? 0,
     frontQueue: median(frontTiming("grid-queue")) ?? 0, frontEncode: median(frontTiming("grid-encode")) ?? 0,
     previewHits: durations("grid-cache").length, previewJoins: durations("grid-join").length,

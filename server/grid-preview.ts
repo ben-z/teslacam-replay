@@ -3,6 +3,7 @@ import { once } from "node:events";
 import type { FileHandle } from "node:fs/promises";
 import { SharedDownload } from "./in-flight.js";
 import { LruCache } from "./lru-cache.js";
+import { ALL_CAMERAS, HLS_CHUNK_NAME } from "../src/types.js";
 import { WorkPool } from "../src/workPool.js";
 
 const MAX_SEGMENT_BYTES = 4 * 1024 * 1024;
@@ -51,11 +52,40 @@ async function encode(file: FileHandle, sourceBytes: number, signal: AbortSignal
  * revision. No preview files or extra Drive downloads are needed. */
 export class GridPreviews {
   private readonly pending = new SharedDownload<Buffer<ArrayBuffer>>();
+  private readonly ahead = new Set<string>();
   private readonly encoders = new WorkPool(3, 15);
   private readonly recent: LruCache<Buffer<ArrayBuffer>>;
 
   constructor(budget = 64 * 1024 * 1024) {
     this.recent = new LruCache(Infinity, budget, (bytes) => bytes.length);
+  }
+
+  // At 2×, a large Front fragment can take the entire half-second
+  // available for delivery. Start one more local conversion while the
+  // browser waits. Only advance when it asks for the one we started.
+  async prepareNext(chunk: string, open: (name: string) => Promise<FileHandle>, signal: AbortSignal) {
+    // Skip optional work when a full grid is already waiting.
+    if (signal.aborted || this.encoders.waiting >= ALL_CAMERAS.length) return;
+    if (this.ahead.size > 1 || (this.ahead.size === 1 && !this.ahead.has(chunk))) return;
+    const next = chunk.replace(/_(\d{3,6})\.ts$/, (_, n) => "_" + String(Number(n) + 1).padStart(3, "0") + ".ts");
+    if (next === chunk || !HLS_CHUNK_NAME.test(next) || this.recent.peek(next)) return;
+    this.ahead.add(next);
+    try {
+      // Never repair a missing neighbor. Only real requests may use Drive.
+      const file = await open(next);
+      try {
+        const stat = await file.stat();
+        if (stat.isFile()) {
+          await this.read(next, file, stat.size, AbortSignal.any([signal, AbortSignal.timeout(2_300)]));
+        }
+      } finally {
+        await file.close();
+      }
+    } catch {
+      // A seek, unfinished playlist or busy worker must not affect playback.
+    } finally {
+      this.ahead.delete(next);
+    }
   }
 
   async read(name: string, file: FileHandle, sourceBytes: number, signal: AbortSignal, background = false) {
