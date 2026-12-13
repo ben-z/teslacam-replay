@@ -45,7 +45,11 @@ the change to IndexedDB restore and timeline rendering, respectively.
 
 The original server comparison used six synthetic cameras with the same
 duration and header layout across the day. Different MP4 layouts may require
-more range reads. The benchmark fixture can vary slightly by FFmpeg version.
+more range reads. Large Saved and Sentry clips can use a broader first
+read of up to 48 KiB at the end of the file. This trades some bandwidth
+for a shorter chain of requests. The aggregate header budget stays at
+64 KiB per clip. Bulk Recent scans retain the 4 KiB probe. The benchmark
+fixture can vary slightly by FFmpeg version.
 These are local measurements. Live latency depends on the Drive proxy,
 network, device, cache ages and recording mix.
 
