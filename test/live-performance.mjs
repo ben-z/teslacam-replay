@@ -558,6 +558,46 @@ async function previousDate(page, address, repeat = false) {
   }
 }
 
+// A second viewer chooses a date queued near the end of the original
+// viewer's week. The selected date and recording stay inside the test.
+async function selectPendingDate(page, address, pending) {
+  await openLibrary(page, "timeline-second", address);
+  stage = "timeline-selected";
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await button("Recent").click();
+  await page.locator(".browse-progress").waitFor({ state: "hidden" });
+  if (pending.size < 2) return report(stage, { skipped: 1 });
+  const request = [...pending].at(-1);
+  const date = new URL(request.url()).pathname.split("/").at(-1);
+  await button(/^Archive date,/).click();
+  await page.getByLabel("Archive month").selectOption(date.slice(0, 7));
+  const label = new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeZone: "UTC" }).format(Date.parse(date));
+  const day = button(label);
+  await day.waitFor();
+  if (!pending.has(request)) return report(stage, { skipped: 1 });
+  const queued = pending.size;
+  const start = await page.evaluate(() => {
+    performance.clearResourceTimings();
+    return performance.now();
+  });
+  await day.click();
+  await day.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => document.querySelector(".browse-card-open:enabled, .browse-error") ||
+    (!document.querySelector(".browse-progress") && document.querySelector(".browse-empty")));
+  const remaining = pending.size;
+  if (await page.locator(".browse-error").count()) throw new Error();
+  const card = page.locator(".browse-card-open:enabled").first();
+  if (!await card.count()) return report(stage, { empty: 1 });
+  const ms = await page.evaluate((since) => performance.now() - since, start);
+  const { RecentDay: reads = [] } = await page.evaluate(resources, false);
+  await card.click();
+  await page.waitForFunction(() => window.bench.frame);
+  const frame = await page.evaluate(() => window.bench.frame - window.bench.click);
+  report(stage, { ms, frame, queued, remaining, requests: reads.length,
+    pages: reads.reduce((n, row) => n + (row.listpageCalls ?? 0), 0),
+    headers: reads.reduce((n, row) => n + (row.headerCalls ?? 0), 0) });
+}
+
 // Run separately by request. A single week can include thousands of
 // capture times. Keep all date labels and recording identities private.
 async function timelineWeek(page, address) {
@@ -589,9 +629,19 @@ async function timelineWeek(page, address) {
   // Chromium also emits requestfailed for consumed 304s and for an
   // HTTP error whose body the viewer discarded. Count either just once.
   const noBody = new WeakSet();
+  const pendingDays = new Set();
+  const secondViewer = process.env.REPLAY_SECOND_VIEWER === "true";
+  if (secondViewer) {
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (isDay(url) && url.pathname.includes("/RecentClips/") && url.searchParams.has("batch") &&
+          !request.headers()["if-none-match"]) pendingDays.add(request);
+    });
+  }
   let responses = 0, httpErrors = 0, transport = 0, status = 0, issue = 0, upstreamStatus = 0;
   page.on("response", (response) => {
     if (!isDay(response.url())) return;
+    pendingDays.delete(response.request());
     responses++;
     if (response.ok()) return;
     noBody.add(response.request());
@@ -605,6 +655,7 @@ async function timelineWeek(page, address) {
     if (/^[1-5]\d\d$/.test(code)) upstreamStatus = Number(code);
   });
   page.on("requestfailed", (request) => {
+    pendingDays.delete(request);
     if (isDay(request.url()) && !noBody.has(request)) transport++;
   });
   stage = prefix + "-open";
@@ -627,6 +678,10 @@ async function timelineWeek(page, address) {
   report(stage, { ms: click - start, frame: frame - click, pending });
   await summarize(page, prefix, true);
   await button("Back to browse").click();
+  if (secondViewer) {
+    if (pendingDays.size < 2) report("timeline-selected", { skipped: 1 });
+    else await freshPage({ width: 390, height: 844 }, (tab) => selectPendingDate(tab, address, pendingDays));
+  }
   stage = prefix + "-week";
   await page.locator(".recent-scan-status").waitFor();
   const completed = await loaded;

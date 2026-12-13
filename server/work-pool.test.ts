@@ -40,6 +40,26 @@ describe("media work pool", () => {
     expect(order).toEqual(["event", "day one", "day two"]);
   });
 
+  it("moves a selected date's queued pages together while event folders keep priority", async () => {
+    const pool = new WorkPool(1, 4);
+    const busy = await pool.acquire();
+    const selected = { priority: 4 };
+    const order: string[] = [];
+    const read = async (name: string, priority: number | { priority: number }) => {
+      const release = await pool.acquire({ priority });
+      order.push(name);
+      release!();
+    };
+    const requests = [
+      read("week", { priority: 2 }), read("first", selected), read("second", selected), read("event", 0),
+    ];
+    selected.priority = 1;
+    expect(await pool.acquire()).toBeNull();
+    busy!();
+    await Promise.all(requests);
+    expect(order).toEqual(["event", "first", "second", "week"]);
+  });
+
   it("serves the next page of an older batch ahead of later batches and removes cancelled priorities", async () => {
     const pool = new WorkPool(1, 5);
     const first = await pool.acquire({ priority: 2 });

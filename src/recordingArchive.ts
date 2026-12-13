@@ -31,6 +31,7 @@ export class RecordingArchive {
   };
   private readonly listeners = new Set<() => void>();
   private readonly requests = new Map<string, Promise<void>>();
+  private readonly background = new Map<string, AbortController>();
   private readonly previews = new WeakSet<ArchiveDay | DashcamEvent>();
   private started: Promise<void> | undefined;
   private bookmark?: { route: RecordingRoute; result: Promise<Recording | undefined> };
@@ -264,6 +265,7 @@ export class RecordingArchive {
     const id = archiveDayKey(key);
     if (!this.state.catalogs[key.type]?.dates.includes(key.date)) return Promise.resolve();
     if (!refresh && this.state.days[id]) return Promise.resolve();
+    if (!priority && !this.state.days[id]) this.background.get(id)?.abort();
     return this.request(id, async () => {
       const detailsAtStart = this.state.details;
       const existing = this.state.days[id];
@@ -272,11 +274,18 @@ export class RecordingArchive {
         this.previews.add(day);
         this.mergeSaved({ catalogs: [], days: [day] });
       };
-      const day = await fetchArchiveDay(key, {
-        previous: existing?.etag ? existing : undefined,
-        showPreview: !existing && !refresh ? showPreview : undefined,
-        priority,
-      });
+      const batch = !existing && key.type === "RecentClips" && priority === "low" ? new AbortController() : undefined;
+      if (batch) this.background.set(id, batch);
+      let day: ArchiveDay;
+      try {
+        day = await fetchArchiveDay(key, {
+          previous: existing?.etag ? existing : undefined,
+          showPreview: !existing && !refresh ? showPreview : undefined,
+          priority, promote: batch?.signal,
+        });
+      } finally {
+        if (batch) this.background.delete(id);
+      }
       // A catalog refresh can remove this day while its scan is running.
       if (!this.state.catalogs[key.type]?.dates.includes(key.date)) return;
       const details = this.state.details.filter((event) => event.type !== key.type || event.id.slice(0, 10) !== key.date

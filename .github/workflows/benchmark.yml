@@ -11,6 +11,10 @@ on:
         type: boolean
         description: Open a full Timeline week in a new profile (can read thousands of movie headers)
         default: false
+      second_viewer:
+        type: boolean
+        description: With Timeline, open a pending Recent day in a second phone browser
+        default: false
       weeks_back:
         type: number
         description: With Timeline, jump back this many weeks in Recent before opening the range (0–8)
@@ -54,6 +58,7 @@ jobs:
           REPLAY_JOURNEY: ${{ inputs.journey }}
           REPLAY_TIMELINE: ${{ inputs.timeline }}
           REPLAY_WEEKS_BACK: ${{ inputs.weeks_back }}
+          REPLAY_SECOND_VIEWER: ${{ inputs.second_viewer }}
         run: |
           set -euo pipefail
           sudo tailscale set --accept-routes=false
@@ -65,6 +70,7 @@ jobs:
           # fixed labels may reach the Actions log, even if Chrome fails.
           env -i PATH="$PATH" HOME="$work" TMPDIR="$work" CHROME_PATH="$(command -v google-chrome)" \
             TESLACAM_URL="$TESLACAM_URL" REPLAY_JOURNEY="$REPLAY_JOURNEY" REPLAY_TIMELINE="$REPLAY_TIMELINE" \
-            REPLAY_WEEKS_BACK="$REPLAY_WEEKS_BACK" GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" \
+            REPLAY_WEEKS_BACK="$REPLAY_WEEKS_BACK" REPLAY_SECOND_VIEWER="$REPLAY_SECOND_VIEWER" \
+            GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" \
             node test/live-performance.mjs 2>/dev/null | \
             grep -E '^MEASURE [A-Za-z0-9_-]+( [A-Za-z]+=-?[0-9]+)+$'

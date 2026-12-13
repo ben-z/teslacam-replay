@@ -86,6 +86,44 @@ describe("archive resource API", () => {
     },
   );
 
+  it.each(["http/1.1", "h2"])("promotes a selected date before its headers arrive on %s", async (nextHopProtocol) => {
+    vi.stubGlobal("performance", { getEntriesByType: () => [{ nextHopProtocol }] });
+    const click = new AbortController();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      if (init.signal) await new Promise((_, reject) => {
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason));
+      });
+      else if (init.priority === "low") await gate;
+      return Response.json({ ...key, events: [] });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const others = Array.from({ length: 5 }, () => fetchArchiveDay(key, { priority: "low" }));
+    const selected = fetchArchiveDay(key, { priority: "low", promote: click.signal });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(nextHopProtocol === "h2" ? 6 : 5));
+    click.abort();
+    await expect(selected).resolves.toMatchObject(key);
+    expect(fetch).toHaveBeenLastCalledWith("/api/archive/RecentClips/2026-11-01", { cache: "no-store" });
+    release();
+    await Promise.all(others);
+    expect(fetch).toHaveBeenCalledTimes(nextHopProtocol === "h2" ? 7 : 6);
+  });
+
+  it("keeps an in-progress response body after the user selects its date", async () => {
+    const click = new AbortController();
+    const json = vi.fn(async () => {
+      click.abort();
+      return { ...key, events: [] };
+    });
+    const response = Object.assign(new Response(), { json });
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => response);
+    vi.stubGlobal("fetch", fetch);
+    await expect(fetchArchiveDay(key, { priority: "low", promote: click.signal })).resolves.toMatchObject(key);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][1].signal?.aborted).toBe(false);
+  });
+
   it("releases every queued slot on network errors", async () => {
     vi.stubGlobal("performance", { getEntriesByType: () => [{ nextHopProtocol: "http/1.1" }] });
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));

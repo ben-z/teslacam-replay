@@ -25,6 +25,7 @@ const CLIP_FILE_PATTERN = /^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(.+)\.mp4$/;
 
 export class RecentArchive {
   private scanSequence = 1;
+  private readonly orders = new Map<string, { priority: number; readers: number }>();
   private readonly pendingDays = new InFlight<DayRead>();
 
   constructor(
@@ -37,6 +38,11 @@ export class RecentArchive {
     return (await this.snapshot(date, { folder })).events!;
   }
 
+  prioritize(date: string) {
+    const order = this.orders.get(date);
+    if (order) order.priority = 1;
+  }
+
   async snapshot(date: string, options: { folder?: DriveEntry; previous?: string; background?: boolean } = {}): Promise<DayRead> {
     assertArchiveDate(date);
     // Bookmarks, legacy pages and archive reads all scan a complete date.
@@ -44,14 +50,21 @@ export class RecentArchive {
     return this.index.readDay("RecentClips", date, async () => {
       // Give each date in a range its own place in the camera queue.
       // Interactive event folders go first, followed by individual dates.
-      const priority = options.background ? ++this.scanSequence : 1;
-      const folder = options.folder ?? await this.dateFolder(date);
-      // A conditional request needs its own current listing. Other readers
-      // can share a complete scan, including a bookmark on the same date.
-      if (options.previous) return this.scanDay(folder, priority, options.previous);
-      const ref = this.drive.folderRef(folder);
-      const key = JSON.stringify([date, ref.id, ref.resourceKey]);
-      return this.pendingDays.run(key, () => this.scanDay(folder, priority));
+      const order = this.orders.get(date) ?? { priority: options.background ? ++this.scanSequence : 1, readers: 0 };
+      if (!options.background) order.priority = 1;
+      this.orders.set(date, order);
+      order.readers++;
+      try {
+        const folder = options.folder ?? await this.dateFolder(date);
+        // Conditional reads require a current listing. Even with different
+        // validators, the same camera files can share a pending clock read.
+        if (options.previous) return await this.scanDay(folder, order, options.previous);
+        const ref = this.drive.folderRef(folder);
+        const key = JSON.stringify([date, ref.id, ref.resourceKey]);
+        return await this.pendingDays.run(key, () => this.scanDay(folder, order));
+      } finally {
+        if (!--order.readers) this.orders.delete(date);
+      }
     });
   }
 
@@ -164,9 +177,8 @@ export class RecentArchive {
     return { entries, listings, etag, joined };
   }
 
-  private async scanDay(date: DriveEntry, priority: number, previous?: string): Promise<DayRead> {
+  private async scanDay(date: DriveEntry, order: { priority: number }, previous?: string): Promise<DayRead> {
     const snapshot = this.index.completeDay("RecentClips", date.name);
-    const order = { priority };
     const clocks = new Map<string, { source: DriveFileSource; time: number }>();
     let previousSize = 0;
     for (const event of snapshot?.events ?? []) {
