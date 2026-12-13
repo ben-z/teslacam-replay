@@ -24,6 +24,19 @@ export async function fetchArchivePreview(): Promise<SavedArchive> {
   return preview;
 }
 
+/** A single event folder is a complete recording, never a complete day.
+ * Recent has no independent event folders and must use the day endpoint. */
+export async function fetchNewestEvent(type: "SavedClips" | "SentryClips"): Promise<DashcamEvent | undefined> {
+  const response = await fetch(`${API_BASE}/events/page?type=${type}&limit=1`, { cache: "no-store" });
+  if (!response.ok) throw new Error("Newest recording is unavailable.");
+  const page = await response.json();
+  if (page?.type !== type || !Array.isArray(page.events) || page.events.length > 1) throw new Error("Invalid recording page.");
+  if (!page.events.length) return;
+  const day: unknown = { type, date: page.events[0]?.id?.slice(0, 10), events: page.events };
+  assertArchiveDay(day);
+  return day.events[0];
+}
+
 export async function fetchArchiveCatalog(type: RecordingType): Promise<ArchiveCatalog> {
   // A refresh also starts day checks in parallel. Don't send the previous
   // catalog's hint for those reads or persist a server-local token on disk.

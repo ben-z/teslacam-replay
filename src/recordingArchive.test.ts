@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchArchiveCatalog, fetchArchiveDay, fetchArchivePreview } from "./api";
+import type { DashcamEvent } from "./types";
+import { fetchArchiveCatalog, fetchArchiveDay, fetchNewestEvent, fetchArchivePreview } from "./api";
 import { archiveDayKey, RECORDING_TYPES, type ArchiveCatalog, type ArchiveDay, type RecordingType, type SavedArchive } from "./archive";
 import { archiveEvents, catalogKey, RecordingArchive } from "./recordingArchive";
 import { readRecordingCache, writeArchiveCatalog, writeArchiveDay } from "./recordingCache";
 
-vi.mock("./api", () => ({ fetchArchiveCatalog: vi.fn(), fetchArchivePreview: vi.fn().mockResolvedValue({ catalogs: [], days: [] }), fetchArchiveDay: vi.fn() }));
+vi.mock("./api", () => ({ fetchArchiveCatalog: vi.fn(), fetchNewestEvent: vi.fn().mockResolvedValue(undefined), fetchArchivePreview: vi.fn().mockResolvedValue({ catalogs: [], days: [] }), fetchArchiveDay: vi.fn() }));
 vi.mock("./recordingCache", () => ({ readRecordingCache: vi.fn(), writeArchiveCatalog: vi.fn(), writeArchiveDay: vi.fn() }));
 
 const type = "RecentClips";
@@ -40,6 +41,7 @@ function useSavedArchive() {
 }
 
 beforeEach(() => {
+  vi.mocked(fetchNewestEvent).mockReset().mockResolvedValue(undefined);
   vi.mocked(fetchArchivePreview).mockReset().mockResolvedValue({ catalogs: [], days: [] });
   vi.mocked(readRecordingCache).mockReset().mockResolvedValue({ catalogs: [], days: [] });
   vi.mocked(writeArchiveCatalog).mockReset().mockResolvedValue();
@@ -49,6 +51,70 @@ beforeEach(() => {
 });
 
 describe("independent archive resources", () => {
+  it("opens an early folder before discovery ends and always gives the complete day priority", async () => {
+    const key = { ...head, type: "SavedClips" } as const;
+    const first = day(key.type, key.date, "Early").events[0];
+    const pending = deferred<ArchiveCatalog>();
+    vi.mocked(fetchArchiveCatalog).mockImplementation(async (type) => type === key.type ? pending.promise : { type, dates: [] });
+    vi.mocked(fetchNewestEvent).mockResolvedValue(first);
+    const archive = new RecordingArchive();
+    const starting = archive.start();
+    await vi.waitFor(() => expect(archive.readyRecording(key.type, first.id)).toBe(first));
+    expect(archiveEvents(archive.getSnapshot())).toEqual([first]);
+    expect(archive.getSnapshot().days).toEqual({});
+    expect(fetchNewestEvent).toHaveBeenCalledWith(key.type);
+    expect(fetchNewestEvent).not.toHaveBeenCalledWith("RecentClips");
+    expect(writeArchiveDay).not.toHaveBeenCalled();
+    pending.resolve({ type: key.type, dates });
+    await starting;
+    expect(archive.readyRecording(key.type, first.id)?.city).toBe("Live recording");
+    expect(archiveEvents(archive.getSnapshot())).toHaveLength(1);
+    expect(writeArchiveDay).toHaveBeenCalledExactlyOnceWith(day(key.type, key.date, "Live recording"));
+  });
+
+  it.each([true, false])("ignores late startup reads when the day was loaded or deleted (removed=%s)", async (removed) => {
+    const type = "SentryClips";
+    const folder = deferred<DashcamEvent>();
+    const pending = deferred<ArchiveCatalog>();
+    vi.mocked(fetchArchiveCatalog).mockImplementation(async (source) => source === type ? pending.promise : { type: source, dates: [] });
+    vi.mocked(fetchNewestEvent).mockImplementation(async (source) => source === type ? folder.promise : undefined);
+    const archive = new RecordingArchive();
+    const starting = archive.start();
+    await vi.waitFor(() => expect(fetchNewestEvent).toHaveBeenCalledWith(type));
+    pending.resolve({ type, dates: removed ? [] : dates });
+    await starting;
+    folder.resolve(day(type, head.date, "Stale").events[0]);
+    await folder.promise;
+    await Promise.resolve();
+    expect(archiveEvents(archive.getSnapshot()).map((event) => event.city)).toEqual(removed ? [] : ["Live recording"]);
+  });
+
+  it("can show a server preview before a slow database opens without saving or requesting it twice", async () => {
+    vi.useFakeTimers();
+    try {
+      const disk = deferred<SavedArchive>();
+      vi.mocked(readRecordingCache).mockReturnValue(disk.promise);
+      const catalog = deferred<ArchiveCatalog>();
+      vi.mocked(fetchArchiveCatalog).mockImplementation(async (source) => source === type ? catalog.promise : { type: source, dates: [] });
+      const preview = day(type, head.date, "Server preview");
+      vi.mocked(fetchArchivePreview).mockResolvedValue({ catalogs: [{ type, dates }], days: [preview] });
+      const archive = new RecordingArchive();
+      const start = archive.start();
+      expect(fetchArchivePreview).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(archive.getSnapshot().restored).toBe(false);
+      expect(archiveEvents(archive.getSnapshot())[0].city).toBe("Server preview");
+      expect(writeArchiveDay).not.toHaveBeenCalled();
+      disk.resolve(savedArchive());
+      catalog.resolve({ type, dates });
+      await start;
+      expect(fetchArchivePreview).toHaveBeenCalledTimes(1);
+      expect(archiveEvents(archive.getSnapshot()).map((event) => event.city)).toEqual(["Live recording", "Saved history"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows a server preview while catalogs load and only saves it after verification", async () => {
     const preview = day(type, head.date, "Preview");
     preview.etag = 'W/"archive-1-' + "a".repeat(43) + '"';
@@ -108,6 +174,7 @@ describe("independent archive resources", () => {
     const start = archive.start();
     await vi.waitFor(() => expect(archive.getSnapshot().restored).toBe(true));
     expect(archiveEvents(archive.getSnapshot()).map((event) => event.city)).toEqual(["Saved head", "Saved history"]);
+    expect(fetchNewestEvent).not.toHaveBeenCalled();
     expect(fetchArchivePreview).not.toHaveBeenCalled();
     expect(archive.getSnapshot().pending.has(catalogKey(type))).toBe(true);
     expect(fetchArchiveDay).not.toHaveBeenCalled();

@@ -89,7 +89,9 @@ try {
   assert.equal(previews, 1);
   assert.equal(lists + reads + wholeMovies, 0);
   console.log("Fresh browser, existing server index, live catalogs held: " + previewMs + " ms");
-  // Subsequent visits should only use IndexedDB while catalogs are held.
+  // Also hold the fallback so a slow IndexedDB open cannot inadvertently
+  // turn the restore measurement into a server preview measurement.
+  await page.route(origin + "/api/archive", () => {});
   await page.evaluate(async () => {
     const db = await new Promise((resolve, reject) => {
       const request = indexedDB.open("teslacam-replay-recordings", 2);
@@ -126,6 +128,7 @@ try {
   });
   const runs = [];
   for (let run = 1; run <= 3; run++) {
+    const before = previews;
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => performance.getEntriesByName("full-history").length);
     runs.push(await page.evaluate(async (run) => {
@@ -138,8 +141,10 @@ try {
       return { run, firstCardMs, restoreMs, timelineMs: Math.round(performance.now() - started) };
     }, run));
     assert.equal(await page.locator(".timeline-day").count(), 7);
+    const { firstCardMs } = runs.at(-1);
+    assert(previews - before <= 1, "Never request multiple previews on a visit");
+    if (firstCardMs < 100) assert.equal(previews, before, "Fast local history should skip the server preview");
   }
-  assert.equal(previews, 1, "Existing browser history should skip the server preview");
   console.log("Chromium restore of 120 days and 144,000 clips, with live catalogs held");
   console.table(runs);
 } finally {

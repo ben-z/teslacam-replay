@@ -1,4 +1,4 @@
-import { fetchArchiveCatalog, fetchArchiveDay, fetchArchivePreview } from "./api";
+import { fetchArchiveCatalog, fetchArchiveDay, fetchArchivePreview, fetchNewestEvent } from "./api";
 import { archiveDayKey, RECORDING_TYPES, type ArchiveCatalogs, type ArchiveDay, type ArchiveDays, type ArchiveDayKey, type RecordingType, type SavedArchive } from "./archive";
 import { readRecordingCache, writeArchiveCatalog, writeArchiveDay } from "./recordingCache";
 import { replaceEventSnapshot } from "./events";
@@ -28,7 +28,7 @@ export class RecordingArchive {
   };
   private readonly listeners = new Set<() => void>();
   private readonly requests = new Map<string, Promise<void>>();
-  private readonly previews = new WeakSet<ArchiveDay>();
+  private readonly previews = new WeakSet<ArchiveDay | DashcamEvent>();
   private started: Promise<void> | undefined;
 
   getSnapshot = (): ArchiveState => this.state;
@@ -59,17 +59,30 @@ export class RecordingArchive {
       const id = archiveDayKey(day);
       if (allowed.has(id)) days[id] ??= day;
     }
-    this.update({ catalogs, days });
+    const details = this.state.details.filter((event) => !this.previews.has(event) ||
+      !days[event.type + "/" + event.id.slice(0, 10)]);
+    this.update({ catalogs, days, details });
   };
 
   private async restoreSaved(): Promise<void> {
+    // Give local history a head start. Opening IndexedDB in a new profile
+    // can take hundreds of milliseconds or block behind another tab.
+    let checked = false;
+    const previewIfEmpty = () => {
+      if (checked || Object.keys(this.state.days).length || !this.state.pending.size) return;
+      checked = true;
+      void this.restorePreview();
+    };
+    const fallback = setTimeout(previewIfEmpty, 100);
     try {
       this.mergeSaved(await readRecordingCache(this.mergeSaved));
     } catch (error) {
       this.update({ cacheError: `Could not restore saved recordings: ${error instanceof Error ? error.message : String(error)}` });
+    } finally {
+      clearTimeout(fallback);
     }
     this.update({ restored: true });
-    if (!Object.keys(this.state.days).length && this.state.pending.size) void this.restorePreview();
+    previewIfEmpty();
   }
 
   // A fresh profile has no IndexedDB snapshot. A warm server may already
@@ -77,12 +90,43 @@ export class RecordingArchive {
   private async restorePreview(): Promise<void> {
     try {
       const saved = await fetchArchivePreview();
-      if (!saved.days.length || !this.state.pending.size) return;
+      if (!this.state.pending.size) return;
+      if (!saved.days.length) {
+        // A cold server has no days either. One folder can be opened
+        // while Drive is still paging through the complete date lists.
+        if (!Object.keys(this.state.days).length && !this.state.details.length) {
+          for (const type of ["SavedClips", "SentryClips"] as const) {
+            if (this.state.pending.has(catalogKey(type))) void this.restoreNewestEvent(type);
+          }
+        }
+        return;
+      }
       for (const day of saved.days) this.previews.add(day);
       this.mergeSaved(saved);
     } catch {
       // Older servers may not offer a preview. The live reads own errors.
     }
+  }
+
+  private async restoreNewestEvent(type: "SavedClips" | "SentryClips") {
+    const event = await fetchNewestEvent(type).catch(() => undefined);
+    if (!event?.clips.length) return;
+    const date = event.id.slice(0, 10);
+    const catalog = this.state.catalogs[type];
+    if (catalog && catalog.dates[0] !== date) return;
+    if (this.state.days[type + "/" + date] || this.state.details.some((entry) => entry.type === type)) return;
+    this.previews.add(event);
+    this.rememberRecording(event);
+  }
+
+  /** Playback can use any complete recording already shown on a card.
+   * Limit the lookup to that folder date, even on a multi-year archive. */
+  readyRecording(type: RecordingType, id: string) {
+    const date = id.slice(0, 10);
+    const day = this.state.days[type + "/" + date];
+    const details = this.state.details.filter((event) => event.type === type && event.id.slice(0, 10) === date);
+    const events = day ? details.reduce(replaceEventSnapshot, day.events) : details.filter((event) => this.previews.has(event));
+    return events.find((event) => event.id === id);
   }
 
   private async restore(): Promise<void> {
@@ -136,8 +180,9 @@ export class RecordingArchive {
     const catalog = await fetchArchiveCatalog(type);
     const dates = new Set(catalog.dates);
     const removedDays = Object.values(this.state.days).filter((day) => day.type === type && !dates.has(day.date));
-    const removedDetails = this.state.details.filter((event) => event.type === type
-      && !dates.has(event.id.slice(0, 10)) && detailsAtStart.includes(event));
+    const removedDetails = this.state.details.filter((event) => event.type === type &&
+      (this.previews.has(event) ? event.id.slice(0, 10) !== catalog.dates[0]
+        : !dates.has(event.id.slice(0, 10)) && detailsAtStart.includes(event)));
     const days = removedDays.length ? { ...this.state.days } : this.state.days;
     for (const day of removedDays) delete days[archiveDayKey(day)];
     this.update({
@@ -160,7 +205,7 @@ export class RecordingArchive {
       // A catalog refresh can remove this day while its scan is running.
       if (!this.state.catalogs[key.type]?.dates.includes(key.date)) return;
       const details = this.state.details.filter((event) => event.type !== key.type || event.id.slice(0, 10) !== key.date
-        || !detailsAtStart.includes(event));
+        || (!this.previews.has(event) && !detailsAtStart.includes(event)));
       if (existing === day) {
         // A validated server preview has never been saved on this device.
         if (this.previews.delete(day)) this.persist(writeArchiveDay(day));

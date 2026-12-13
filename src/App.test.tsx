@@ -36,7 +36,7 @@ vi.mock("./recordingCache", () => ({
 
 vi.mock("./api", () => ({
   fetchEvent: vi.fn(),
-  fetchArchiveCatalog: vi.fn(), fetchArchivePreview: vi.fn().mockResolvedValue({ catalogs: [], days: [] }),
+  fetchArchiveCatalog: vi.fn(), fetchNewestEvent: vi.fn().mockResolvedValue(undefined), fetchArchivePreview: vi.fn().mockResolvedValue({ catalogs: [], days: [] }),
   fetchArchiveDay: vi.fn(),
 }));
 vi.mock("./components/EventBrowser", () => ({

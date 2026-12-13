@@ -20,7 +20,7 @@ generates one H.264/AAC movie, varies the MP4 creation times, and simulates
 - **New viewer, warm server.** Hold live catalogs and check that the first
   card appears from the server index without a Drive read.
 - **Returning viewer.** Populate IndexedDB with 120 days, 4,800 recordings
-  and 144,000 clips. Hold network catalogs to isolate local restore. Measure
+  and 144,000 clips. Hold network catalogs and previews to isolate local restore. Measure
   the first actionable card in the DOM, all loaded recordings and two
   animation frames after switching to Timeline in a 390 × 844 viewport.
 
@@ -43,14 +43,25 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
 | Lazy player JavaScript, gzip | 174.5 kB | 121.7 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 79.5 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 79.6 kB |
 
-The library total includes a 6.1 kB startup module. It starts IndexedDB
+The library total includes a 6.3 kB startup module. It starts IndexedDB
 and catalog requests during the main bundle download. The main entry
 imports that same module URL and reuses its archive. Keep the two module
 scripts in order. WebKit can defer an async startup module until after
 the larger script. A direct recording link skips those archive requests.
 The browser test holds the main bundle to verify this behavior.
+
+If local history is empty or takes longer than 100 ms to show a day, the
+browser asks for an in-memory server preview. A cold browser and server can
+otherwise spend seconds listing folders before checking a single recording.
+When the server also lacks a snapshot and the catalogs are still pending,
+the browser requests up to one newest Saved folder and one Sentry folder.
+This can add a short listing per source. The browser can play these folders
+immediately and still checks the complete days. Only full days are saved.
+The Recent archive always requires a complete day to group recordings.
+The browser test holds all date lists through playback of the first folder
+and checks that reading its full day reuses the camera clocks.
 
 The original server comparison used six synthetic cameras with the same
 duration and header layout across the day. Different MP4 layouts may require
@@ -86,8 +97,8 @@ network, device, cache ages and recording mix.
    recovery of a failed camera. Repeat in WebKit and Firefox using the
    [browser test instructions](../README.md#verification) when changing the
    synchronization loop. Some decoders stall on every playback rate change.
-   When multiple angles run out of data or dropped frames cause drift at
-   high speed, Grid can hold for up to 1.5 seconds to refill buffers. It
+   When multiple angles run out of data or repeated frame drops cause drift
+   at high speed, Grid can hold for up to 1.5 seconds to refill buffers. It
    reports the temporary 1× rate and retries after eight seconds without
    further pressure. Pause, Focus and speed changes cancel recovery.
 4. Monitor writable cache space. At most eight FFmpeg conversions and two
@@ -137,7 +148,9 @@ Server and sidecar caches may already be warm.
   drift of 150 ms or more, or less than 2.5 seconds of media progress in
   the five-second sample fails the check.
 - **Network** rows describe the first resource of each kind and the count,
-  failures and longest duration across the group. Times are in milliseconds.
+  failures and longest duration across the group. The SavedFirst and
+  SentryFirst rows measure the optional early folders. Start times are
+  relative to navigation. Times are in milliseconds.
   A cached hit can have a zero transfer size. A validated day has HTTP 304.
 - **Server-Timing** reports application time until headers and the union of
   active Drive proxy reads. It separates path resolution, listing pages,

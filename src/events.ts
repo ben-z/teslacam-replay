@@ -68,7 +68,14 @@ function mergeRecentCameras(existing: DashcamEvent, incoming: DashcamEvent): Das
   };
 }
 
-/** State retains load order; views choose their chronological presentation. */
+function replaceFolder(events: DashcamEvent[], event: DashcamEvent) {
+  const index = events.findIndex((previous) => previous.type === event.type && previous.id === event.id);
+  if (index < 0) events.push(event);
+  else events[index] = event;
+}
+
+/** Combine partial listing pages only. The day-based viewer uses complete
+ * snapshots and never imports the camera union into its startup bundle. */
 export function mergeEvents(existing: DashcamEvent[], incoming: DashcamEvent[]): DashcamEvent[] {
   let events = [...existing];
   for (const event of incoming) {
@@ -78,16 +85,18 @@ export function mergeEvents(existing: DashcamEvent[], incoming: DashcamEvent[]):
       events = result.events.map((entry) => entry === result.merged ? { ...entry, id: event.id } : entry);
       continue;
     }
-    const index = events.findIndex((previous) => previous.type === event.type && previous.id === event.id);
-    if (index < 0) events.push(event);
-    else events[index] = event;
+    replaceFolder(events, event);
   }
   return events;
 }
 
 /** A refreshed recording replaces its loaded scope, including removed cameras. */
 export function replaceEventSnapshot(existing: DashcamEvent[], incoming: DashcamEvent): DashcamEvent[] {
-  if (incoming.type !== "RecentClips") return mergeEvents(existing, [incoming]);
+  if (incoming.type !== "RecentClips") {
+    const events = [...existing];
+    replaceFolder(events, incoming);
+    return events;
+  }
   const result = mergeRecentFragments(existing, incoming, (first, snapshot) => ({ ...snapshot, id: first.id }));
   return result.events.map((entry) => entry === result.merged ? { ...entry, id: incoming.id } : entry);
 }
