@@ -1,4 +1,4 @@
-import Hls, { type FragBufferedData } from "hls.js/light";
+import type { default as Hls, FragBufferedData } from "hls.js/light";
 import { bufferedAhead, cameraSeekTime, SYNC_THRESHOLD } from "./cameraSync";
 import { openingRequest } from "./openingChunk";
 import type { CameraAngle } from "./types";
@@ -33,6 +33,8 @@ export class CameraStreams {
   private readonly active = new Map<CameraAngle, Stream>();
   private pendingStart?: () => void;
 
+  constructor(private readonly engine?: typeof Hls) {}
+
   get(camera: CameraAngle) {
     return this.active.get(camera);
   }
@@ -49,6 +51,7 @@ export class CameraStreams {
   // is still downloading one. Give that bandwidth back when any camera
   // is low. A positive target always lets an empty camera fetch more.
   balanceBuffers = () => {
+    if (!this.engine) return;
     let least = Infinity;
     if (this.active.size > 1) {
       for (const { hls, video } of this.active.values()) {
@@ -62,7 +65,7 @@ export class CameraStreams {
       // Converted fragments are small. As soon as everyone has a second
       // of data, let the encoders work ahead independently.
       const catchingUp = least < (preview ? 1 : 2);
-      hls.config.maxBufferSize = catchingUp || preview ? 0 : Hls.DefaultConfig.maxBufferSize;
+      hls.config.maxBufferSize = catchingUp || preview ? 0 : this.engine.DefaultConfig.maxBufferSize;
       hls.config.maxBufferLength = catchingUp ? least + GRID_HEADROOM_SECONDS : preview ? PREVIEW_SECONDS : BUFFER_SECONDS;
     }
   };
@@ -109,7 +112,8 @@ export class CameraStreams {
     this.release(camera);
     const stream: Stream = { ...source, url: new URL(source.url, location.href).href, video };
     this.active.set(camera, stream);
-    if (Hls.isSupported()) {
+    const Hls = this.engine;
+    if (Hls?.isSupported()) {
       const hls = new Hls({
         startPosition: source.startPosition,
         fetchSetup: openingRequest,
@@ -218,12 +222,12 @@ export class CameraStreams {
     const playable = () => {
       if (this.get(camera) === stream && video.readyState >= 3 && this.ready(camera)) notify();
     };
-    hls?.on(Hls.Events.FRAG_BUFFERED, buffered);
+    if (this.engine) hls?.on(this.engine.Events.FRAG_BUFFERED, buffered);
     // With progressive delivery, playback can start before the full
     // fragment arrives. Accept the first matching signal only.
     video.addEventListener("canplay", playable);
     return () => {
-      hls?.off(Hls.Events.FRAG_BUFFERED, buffered);
+      if (this.engine) hls?.off(this.engine.Events.FRAG_BUFFERED, buffered);
       video.removeEventListener("canplay", playable);
     };
   }

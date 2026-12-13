@@ -16,13 +16,12 @@ function preloadPlayer() {
   }
 }
 
-type OpenRecording = {
+type OpenRecording = Awaited<ReturnType<typeof loadPlayer>> & {
   event: DashcamEvent;
   sourceDay?: ArchiveDay;
   initialTime: number;
   cardImage?: WeakRef<HTMLImageElement>;
   refreshing?: boolean;
-  Player: typeof import("./components/Player").Player;
 };
 
 type Refresh = { current: OpenRecording; position: () => number; reload: boolean };
@@ -118,7 +117,7 @@ export function App({ library }: { library?: RecordingArchive }) {
           if (current() && result) prepareOpeningChunk(result.event);
         }).catch(() => { /* Playback can always start from the playlist. */ });
       }
-      const [result, { Player }] = await Promise.all([recording, active?.current ?? loadPlayer()]);
+      const [result, { Player, engine }] = await Promise.all([recording, active?.current ?? loadPlayer()]);
       if (!result || request !== routeRequest.current) return;
       const { event: canonical, fetched, sourceDay } = result;
       // Keep the decoded frame, camera selections and buffers when Drive
@@ -138,7 +137,7 @@ export function App({ library }: { library?: RecordingArchive }) {
       // the detached thumbnail by hours, so let the browser reclaim it.
       const cardImage = image && canonical === route && !initialTime && typeof WeakRef === "function"
         ? new WeakRef(image) : undefined;
-      setOpened({ event: canonical, initialTime, Player, sourceDay, cardImage });
+      setOpened({ event: canonical, initialTime, Player, engine, sourceDay, cardImage });
     } catch (error) {
       if (request === routeRequest.current) {
         if (active) setOpened({ ...active.current, refreshing: false });
@@ -248,6 +247,7 @@ export function App({ library }: { library?: RecordingArchive }) {
           <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
             <opened.Player
               event={opened.event}
+              engine={opened.engine}
               archiveNotice={archiveNotice}
               initialTime={opened.initialTime}
               cardImage={opened.cardImage}

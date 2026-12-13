@@ -10,7 +10,17 @@ const startup = resolve("src/startup.ts");
 
 export default defineConfig({
   build: {
-    rollupOptions: { input: { index: resolve("index.html"), startup } },
+    rollupOptions: {
+      input: { index: resolve("index.html"), startup },
+      output: {
+        // A UI change should not invalidate the framework or video engine
+        // in a returning viewer's immutable asset cache.
+        manualChunks(id) {
+          if (id.includes("/node_modules/hls.js/")) return "hls";
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";
+        },
+      },
+    },
   },
   plugins: [react(), {
     name: "start-archive-during-download",

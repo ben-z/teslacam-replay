@@ -6,7 +6,17 @@ interface Entry {
   captureTimeMs?: number;
 }
 
-export const loadPlayer = () => import("./components/Player");
+export async function loadPlayer() {
+  // Request the controls and engine together. Browsers with only native
+  // HLS cannot use the engine. Include the prefixed and managed variants
+  // recognized by HLS.js and let it check actual codec support.
+  const mediaSource = "MediaSource" in globalThis || "WebKitMediaSource" in globalThis || "ManagedMediaSource" in globalThis;
+  const [{ Player }, engine] = await Promise.all([
+    import("./components/Player"),
+    mediaSource ? import("hls.js/light") : undefined,
+  ]);
+  return { Player, engine: engine?.default };
+}
 
 const hashFor = (route: RecordingRoute) => `#/event/${route.type}/${route.id}`;
 

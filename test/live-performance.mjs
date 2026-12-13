@@ -72,6 +72,8 @@ function resources(mediaOnly) {
       : /^\/assets\/index-.*\.js$/.test(path) ? "LibraryJS"
       : /^\/assets\/startup-.*\.js$/.test(path) ? "StartupJS"
       : /^\/assets\/Player-.*\.js$/.test(path) ? "PlayerJS"
+      : /^\/assets\/react-.*\.js$/.test(path) ? "ReactJS"
+      : /^\/assets\/hls-.*\.js$/.test(path) ? "HlsJS"
       : /^\/assets\/Icon-.*\.js$/.test(path) ? "SharedJS"
       : /^\/assets\/index-.*\.css$/.test(path) ? "LibraryCSS"
       : path.endsWith("/stream.m3u8") ? "Manifest" : path.endsWith(".ts") ? "Chunk" : null;

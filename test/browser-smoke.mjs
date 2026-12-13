@@ -75,12 +75,17 @@ try {
   try {
     await card.first().waitFor();
     assert(!requests.some((path) => path.startsWith("/api/archive/SavedClips/")));
+    const usesEngine = await page.evaluate(() =>
+      "MediaSource" in window || "ManagedMediaSource" in window || "WebKitMediaSource" in window);
+    const engines = () => requests.filter((path) => /^\/assets\/hls-.*\.js$/.test(path));
+    assert.equal(engines().length, 0, "The library should not request a video engine");
     const prepared = page.waitForResponse("**/assets/Player-*.js");
     await button("Saved").click();
     assert.ok((await prepared).ok());
     assert(!requests.some((path) => path.startsWith("/api/hls/")), "Filtering should prepare only the player code");
     await card.first().click();
     await page.waitForFunction(() => document.querySelector("video")?.readyState >= 3);
+    assert.equal(engines().length, Number(usesEngine), "Share the engine download across preparation and playback");
     assert(!requests.some((path) => /^\/api\/events\/[^/]+\/[^/]+$/.test(path)), "A single complete folder should play immediately");
     await button("Back to browse").click();
     await card.first().waitFor();
