@@ -189,7 +189,7 @@ async function summarize(page, prefix, mediaOnly) {
 // Distinguish data starvation from an overloaded decoder or repeated
 // synchronization seeks. Record only aggregates across the grid, including
 // time spent out of sync after the first alignment.
-async function measureGrid({ gridAt, rate, duration = 5000 }) {
+async function measureGrid({ gridAt, rate, duration = 5000, extend = false }) {
   const start = performance.now();
   const angles = [...document.querySelectorAll(".player-focus-cell")].map((node) => node.parentElement.querySelector("video"));
   if (!angles.length) throw new Error();
@@ -206,6 +206,11 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
   const small = () => Number(quality?.dataset.preview === "true");
   const smallStart = small();
   const initial = position();
+  // A growing playlist can initially list just a few fragments. Keep
+  // measuring from Play while it fills in. Require a spare second on
+  // every camera and anchor the check to the original playback position.
+  const ends = extend ? angles.map((video) => video.currentTime + rate * 12 + 1) : null;
+  let confirmedAt = -1;
   const initialBuffer = Math.min(...angles.map(buffer));
   // Auto can replace a media source mid-sample and reset decoder counters.
   const previous = angles.map((video) => video.getVideoPlaybackQuality());
@@ -231,6 +236,10 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
   }
   while (performance.now() - start < duration) {
     const elapsed = performance.now() - start;
+    if (ends && confirmedAt < 0 && angles.every((video, i) => Number.isFinite(video.duration) && video.duration > ends[i])) {
+      duration = 12_000;
+      confirmedAt = elapsed;
+    }
     if (!switchedAt && small() !== smallStart) switchedAt = elapsed;
     countFrames();
     const times = angles.map((v) => v.currentTime);
@@ -284,7 +293,8 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
   const progress = (position() - initial) * 1000;
   const rateMet = Number(!limited && progress >= 0.9 * rate * elapsed);
   return {
-    elapsed, aligned, waiting, driftMedian: median(samples), driftMax: samples.at(-1),
+    duration, elapsed, ...(extend ? { confirmedAt } : {}),
+    aligned, waiting, driftMedian: median(samples), driftMax: samples.at(-1),
     failed: document.querySelectorAll(".player-video-error").length,
     cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls, limited, holding, filling,
     initialBuffer, bufferMedian: median(buffers), low, progress, rateMet,
@@ -310,16 +320,16 @@ async function measureGrid({ gridAt, rate, duration = 5000 }) {
   };
 }
 
-function validGrid(result, cameras = result.cameras, duration = 5000) {
+function validGrid(result, cameras = result.cameras) {
   return result.cameras === cameras && result.aligned && !result.failed && !result.failures &&
-    result.driftMedian < 150 && result.progress >= duration / 2;
+    result.driftMedian < 150 && result.progress >= result.duration / 2;
 }
 
 async function enoughFootage(page, rate, duration) {
   return page.evaluate((seconds) => [...document.querySelectorAll(".player-focus-cell")]
     .every((node) => {
       const video = node.parentElement.querySelector("video");
-      return video.duration - video.currentTime > seconds;
+      return Number.isFinite(video.duration) && video.duration - video.currentTime > seconds;
     }), rate * duration / 1000 + 1);
 }
 
@@ -443,10 +453,9 @@ async function play(page, prefix, rate, mode = "standard", trial = "visit") {
     const ready = await now();
     await page.getByLabel("Playback speed").selectOption(String(rate));
     await button("Play").click();
-    const duration = (later || compare) && await enoughFootage(page, rate, 12_000) ? 12_000 : 5_000;
-    const result = await page.evaluate(measureGrid, { gridAt, rate, duration });
+    const result = await page.evaluate(measureGrid, { gridAt, rate, extend: later || compare });
     report(stage, { rate, ready: ready - gridAt, ...result });
-    if (!validGrid(result, result.cameras, duration)) failed = true;
+    if (!validGrid(result)) failed = true;
     if ((preview || result.smallEnd) && result.previewChunks < result.cameras) failed = true;
     if (mode === "standard" && result.previewChunks) failed = true;
     let switched = false;
@@ -463,7 +472,7 @@ async function play(page, prefix, rate, mode = "standard", trial = "visit") {
         if (await enoughFootage(page, rate, duration)) {
           const sustained = await page.evaluate(measureGrid, { gridAt: await now(), rate, duration });
           report(stage, { rate, ...sustained });
-          if (!validGrid(sustained, result.cameras, duration)) failed = true;
+          if (!validGrid(sustained, result.cameras)) failed = true;
         } else report(stage, { skipped: 1 });
       }
     }

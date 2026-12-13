@@ -138,6 +138,10 @@ export class CameraSync {
       }
       this.recoverAt = now + RECOVERY_MS;
       this.rate = 1;
+      // A refill cannot resolve sustained frame loss and drift. At
+      // higher speeds this already rules out an early retry at full
+      // resolution. At normal speed, keep correcting individual angles.
+      if (requested > 1 && overloaded) return "overloaded";
     } else if (now >= this.recoverAt || (elapsed <= RETRY_WINDOW_MS && complete && !dropping
       && spread <= SYNC_THRESHOLD && bufferedGroup(videos, 2.5))) {
       // A burst arriving just after a hold can refill the entire grid

@@ -363,7 +363,8 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
         (sync.holding || (!video.paused && video.readyState >= 2))));
     const previous = sync.rate;
     const holding = sync.holding;
-    sync.pace(videos, playbackRate, now, playable.length);
+    const pressure = sync.pace(videos, playbackRate, now, playable.length);
+    if (pressure === "overloaded" && !errors.size && !document.hidden) startSmall();
     if (previous !== sync.rate || holding !== sync.holding) {
       setRecovery(sync.holding ? "buffering" : sync.rate !== playbackRate ? "limited" : null);
     }
@@ -400,7 +401,7 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
     if (nextStart !== null && boundary !== null && live.current.displayTime >= boundary) {
       advanceSegmentRef.current();
     }
-  }, [advanceIfEnded, samplePlayback, playCamera, sync, playbackRate, streams]);
+  }, [advanceIfEnded, samplePlayback, playCamera, sync, playbackRate, streams, startSmall]);
 
   useEffect(() => {
     if (!isPlaying || segmentLoading) return;
