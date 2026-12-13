@@ -109,11 +109,20 @@ try {
   await search.fill("saved by honk");
   const manifest = page.waitForResponse((response) =>
     new URL(response.url()).pathname.endsWith("/stream.m3u8") && response.status() === 200);
+  const opening = page.waitForResponse((response) =>
+    new URL(response.url()).pathname.endsWith("_000.ts") && response.status() === 200);
   await card.click();
-  assert.match((await manifest).headers()["server-timing"], /movie;dur=[\d.]+;desc="count=[1-9]/);
+  // Either the playlist or the early fragment owns the shared movie read.
+  const [playlist, fragment] = await Promise.all([manifest, opening]);
+  const reads = [playlist, fragment].filter((response) =>
+    /movie;dur=[\d.]+;desc="count=[1-9]/.test(response.headers()["server-timing"]));
+  assert.equal(reads.length, 1, "The first fragment and playlist should share one conversion");
   const front = page.locator('video[aria-label="Front camera"]');
   await page.waitForFunction(() => document.querySelector("video")?.readyState >= 3);
   assert(!requests.some((path) => /^\/api\/events\/[^/]+\/[^/]+$/.test(path)), "Opening a complete day should not scan it again");
+  const openingTransfers = await page.evaluate((url) =>
+    performance.getEntriesByName(url).filter((resource) => resource.transferSize > 0).length, fragment.url());
+  assert(openingTransfers <= 1, "Do not download the opening fragment twice");
   await accessibility("Player");
   const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   const timelinePosition = page.getByRole("slider", { name: "Recording position" });

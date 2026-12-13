@@ -15,6 +15,8 @@ vi.mock("@hono/node-server", () => ({ serve }));
 vi.mock("./sei.js", () => ({ extractTelemetryFromBuffer }));
 vi.mock("./hls.js", () => ({
   ensureHlsSegments,
+  get hlsProfile() { return process.env.HLS_BITRATE || "copy"; },
+  openingChunk: () => process.env.HLS_BITRATE ? "chunk_abcdef0123456789_000.ts" : "chunk_0123456789abcdef_000.ts",
   touchHlsCache: vi.fn(),
   hlsManifestPath: () => path.join(testDirectory, "stream.m3u8"),
   hlsCacheDir: () => testDirectory,
@@ -132,6 +134,7 @@ beforeEach(async () => {
   vi.stubEnv("APP_ORIGIN", undefined);
   vi.stubEnv("CLOCK_HANDOFF_ORIGIN", undefined);
   vi.stubEnv("GDRIVE_EVENT_ORDER_BY", undefined);
+  vi.stubEnv("HLS_BITRATE", "");
   for (const name of ["GDRIVE_USER", "GDRIVE_PASS", "BASIC_AUTH_USER", "BASIC_AUTH_PASSWORD", "SERVE_FRONTEND"]) {
     vi.stubEnv(name, "");
   }
@@ -234,6 +237,28 @@ describe("conditional archive days", () => {
     expect((await request(base)).headers.get("ETag")).toBe(revision);
     second.md5Checksum = "replaced";
     expect((await request(base + "/listing?order=recent")).headers.get("ETag")).not.toBe(revision);
+  });
+
+  it("refreshes cached fragment names across encoding profiles without changing the recording identity", async () => {
+    const folder = "RecentClips/" + date;
+    provider.add(folder, true);
+    provider.add(folder + "/" + id + "-front.mp4");
+    await start();
+    const path = "/api/archive/" + folder;
+    const first = await request(path);
+    const tag = first.headers.get("ETag")!;
+    expect(tag).toBeTruthy();
+    const original = (await first.json()).events[0];
+    vi.resetModules();
+    serve.mockClear();
+    vi.stubEnv("HLS_BITRATE", "4M");
+    await start();
+    const recheck = await request(path, { headers: { "If-None-Match": tag } });
+    expect(recheck.status).toBe(200);
+    expect(recheck.headers.get("ETag")).not.toBe(tag);
+    const updated = (await recheck.json()).events[0];
+    expect(updated.revision).toBe(original.revision);
+    expect(updated.openingChunk).not.toBe(original.openingChunk);
   });
 
   it("checks the new Drive listing and carries over only unchanged clocks across a rollout", async () => {
@@ -506,6 +531,7 @@ describe("conditional archive days", () => {
     const original = day.events[0];
     const refresh = async () => (await request("/api/events/RecentClips/" + id + "?refresh=1")).json();
     expect(original.revision).toMatch(/^[\w-]{43}$/);
+    expect(original.openingChunk).toBe("chunk_0123456789abcdef_000.ts");
     provider.children.get(provider.entries.get(folder)!.id)!.reverse();
     expect(await refresh()).toEqual(original);
     rear.md5Checksum = "b".repeat(32);
@@ -515,7 +541,9 @@ describe("conditional archive days", () => {
     expect(JSON.stringify(changed)).not.toContain(rear.md5Checksum);
     delete rear.modifiedTime;
     delete rear.md5Checksum;
-    expect((await refresh()).revision).toBeUndefined();
+    const unverifiable = await refresh();
+    expect(unverifiable.revision).toBeUndefined();
+    expect(unverifiable.openingChunk).toBeUndefined();
   });
 
   it("checks changed Recent clocks while later pages load and reuses verified clocks without disk reads", async () => {

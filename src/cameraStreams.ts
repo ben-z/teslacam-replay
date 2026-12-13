@@ -1,5 +1,6 @@
 import Hls, { type FragBufferedData } from "hls.js/light";
 import { bufferedAhead, cameraSeekTime, SYNC_THRESHOLD } from "./cameraSync";
+import { openingRequest } from "./openingChunk";
 import type { CameraAngle } from "./types";
 
 // A cold manifest may wait for server-side segmentation.
@@ -111,6 +112,7 @@ export class CameraStreams {
     if (Hls.isSupported()) {
       const hls = new Hls({
         startPosition: source.startPosition,
+        fetchSetup: openingRequest,
         progressive: source.focused && source.startPosition === 0,
         maxBufferLength: source.preview ? PREVIEW_SECONDS : BUFFER_SECONDS,
         maxMaxBufferLength: source.preview ? PREVIEW_SECONDS : 30,

@@ -27,7 +27,11 @@ export class RecentArchive {
   private scanSequence = 1;
   private readonly pendingDays = new InFlight<DayRead>();
 
-  constructor(private readonly drive: GDriveLiteClient, private readonly index = new RecordingIndex()) {}
+  constructor(
+    private readonly drive: GDriveLiteClient,
+    private readonly index = new RecordingIndex(),
+    private readonly mediaProfile = "",
+  ) {}
 
   async day(date: string, folder?: DriveEntry): Promise<DashcamEvent[]> {
     return (await this.snapshot(date, { folder })).events!;
@@ -156,7 +160,7 @@ export class RecentArchive {
     if (joined) countJoinedFiles(joined);
     const entries = [...byName.values()];
     const listings = [{ folder: date, files: entries }];
-    const etag = archiveRevision("RecentClips", date.name, listings);
+    const etag = archiveRevision("RecentClips", date.name, listings, this.mediaProfile);
     return { entries, listings, etag, joined };
   }
 

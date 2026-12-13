@@ -34,8 +34,8 @@ export function recordingRevision(event: DashcamEvent, view: PublicEvent): strin
 /** Hash a complete listing, including camera names, folder membership,
  * content revisions and thumbnail availability. Never send file IDs to the
  * browser. Change the version when scan or public event semantics change. */
-export function archiveRevision(type: EventType, date: string, groups: FolderListing[]) {
-  const hash = createHash("sha256").update(JSON.stringify([type, date]));
+export function archiveRevision(type: EventType, date: string, groups: FolderListing[], mediaProfile: string) {
+  const hash = createHash("sha256").update(JSON.stringify([type, date, mediaProfile]));
   // Provider pagination and listing order can change independently of files.
   for (const { folder, files } of [...groups].sort((a, b) => a.folder.name.localeCompare(b.folder.name))) {
     hash.update(JSON.stringify([folder.name, folder.id, folder.shortcutDetails?.targetId]));

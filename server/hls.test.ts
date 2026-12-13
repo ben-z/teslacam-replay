@@ -237,6 +237,8 @@ describe("HLS conversion integrity", () => {
     // Fragment 1 starts at four seconds. Treating its number as a second
     // would answer too soon, before the second fragment exists.
     const next = chunkName.replace("_000.ts", "_001.ts");
+    expect(hls.openingChunk(source.identity)).toBe(chunkName);
+    expect(hls.openingChunk(source.identity + "-updated")).not.toBe(chunkName);
     const first = hls.ensureHlsSegments(source, ...stream, chunkName);
     const second = hls.ensureHlsSegments(source, ...stream, next);
     const alsoSecond = hls.ensureHlsSegments(source, ...stream, next);

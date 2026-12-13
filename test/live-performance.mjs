@@ -368,16 +368,24 @@ async function play(page, prefix, rate, { playUntil = 1.2, mode = "standard", re
     return video.currentTime >= until;
   }, playUntil);
   await button("Pause").click();
-  const { played, rewind, chunkLead } = await page.evaluate(() => {
+  const { played, rewind, ...opening } = await page.evaluate(() => {
     const { played, rewind, click, frame } = window.bench;
-    const firstChunk = performance.getEntriesByType("resource").find((resource) =>
-      resource.startTime >= click && new URL(resource.name).pathname.endsWith(".ts"));
-    return { played, rewind, chunkLead: firstChunk && firstChunk.responseEnd - frame };
+    const rows = performance.getEntriesByType("resource").filter((row) => row.startTime >= click);
+    const first = rows.find((row) => new URL(row.name).pathname.endsWith(".ts"));
+    if (!first) return { played, rewind };
+    const requests = rows.filter((row) => row.name === first.name);
+    const playlist = rows.find((row) => new URL(row.name).pathname.endsWith("/stream.m3u8"));
+    return {
+      played, rewind, chunkLead: first.responseEnd - frame,
+      hint: Number(first.initiatorType === "link"), openingRequests: requests.length,
+      openingTransfers: requests.filter((row) => row.transferSize > 0 && row.responseStatus === 200).length,
+      ...(playlist && { openingLead: playlist.responseEnd - first.startTime }),
+    };
   });
   const before = await page.evaluate(() => [...document.querySelectorAll("video")].find((v) => v.currentSrc).currentTime);
   report(stage, { playDelay: played - playAt, elapsed: (await now()) - playAt, rewind,
-    ...(chunkLead === undefined ? {} : { chunkLead }) });
-  if (rewind >= 150) failed = true;
+    ...opening });
+  if (rewind >= 150 || opening.openingTransfers > 1) failed = true;
   stage = prefix + "-seek";
   const start = await now();
   await page.getByRole("slider", { name: "Recording position" }).press("ArrowRight");
