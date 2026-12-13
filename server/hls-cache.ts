@@ -1,10 +1,9 @@
 import { lstat, readdir, readFile, rmdir, unlink } from "node:fs/promises";
 import path from "node:path";
-import { ALL_CAMERAS } from "../src/types.js";
+import { ALL_CAMERAS, HLS_CHUNK_NAME } from "../src/types.js";
 
 const stamp = /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/;
 const layers = [/^(SavedClips|SentryClips|RecentClips)$/, stamp, stamp, new RegExp("^(" + ALL_CAMERAS.join("|") + ")$")];
-const chunkName = /^chunk_[0-9a-f]{16}_\d{3,}\.ts$/;
 
 function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
@@ -29,7 +28,7 @@ async function* cameraDirs(dir: string, depth = 0): AsyncGenerator<string> {
 async function removeOutput(dir: string) {
   // Never recursively remove a directory discovered during a restart.
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (entry.isFile() && (entry.name === "source.json" || entry.name === "stream.m3u8" || chunkName.test(entry.name))) {
+    if (entry.isFile() && (entry.name === "source.json" || entry.name === "stream.m3u8" || HLS_CHUNK_NAME.test(entry.name))) {
       await unlink(path.join(dir, entry.name));
     }
   }
@@ -68,7 +67,7 @@ export class HlsCache {
           if (!Array.isArray(source?.chunks) || !source.chunks.length) continue;
           let size = 0;
           for (const chunk of source.chunks) {
-            if (!chunkName.test(chunk?.name) || !Number.isSafeInteger(chunk.size) || chunk.size <= 0) {
+            if (!HLS_CHUNK_NAME.test(chunk?.name) || !Number.isSafeInteger(chunk.size) || chunk.size <= 0) {
               size = 0;
               break;
             }

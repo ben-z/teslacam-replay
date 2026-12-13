@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-type Operation = "resolve" | "list-page" | "read-text" | "header" | "preview" | "movie" | "movie-read";
+type Operation = "resolve" | "list-page" | "list-wait" | "read-text" | "header" | "header-wait" | "preview" | "movie" | "movie-read";
 
 // A hundred concurrent range requests lasting 300 ms each cost the user
 // about 300 ms of wall time. Count their union, not 30 seconds of work.

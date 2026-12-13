@@ -3,7 +3,7 @@ import { timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
 import { InFlight } from "./in-flight.js";
 import { CACHE_DIR } from "./paths.js";
-import { sourceIdentity } from "./source-identity.js";
+import { mediaRevision, sourceIdentity, type MovieTail } from "./source-identity.js";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
 const PAGE_SIZE = 1000;
@@ -122,6 +122,9 @@ export class GDriveLiteClient {
   private readonly pendingPaths = new InFlight<DriveEntry>();
   private readonly pendingTexts = new InFlight<string>();
   private readonly eventTexts = new Map<string, string>();
+  // Reuse the end of a movie just read for its timestamp. Bound this to
+  // 128 interactive reads (at most 8 MiB). Bulk pages must not evict them.
+  private readonly tails = new Map<string, MovieTail & { url: string }>();
   private readonly captureTimes: CaptureTimeReader;
   private activeCaptureReads = 0;
   private readonly waitingCaptureReads: (() => void)[] = [];
@@ -150,15 +153,18 @@ export class GDriveLiteClient {
     );
   }
 
-  streamSource(source: DriveFileSource): { url: string; headers: Record<string, string>; identity: string } {
+  streamSource(source: DriveFileSource) {
     const url = new URL(source.url);
     if (url.origin !== this.origin || !["http:", "https:"].includes(url.protocol) || url.username || url.password) {
       throw new Error("Drive file sources must use the configured proxy origin");
     }
+    const identity = sourceIdentity(source);
+    const tail = this.tails.get(identity);
     return {
       url: url.href,
       headers: this.authHeaders(),
-      identity: sourceIdentity(source),
+      identity,
+      trailer: tail?.url === url.href ? tail : undefined,
     };
   }
 
@@ -250,11 +256,12 @@ export class GDriveLiteClient {
     }
     const endRead = timeDrive("header");
     try {
+      const endWait = timeDrive("header-wait");
       const response = await fetch(stream.url, {
         headers: { ...stream.headers, Range: `bytes=${start}-${end}` },
         redirect: "error",
         signal: AbortSignal.timeout(this.metadataTimeoutMs),
-      });
+      }).finally(endWait);
       if (response.status !== 206) {
         await response.body?.cancel();
         throw new Error(`Cannot read recording header for ${source.name}: expected HTTP 206, received ${response.status}`);
@@ -286,7 +293,15 @@ export class GDriveLiteClient {
       if (received !== expectedLength) {
         throw new Error(`Truncated recording header range for ${source.name}`);
       }
-      return Buffer.concat(chunks);
+      const bytes = Buffer.concat(chunks);
+      if (!bulk && end + 1 === source.sizeBytes && start > 0 && received > 4096 && received <= 64 * 1024) {
+        const revision = mediaRevision(response.headers);
+        if (revision) {
+          if (this.tails.size >= 128) this.tails.delete(this.tails.keys().next().value!);
+          this.tails.set(stream.identity, { url: stream.url, revision, bytes });
+        }
+      }
+      return bytes;
     } finally {
       endRead?.();
       // Let a short event open without queuing behind a week of Recent footage.
@@ -350,11 +365,12 @@ export class GDriveLiteClient {
     let status: number | undefined;
     let outcome: "success" | "error" = "error";
     try {
+      const endWait = operation === "list-page" ? timeDrive("list-wait") : undefined;
       const response = await fetch(url, {
         headers: this.authHeaders(),
         signal: AbortSignal.timeout(timeoutMs),
         redirect: "error",
-      });
+      }).finally(endWait);
       status = response.status;
       if (!response.ok) await response.body?.cancel();
       const result = await read(response);

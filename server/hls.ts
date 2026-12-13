@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile, rename, rm, lstat } from "fs/promises";
 import path from "path";
 import { promisify } from "util";
 import { HLS_CACHE_DIR } from "./paths.js";
-import { openMovieStream } from "./movie-stream.js";
+import { openMovieStream, type Movie } from "./movie-stream.js";
 import { WorkPool } from "./work-pool.js";
 import { HlsCache } from "./hls-cache.js";
 import { HLS_CACHE_VERSION } from "../src/types.js";
@@ -78,11 +78,8 @@ function codecArgs(): string[] {
   return [...scale, "-c:v", "libx264", "-preset", "fast", "-b:v", HLS_BITRATE, "-c:a", "aac", "-b:a", "64k"];
 }
 
-export interface HlsSource {
-  url: string;
-  headers: Record<string, string>;
+export interface HlsSource extends Movie {
   identity: string;
-  sizeBytes: number;
 }
 
 // FFmpeg publishes an EVENT playlist as chunks are written. A player seeking

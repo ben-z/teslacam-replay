@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { pipeline } from "node:stream/promises";
+import { setImmediate } from "node:timers/promises";
 import { timeDrive } from "./server-timing.js";
+import { mediaRevision, type MovieTail } from "./source-identity.js";
 
 // Tesla MP4s normally end with a small 'moov' box. FFmpeg opens byte 0,
 // seeks to that box, then reopens near byte 0 for the video. Overlap the
@@ -11,17 +13,19 @@ import { timeDrive } from "./server-timing.js";
 const TAIL = 64 * 1024;
 const REWIND = 1024 * 1024;
 
-interface Movie {
+export interface Movie {
   url: string;
   headers: Record<string, string>;
   sizeBytes: number;
+  trailer?: MovieTail;
 }
 
-export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) {
+export async function openMovieStream({ url, headers, sizeBytes: size, trailer }: Movie) {
   if (!Number.isSafeInteger(size) || size <= 0) throw new Error("Invalid movie size");
   const stop = new AbortController();
   const key = `/${randomUUID()}.mp4`;
-  const tailStart = Math.max(0, size - TAIL);
+  const tailStart = Math.max(0, size - (trailer?.bytes.length ?? TAIL));
+  let tail: Promise<Buffer | null> | undefined;
   async function range(start: number) {
     const endOpen = timeDrive("movie");
     const response = await fetch(url, {
@@ -33,6 +37,11 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
         (response.headers.has("content-length") && Number(response.headers.get("content-length")) !== size - start)) {
       await response.body?.cancel();
       throw new Error(`Invalid movie range response (HTTP ${response.status})`);
+    }
+    // Only trust a prior header read after the actual stream confirms
+    // its revision. Otherwise FFmpeg's seek gets an exact, fresh range.
+    if (!start && trailer && mediaRevision(response.headers) === trailer.revision) {
+      tail = Promise.resolve(trailer.bytes);
     }
     return response.body;
   }
@@ -54,7 +63,6 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
     return bytes;
   }
 
-  let tail: Promise<Buffer | null> | undefined;
   let prefix: Buffer | undefined = Buffer.alloc(Math.min(REWIND, size));
   let position = 0;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -72,9 +80,10 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
   }
 
   async function* read(start: number, signal?: AbortSignal) {
+    const probe = start === 0;
     // Speculation is optional. If it fails (or the tail is larger than our
     // window), the actual seek still goes to Drive for the exact offset.
-    if (start === 0 && size > TAIL) tail ??= readTail().catch(() => null);
+    if (!start && size > TAIL && !trailer) tail ??= readTail().catch(() => null);
     if (start >= tailStart && tail) {
       const bytes = await tail;
       if (bytes) { yield bytes.subarray(start - tailStart); return; }
@@ -95,6 +104,9 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
         }).finally(() => { pending = undefined; }));
         start += chunk.length;
         yield chunk;
+        // Local writes can outrun the FIN from FFmpeg's initial probe.
+        // Let the socket close before discarding the rewind buffer.
+        if (probe && prefix) await setImmediate();
       } else {
         yield* await range(start);
         return;
@@ -118,6 +130,9 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
       "Content-Type": "video/mp4",
       ...(match ? { "Content-Range": `bytes ${start}-${size - 1}/${size}` } : {}),
     });
+    // FFmpeg holds the old socket open until it receives the new range
+    // headers. Release the old probe even if the tail is still in flight.
+    if (start) res.flushHeaders();
     void pipeline((options) => read(start, options?.signal), res).catch(() => res.destroy());
   });
   server.listen(0, "127.0.0.1");

@@ -21,7 +21,7 @@ import { WorkPool } from "./work-pool.js";
 import { readVideo, MAX_TELEMETRY_BYTES } from "./video-read.js";
 import { assertArchiveDate, isRecordingType, RECORDING_TYPES } from "../src/archive.js";
 import { recordingWallTimeMs } from "../src/playback.js";
-import { ALL_CAMERAS, type DashcamEvent as PublicDashcamEvent } from "../src/types.js";
+import { ALL_CAMERAS, HLS_CHUNK_NAME, type DashcamEvent as PublicDashcamEvent } from "../src/types.js";
 
 const appOrigin = process.env.APP_ORIGIN;
 if (appOrigin !== undefined) {
@@ -431,7 +431,7 @@ app.get("/api/hls/:type/:eventId/:segment/:camera/stream.m3u8", async (c) => {
 // Chunk route: serves .ts segment files from cache
 app.get("/api/hls/:type/:eventId/:segment/:camera/:chunk", async (c) => {
   const { type, eventId, segment, camera, chunk } = c.req.param();
-  if (!validMedia(type, eventId, segment, camera) || !/^chunk_[0-9a-f]{16}_\d{3,}\.ts$/.test(chunk)) {
+  if (!validMedia(type, eventId, segment, camera) || !HLS_CHUNK_NAME.test(chunk)) {
     return c.json({ error: "Invalid params" }, 400);
   }
 

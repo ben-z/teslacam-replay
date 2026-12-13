@@ -86,7 +86,7 @@ function resources(mediaOnly) {
         }
         continue;
       }
-      if (!["app", "drive", "resolve", "list-page", "read-text", "header", "movie", "movie-read", "preview"].includes(metric.name)) continue;
+      if (!["app", "drive", "resolve", "list-page", "list-wait", "read-text", "header", "header-wait", "movie", "movie-read", "preview"].includes(metric.name)) continue;
       const name = metric.name.replace("-", "");
       values[name] = metric.duration;
       const details = /^count=(\d+) max=([\d.]+)ms$/.exec(metric.description);

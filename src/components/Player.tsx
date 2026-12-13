@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import Hls, { type FragBufferedData } from "hls.js/light";
 import { hlsManifestUrl } from "../api";
+import { prepareNextClip } from "../clipPrefetch";
 import type { DashcamEvent, CameraAngle } from "../types";
 import { ALL_CAMERAS, CAMERA_LABELS, formatReason } from "../types";
 import { CameraSync, cameraSeekTime, SYNC_THRESHOLD } from "../cameraSync";
@@ -99,7 +100,6 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
   const segmentOffsetsRef = useRef<number[]>([0]);
   const bufferingCamerasRef = useRef<Set<CameraAngle>>(new Set());
   const videoErrorsRef = useRef<Set<CameraAngle>>(new Set());
-  const prefetchedSegmentsRef = useRef<Set<string>>(new Set());
 
   // Keep refs in sync with state (displayTimeRef is omitted — it's the
   // source of truth, written by the sync interval and seekTo/loadSegment)
@@ -307,23 +307,36 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
     }
   }, [handleVideoError, recordCompletedDuration]);
 
-  // --- Stall detection ---
+  // Ended events avoid an extra sync interval at each file change. The
+  // sampling loop uses the same check if the browser missed a notification.
+  const advanceSegmentRef = useRef<() => void>(() => {});
+  const advanceIfEnded = useCallback((playable: CameraAngle[]) => {
+    if (!isPlayingRef.current || segmentLoadingRef.current) return false;
+    const videos = playable.map((camera) => videoElsRef.current.get(camera));
+    if (!hasReachedPlaybackEnd(videos.map((video) => ({ ended: Boolean(video?.ended) })))) return false;
+    const segmentStart = segmentOffsetsRef.current[segmentIdxRef.current];
+    const end = segmentStart + Math.max(...videos.map((video) => video!.currentTime));
+    displayTimeRef.current = Math.max(displayTimeRef.current, end);
+    setDisplayTime(displayTimeRef.current);
+    advanceSegmentRef.current();
+    return true;
+  }, []);
 
   const handleEnded = useCallback((cam: CameraAngle) => {
     // Ignore ended events during segment loading (stale events from previous segment)
     if (segmentLoadingRef.current || !participantCamerasRef.current.includes(cam)) return;
     const video = videoElsRef.current.get(cam);
     const source = hlsSourcesRef.current.get(cam);
-    if (video && source) {
-      recordCompletedDuration(cam, source.url, video.duration);
-    }
+    if (!video?.ended || !source) return;
+    recordCompletedDuration(cam, source.url, video.duration);
+    if (advanceIfEnded(participantCamerasRef.current.filter((camera) => !videoErrorsRef.current.has(camera)))) return;
     setEndedCameras((prev) => {
       if (prev.has(cam)) return prev;
       const next = new Set(prev);
       next.add(cam);
       return next;
     });
-  }, [recordCompletedDuration]);
+  }, [advanceIfEnded, recordCompletedDuration]);
 
   const handleWaiting = useCallback((cam: CameraAngle) => {
     if (!participantCamerasRef.current.includes(cam) || videoErrorsRef.current.has(cam)) return;
@@ -370,10 +383,6 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
     }
   }, [event.clips, event.type, event.id, attachHls, playCamera, handleWaiting, sync]);
 
-  // Videos share a recording-clock position. Missing intervals retain their
-  // original positions; the next segment starts at its recorded timestamp.
-  const advanceSegmentRef = useRef<() => void>(() => {});
-
   // Follow the first healthy camera (normally Front, which carries audio).
   // Elapsed wall time also includes stalls, delayed timers and time spent
   // seeking. Using it to drive the video makes it skip frames after a stall.
@@ -409,20 +418,13 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
         setIsPlaying(false);
         return;
       }
+      if (advanceIfEnded(playable)) return;
       const cameraDurations = playable.map((cam) => {
         const source = hlsSourcesRef.current.get(cam);
         return source ? completedDurationsRef.current[source.timestamp]?.[cam] : undefined;
       });
       const nextStart = segmentIdxRef.current < segmentOffsetsRef.current.length - 2 ? segmentOffsetsRef.current[segmentIdxRef.current + 1] : null;
       const boundary = playbackBoundary(segOff, nextStart, cameraDurations);
-      const allEnded = hasReachedPlaybackEnd(playable.map((camera) => ({ ended: Boolean(videoElsRef.current.get(camera)?.ended) })));
-      if (isPlayingRef.current && allEnded) {
-        const actualEnd = segOff + Math.max(...playable.map((camera) => videoElsRef.current.get(camera)!.currentTime));
-        displayTimeRef.current = Math.max(displayTimeRef.current, actualEnd);
-        setDisplayTime(displayTimeRef.current);
-        advanceSegmentRef.current();
-        return;
-      }
 
       const leader = samplePlayback(segOff, boundary);
 
@@ -480,7 +482,7 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
       }
     }, SYNC_INTERVAL);
     return () => clearInterval(syncInterval);
-  }, [samplePlayback, playCamera, sync, playbackRate]);
+  }, [advanceIfEnded, samplePlayback, playCamera, sync, playbackRate]);
 
   // A seek beyond a growing EVENT playlist is clamped to its temporary
   // live edge by the browser. Ask for a playlist covering the target instead.
@@ -778,41 +780,16 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
     });
   }, [sync]);
 
-  // Prepare the next segment shortly before playback reaches it. The fetches
-  // trigger the server's lazy HLS cache so segment transitions are less likely
-  // to block on ffmpeg work.
+  // Keep one request per selected camera through ordinary clock ticks.
+  // Pausing, seeking out of range or changing the view cancels pending work.
+  const mediaEnd = segmentOffsets[segmentIdx] + (participantDuration ?? Infinity);
+  const boundary = Math.min(mediaEnd, segmentOffsets[segmentIdx + 1]);
+  const upcoming = isPlaying && !segmentLoading && boundary - displayTime <= NEXT_SEGMENT_PREFETCH_WINDOW
+    ? event.clips[segmentIdx + 1] : undefined;
+  const focused = layout === "focus" ? focusCamera : null;
   useEffect(() => {
-    if (!isPlaying || segmentLoading) return;
-
-    const nextIdx = segmentIdx + 1;
-    const nextSegment = event.clips[nextIdx];
-    if (!nextSegment) return;
-
-    const nextOffset = segmentOffsets[nextIdx];
-    if (nextOffset == null || nextOffset - displayTime > NEXT_SEGMENT_PREFETCH_WINDOW) return;
-
-    const nextCameras = allEventCameras.filter((camera) => nextSegment.cameras.includes(camera));
-    for (const cam of playbackParticipants(nextCameras, layout === "focus" ? focusCamera : null)) {
-      const prefetchKey = `${event.type}/${event.id}/${nextSegment.timestamp}/${cam}`;
-      if (prefetchedSegmentsRef.current.has(prefetchKey)) continue;
-      prefetchedSegmentsRef.current.add(prefetchKey);
-      fetch(hlsManifestUrl(event.type, event.id, nextSegment.timestamp, cam), { cache: "no-store" })
-        .then((response) => response.body?.cancel())
-        .catch(() => {});
-    }
-  }, [
-    allEventCameras,
-    displayTime,
-    event.clips,
-    event.id,
-    event.type,
-    isPlaying,
-    layout,
-    focusCamera,
-    segmentIdx,
-    segmentLoading,
-    segmentOffsets,
-  ]);
+    if (upcoming) return prepareNextClip(event, upcoming, focused);
+  }, [event, upcoming, focused]);
 
   // Reset state and load first segment when event changes
   useEffect(() => {
@@ -842,7 +819,6 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
     setVideoErrors(new Set());
     setBufferingCameras(new Set());
     setEndedCameras(new Set());
-    prefetchedSegmentsRef.current.clear();
     const initialCamera = allEventCameras.find((camera) => event.clips[initialSegment]?.cameras.includes(camera));
     if (initialCamera !== undefined) {
       setFocusCamera(initialCamera);

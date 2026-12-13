@@ -42,8 +42,12 @@ export async function measureJourney(page, begin, report) {
     await page.waitForFunction(() => window.transition.after >= 15, undefined, { timeout: 45_000 });
     await button("Pause").click();
     const result = await page.evaluate(() => {
-      const { gap, before, after, longest, waiting } = window.transition;
-      return { gap, before, after, longest, waiting };
+      const { start, gap, before, after, longest, waiting } = window.transition;
+      const chunks = performance.getEntriesByType("resource").filter((entry) =>
+        entry.startTime >= start && new URL(entry.name).pathname.endsWith("_000.ts"));
+      const bytes = chunks.reduce((sum, entry) => sum + entry.transferSize, 0);
+      const cached = chunks.filter((entry) => !entry.transferSize && entry.decodedBodySize).length;
+      return { gap, before, after, longest, waiting, chunks: chunks.length, bytes, cached };
     });
     report(result);
     if (!result.before || !result.gap) throw new Error();
@@ -103,7 +107,7 @@ export async function measureJourney(page, begin, report) {
 
 function observeBoundary() {
   const video = [...document.querySelectorAll("video")].find((v) => v.currentSrc && v.paused && v.readyState >= 3);
-  const stats = window.transition = { before: 0, after: 0, longest: 0, gap: 0, waiting: 0 };
+  const stats = window.transition = { start: performance.now(), before: 0, after: 0, longest: 0, gap: 0, waiting: 0 };
   let last;
   function frame(_, { presentationTime, mediaTime }) {
     const next = document.querySelector(".player-segment")?.textContent.startsWith("2/") && mediaTime < 5;
