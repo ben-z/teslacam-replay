@@ -184,13 +184,15 @@ export async function measureRecentListing(page) {
       const field = (name) => metrics.find((row) => row.name === name);
       const calls = Number(/count=(\d+)/.exec(field("list-page")?.description)?.[1] ?? 0);
       const local = Number(/local=(\d+)/.exec(field("up-list")?.description)?.[1] ?? 0);
-      return { files, joined, ms, calls, local, tag: response.headers.get("ETag") };
+      const firstByte = field("up-list")?.duration ?? 0;
+      return { files, joined, ms, calls, local, firstByte, tag: response.headers.get("ETag") };
     };
     const [serial, paired] = await Promise.all([check("default"), check("recent")]);
     const match = Number(Boolean(serial.tag) && serial.tag === paired.tag && serial.files === paired.files);
     return {
       serial: serial.ms, paired: paired.ms, files: serial.files, joined: paired.joined,
       serialCalls: serial.calls, pairedCalls: paired.calls, serialLocal: serial.local, pairedLocal: paired.local,
+      serialFirstByte: serial.firstByte, pairedFirstByte: paired.firstByte,
       match, failed: 1 - match,
     };
   });

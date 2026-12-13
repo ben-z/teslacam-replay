@@ -5,13 +5,19 @@ workflow. The production pod contains the app and a loopback-only
 `gdrive-serve-lite` sidecar pinned to commit
 `9ccfe0cbb911d35be498cd1fd318cc4f233061d4`.
 
-The sidecar build adds the timing adapter from `deploy/gateway`. A Go
-syntax rewrite wraps the CLI's handler once in the disposable image build.
-The build checks that the hook exists and runs the CLI tests. When
-updating the pin, verify that the handler still passes the request context
-to its HTTP client. The adapter uses the Go standard library and records
-only counts and durations. See [performance notes](../docs/performance.md)
-for the meaning of each field.
+The sidecar build adds two small Go adapters from `deploy/gateway`.
+Go syntax rewrites wrap the CLI's handler for numeric transport timing
+and set the field selection for name-sorted listings. The latter skips
+Drive web links and Workspace export links. Replay streams camera files
+and previews through the gateway's own local URLs. Unsorted listings,
+path lookups and direct file metadata keep the upstream field selection.
+
+The image build checks both integration points and runs the CLI, Drive
+and server tests. When updating the pin, verify that the handler still
+passes request context to the HTTP client and that the listing contains
+the full file revision, shortcut and thumbnail details. Both adapters
+use the Go standard library. See [performance notes](../docs/performance.md)
+for the meaning of each timing field.
 
 Both images are tagged with the Replay commit so the gateway adapter and
 its consumer can be traced to the same revision. The sidecar label

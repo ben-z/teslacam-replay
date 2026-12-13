@@ -336,8 +336,13 @@ reads. The browser compares the file count and complete listing validator
 before discarding the results. The `listing` row gives elapsed milliseconds,
 number of Drive pages, gateway-local responses, number of files supplied
 by the other end (`joined`) and a numeric equality result. A nonzero
-`joined` indicates a successful overlap. Comparisons with different cache
-hit counts should be interpreted separately.
+`joined` indicates a successful overlap. `serialFirstByte` and
+`pairedFirstByte` give the mean milliseconds per upstream request from
+connection acquisition to its first response byte. The deployed gateway
+omits web and export links on sorted listings. The default listing
+retains the full selection. This experiment changes both ordering and
+fields, so compare the same strategy across releases and check page
+counts, file counts and local hits before interpreting timing changes.
 
 - **Library** measures navigation to the first enabled card. **Open**
   measures click to player shell, decoded frame and first presented frame.
