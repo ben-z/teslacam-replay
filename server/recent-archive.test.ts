@@ -114,7 +114,7 @@ describe("Recent recording bookmarks", () => {
     const name = `RecentClips/2026-09-30/${segment}-front.mp4`;
     const { archive, requests } = setup({}, {}, { [name]: 409 });
     await expect(archive.findClipSource(segment, "front")).rejects.toThrow("409");
-    expect(requests).toHaveLength(1);
+    expect(requests.map((url) => url.searchParams.get("path"))).toEqual(["/" + name, "/RecentClips/2026-09-30"]);
   });
 
   it.each([

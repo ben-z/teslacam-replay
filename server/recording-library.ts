@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolveRecording } from "./recording-copies.js";
 import { HTTPException } from "hono/http-exception";
 import { DriveNotFoundError, type DriveEntry, type DriveFileSource, type GDriveLiteClient } from "./gdrive-lite.js";
 import { RecentArchive } from "./recent-archive.js";
@@ -219,13 +220,8 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
   }
 
   async function resolveFile(type: EventFolderType, id: string, name: string) {
-    try {
-      const file = eventIndex.listedFile(type, id, name) ?? await drive.resolvePath(`/${type}/${id}/${name}`, "file");
-      return drive.fileSource(file);
-    } catch (error) {
-      if (error instanceof DriveNotFoundError) return null;
-      throw error;
-    }
+    const file = eventIndex.listedFile(type, id, name) ?? await resolveRecording(drive, `/${type}/${id}`, name);
+    return file ? drive.fileSource(file) : null;
   }
 
   async function findThumbnail(type: EventType, id: string, segment?: string) {

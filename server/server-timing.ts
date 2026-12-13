@@ -66,11 +66,18 @@ export class RequestTiming {
   private readonly drive = new Activity();
   private readonly operations = new Map<Operation, Activity>();
   private readonly gateway = new Map<GatewayOperation, GatewayActivity>();
+  private copies = 0;
+  private repeated = 0;
   private joinedFiles = 0;
   private clocks = 0;
   private headerBytes = 0;
   private inheritedClocks = 0;
   private localClocks = 0;
+
+  countCopy(sameFile: boolean) {
+    if (sameFile) this.repeated++;
+    else this.copies++;
+  }
 
   countJoinedFiles(count: number) {
     this.joinedFiles += count;
@@ -123,6 +130,7 @@ export class RequestTiming {
       const description = `count=${activity.calls} max=${activity.longest.toFixed(1)}ms`;
       entries.push(`${key};dur=${activity.duration(now).toFixed(1)};desc="${description}"`);
     }
+    if (this.copies || this.repeated) entries.push(`copies;desc="matched=${this.copies} repeated=${this.repeated}"`);
     if (this.joinedFiles) entries.push(`joined;desc="files=${this.joinedFiles}"`);
     if (this.headerBytes) entries.push(`ranges;desc="clocks=${this.clocks} bytes=${this.headerBytes}"`);
     if (this.inheritedClocks || this.localClocks) {
@@ -135,6 +143,10 @@ export class RequestTiming {
 
 export function timeDrive(operation: Operation) {
   return requests.getStore()?.start(operation);
+}
+
+export function countCopy(sameFile: boolean) {
+  requests.getStore()?.countCopy(sameFile);
 }
 
 export function countJoinedFiles(count: number) {

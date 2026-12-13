@@ -1434,11 +1434,70 @@ describe("remaining archive calendar dates", () => {
     },
   );
 
-  it("rejects duplicate timestamp-camera files across Drive pages", async () => {
+  it("collapses repeated objects and matching copies across pages before indexing a day", async () => {
+    const date = "2026-10-24";
+    const dir = "RecentClips/" + date;
+    const clip = date + "_10-00-00";
+    const folder = provider.add(dir, true);
+    const first = provider.add(`${dir}/${clip}-front.mp4`);
+    first.md5Checksum = "a".repeat(32);
+    const rear = provider.add(`${dir}/${clip}-back.mp4`);
+    const files = provider.children.get(folder.id)!;
+    const copy = { ...first, id: "copy", modifiedTime: "2026-11-23T00:00:00Z" };
+    provider.captureTimes.set(copy.id, provider.captureTimes.get(first.id)!);
+    files.push(copy, { ...rear }, { ...first, id: "third", md5Checksum: "A".repeat(32) });
+    await start();
+    const route = "/api/archive/" + dir;
+    const response = await request(route);
+    expect(response.status).toBe(200);
+    const day = await response.json();
+    expect(day.events).toHaveLength(1);
+    expect(day.events[0].clips).toHaveLength(1);
+    expect(day.events[0].clips[0].cameras).toEqual(["front", "back"]);
+    expect(JSON.stringify(day)).not.toContain(first.md5Checksum);
+    expect(response.headers.get("Server-Timing")).toContain('copies;desc="matched=2 repeated=1"');
+    expect(new Set(provider.headerReads.map((read) => read.url.pathname.split("/")[2]))).toEqual(new Set([first.id]));
+    const tag = response.headers.get("ETag")!;
+    expect(tag).toBeTruthy();
+    files.reverse();
+    provider.headerReads.length = 0;
+    const check = await request(route, { headers: { "If-None-Match": tag } });
+    expect(check.status).toBe(304);
+    expect(provider.headerReads).toHaveLength(0);
+    copy.md5Checksum = "b".repeat(32);
+    const changed = await request(route, { headers: { "If-None-Match": tag } });
+    expect(changed.status).toBe(500);
+    expect(changed.headers.get("X-Archive-Issue")).toBe("different");
+    expect((await request(hls(clip, "front"))).status).toBe(200);
+    expect(ensureHlsSegments.mock.calls[0][0].url).toContain("/file/copy/");
+  });
+
+  it.each(["RecentClips", "SavedClips"] as const)(
+    "verifies matching copies before opening a cached %s camera on a new server", async (type) => {
+      const date = "2026-10-24";
+      const clip = date + "_10-00-00";
+      if (type === "SavedClips") provider.add(type, true);
+      const dir = type + "/" + (type === "RecentClips" ? date : clip);
+      const folder = provider.add(dir, true);
+      const path = `${dir}/${clip}-front.mp4`;
+      const first = provider.add(path);
+      first.md5Checksum = "b".repeat(32);
+      provider.add(`${dir}/${clip}-back.mp4`);
+      provider.children.get(folder.id)!.push({ ...first, id: "copy" });
+      provider.resolveFailures.set(path, 409);
+      await start();
+      expect((await request(`/api/hls/${type}/${clip}/${clip}/front/stream.m3u8`)).status).toBe(200);
+      expect(ensureHlsSegments.mock.calls[0][0].url).toContain("/file/copy/");
+      expect(provider.listsFor(dir)).toHaveLength(2);
+      expect(provider.headerReads).toHaveLength(0);
+    }
+  );
+
+  it("rejects unverified duplicate timestamp-camera files across Drive pages", async () => {
     const directory = "RecentClips/2026-10-24";
     const folder = provider.add(directory, true);
     const file = provider.add(`${directory}/2026-10-24_10-00-00-front.mp4`);
-    provider.add(`${directory}/2026-10-24_09-00-00-front.mp4`);
+    provider.add(`${directory}/2026-10-24_11-00-00-front.mp4`);
     provider.children.get(folder.id)!.push({ ...file, id: "duplicate-file" });
     await start();
     const response = await request("/api/events/page?type=RecentClips");

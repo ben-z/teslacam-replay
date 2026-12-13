@@ -149,6 +149,11 @@ It can also read the original movie separately.
 The root-level `metadata` folder is excluded from recording discovery. Flat files,
 duplicate date folders, videos in the wrong day, unsupported cameras and invalid
 video sizes fail with an explicit error.
+For repeated camera filenames, the scanner accepts an unchanged Drive
+object or separate files with equal size and matching Drive MD5 checksums.
+It chooses a stable copy across pages. Conflicting or unverified copies
+stop the day scan and leave any previously loaded recordings in place.
+The viewer never modifies or deletes the originals.
 Historical `RecentClips-before-YYYY-MM-DD` folders are not recording sources.
 Migrate their videos into the dated layout before deploying this reader.
 

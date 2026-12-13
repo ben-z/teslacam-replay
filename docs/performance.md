@@ -179,7 +179,13 @@ network, device, cache ages and recording mix.
    FFmpeg usually needs the beginning and end of the same movie. The
    server overlaps the reads and sends seek response headers immediately
    so FFmpeg can release the initial connection while the tail arrives.
-   A bounded rewind buffer covers FFmpeg reopening the start of the file.
+   A 1 MiB rewind buffer covers FFmpeg reopening the start of the file.
+   When a fast source fills half the buffer before FFmpeg seeks, only
+   the initial probe yields for up to 125 ms. The seek, rewind and
+   playback requests run independently. A leading movie index skips
+   the pause. The old probe stops when the decoder reopens the media,
+   avoiding a duplicate source read after the rewind. Check the number
+   of upstream movie requests as well as driving data reuse.
    A player can keep its playlist while an older server pod goes away
    or the storage budget evicts a camera. On a missing fragment, the
    server checks the source and profile hash before starting a shared
@@ -357,8 +363,16 @@ when unavailable, 1 for Drive metadata, 2 for a range read, 3 for a
 timeout, 4 for a full queue, 5 for a missing camera clock, 6 for a clock
 collision, 7 for a disagreement with the filename, 8 for a duplicate
 camera, 9 for an unsupported layout and 10 for a missing or invalid
-size. The browser shows a fixed description. No paths, identifiers or
+size. Code 11 means the copies have different sizes or checksums.
+The browser shows a fixed description. No paths, identifiers or
 exception messages are included in the measurements.
+
+When a listing repeats a camera filename, `copies` counts additional
+files with equal size and a matching Drive MD5 checksum. `repeated`
+counts identical entries for the same Drive ID. The page order cannot
+change the selected source. If the same name is ambiguous on a fresh
+server, playback checks the entire parent listing before choosing a
+matching file. An incomplete or conflicting date is never published.
 
 In the app, the progress line counts distinct dates in the selected range.
 It distinguishes missing dates, checks of previously loaded dates and
