@@ -9,6 +9,15 @@ import { measurePausedGrid, measureSearch, waitForResumeWindow } from "./playbac
 import { checkViewerUpdate } from "./viewer-update.mjs";
 import { startDrive, startReplay } from "./drive-fixture.mjs";
 
+async function holdRequests(page, url, options) {
+  const { promise, resolve } = Promise.withResolvers();
+  await page.route(url, async route => {
+    await promise;
+    await route.continue();
+  }, options);
+  return resolve;
+}
+
 const engine = process.env.REPLAY_BROWSER || "chromium";
 const browserType = [chromium, firefox, webkit].find((type) => type.name() === engine);
 assert(browserType, "Set REPLAY_BROWSER to chromium, firefox or webkit.");
@@ -47,29 +56,14 @@ try {
   const catalogs = ["SavedClips", "SentryClips", "RecentClips"].map((type) => "/api/archive/" + type);
   // Hold the large bundle. The small startup entry should already be
   // loading all catalogs, and React should reuse the very same requests.
-  let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  let releaseCatalogs;
-  const listings = new Promise((resolve) => { releaseCatalogs = resolve; });
   const dateLists = "**/api/archive/*Clips";
-  await page.route(dateLists, async (route) => {
-    await listings;
-    await route.continue();
-  });
+  const releaseCatalogs = await holdRequests(page, dateLists);
   const mainScript = "**/assets/index-*.js";
-  await page.route(mainScript, async (route) => {
-    await gate;
-    await route.continue();
-  }, { times: 1 });
+  const release = await holdRequests(page, mainScript, { times: 1 });
   // A profile with no saved days can fetch its preview before either
   // module is ready. Releasing startup hands it the single response.
-  let releaseStartup;
-  const startupGate = new Promise(resolve => { releaseStartup = resolve; });
   const startupScript = "**/assets/startup-*.js";
-  await page.route(startupScript, async route => {
-    await startupGate;
-    await route.continue();
-  }, { times: 1 });
+  const releaseStartup = await holdRequests(page, startupScript, { times: 1 });
   try {
     await Promise.all([
       page.waitForRequest(startupScript), page.waitForRequest(mainScript),
@@ -287,12 +281,7 @@ try {
   await accessibility("Timeline");
   await page.goto("about:blank");
   requests.length = 0;
-  let releaseLibrary;
-  const libraryDownload = new Promise((resolve) => { releaseLibrary = resolve; });
-  await page.route(mainScript, async (route) => {
-    await libraryDownload;
-    await route.continue();
-  }, { times: 1 });
+  const releaseLibrary = await holdRequests(page, mainScript, { times: 1 });
   // Publish just the first fragment on the initial request. A direct
   // link can be playable well before the completed playlist arrives.
   await page.route("**/front/stream.m3u8*", async (route) => {
@@ -354,8 +343,7 @@ try {
   // its revision. A failed check must leave playback and a retry available.
   await page.goto("about:blank");
   await page.setViewportSize({ width: 390, height: 844 });
-  let releaseDay;
-  const dayCheck = new Promise((resolve) => { releaseDay = resolve; });
+  const { promise: dayCheck, resolve: releaseDay } = Promise.withResolvers();
   const recent = origin + "/api/archive/RecentClips/2026-11-15";
   await page.route(recent, async (route) => {
     await dayCheck;
@@ -413,8 +401,8 @@ try {
   other.setDefaultTimeout(15_000);
   other.on("pageerror", (error) => errors.push(error.message));
   const otherButton = (name) => other.getByRole("button", { name, exact: true });
-  let releaseCheck, validator;
-  const held = new Promise((resolve) => { releaseCheck = resolve; });
+  let validator;
+  const { promise: held, resolve: releaseCheck } = Promise.withResolvers();
   await other.route((url) => url.pathname === savedDay, async (route) => {
     if (new URL(route.request().url()).searchParams.has("preview")) return route.continue();
     validator = route.request().headers()["if-none-match"];
@@ -430,15 +418,11 @@ try {
     const image = other.locator(".browse-card-img.loaded").first();
     await image.waitFor();
     const thumbnail = await image.getAttribute("src");
-    let extra = 0, resume;
+    let extra = 0;
     other.on("request", (request) => {
       if (request.url() === new URL(thumbnail, origin).href) extra++;
     });
-    const blocked = new Promise((resolve) => { resume = resolve; });
-    await other.route("**/stream.m3u8*", async (route) => {
-      await blocked;
-      await route.continue();
-    }, { times: 1 });
+    const resume = await holdRequests(other, "**/stream.m3u8*", { times: 1 });
     try {
       await otherButton(/Open Saved recording .*Oakland/).click();
       await other.getByText("Recording preview", { exact: true }).waitFor();
@@ -464,7 +448,7 @@ try {
   await other.getByText("Couldn’t check for changes").waitFor({ state: "hidden" });
   assert(await other.locator("video").first().evaluate((video) => video.currentTime >= 0.5));
   await other.close();
-  // A saved day skips the inline preview, even when startup is slow.
+  // Returning viewers can open a saved day without the network.
   // Losing the hint alone must not keep an existing cache from restoring it.
   const returning = await browser.newPage();
   try {
@@ -472,20 +456,9 @@ try {
     await returning.goto(origin);
     const waitForDay = () => returning.waitForFunction(() => localStorage.getItem("replay:cached-days") === "1");
     await waitForDay();
-    let resume;
-    const held = new Promise(resolve => { resume = resolve; });
-    await returning.route(startupScript, async route => {
-      await held;
-      await route.continue();
-    }, { times: 1 });
     await returning.route(dateLists, () => {});
-    try {
-      await Promise.all([returning.waitForRequest(startupScript), returning.reload({ waitUntil: "commit" })]);
-      await returning.locator(".app-starting").waitFor();
-      assert(await returning.evaluate(() => !("replayPreview" in window)), "Skip the early preview on return");
-    } finally {
-      resume();
-    }
+    await returning.route(origin + "/api/archive", () => {});
+    await returning.reload();
     await returning.locator(".browse-card-open").first().waitFor();
     await returning.evaluate(() => localStorage.removeItem("replay:cached-days"));
     await Promise.all([returning.waitForRequest(origin + "/api/archive"), returning.reload()]);
@@ -507,7 +480,17 @@ try {
       let previews = 0;
       blocked.on("request", request => { if (request.url() === origin + "/api/archive") previews++; });
       await blocked.route(dateLists, () => {});
-      await blocked.goto(origin);
+      // Gate the first load in a fresh profile. WebKit can reuse a cached
+      // module on reload without passing through a Playwright route.
+      const resume = await holdRequests(blocked, startupScript);
+      try {
+        await blocked.goto(origin, { waitUntil: "commit" });
+        await blocked.locator(".app-starting").waitFor();
+        assert(await blocked.evaluate(() => !("replayPreview" in window)), "Skip the early preview");
+        assert.equal(previews, 0, "Only request the fallback after startup");
+      } finally {
+        resume();
+      }
       await blocked.getByRole("button", { name: /^Open Saved recording/ }).first().waitFor();
       assert.equal(previews, 1, "Preview should work with IndexedDB disabled");
     } finally {

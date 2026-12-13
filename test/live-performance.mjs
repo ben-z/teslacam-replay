@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
+import { privateLink } from "./private-link.mjs";
 import { measureJourney, measurePreviews, measureBookmark, measureRecentListing, selectPreviousDate } from "./playback-journey.mjs";
 
 const origin = process.env.TESLACAM_URL ?? "";
@@ -36,19 +37,15 @@ async function target() {
 // the route type for the same address that served the verified page.
 function reportLink(prefix, address) {
   if (process.env.GITHUB_ACTIONS !== "true") return;
-  const link = { direct: 0, peerRelay: 0, derp: 0 };
+  let status;
   try {
-    const status = JSON.parse(execFileSync("tailscale", ["status", "--active", "--json"], {
+    status = JSON.parse(execFileSync("tailscale", ["status", "--active", "--json"], {
       encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"],
     }));
-    const app = Object.values(status.Peer ?? {}).find((p) => p.TailscaleIPs?.includes(address));
-    if (app?.CurAddr) link.direct = 1;
-    else if (app?.PeerRelay) link.peerRelay = 1;
-    else if (app?.Relay) link.derp = 1;
   } catch {
-    // Missing status leaves all flags zero. Never log identities or errors.
+    // A runner without status can still measure playback.
   }
-  report(prefix + "-link", link);
+  report(prefix + "-link", privateLink(status, address));
 }
 
 function observe() {
