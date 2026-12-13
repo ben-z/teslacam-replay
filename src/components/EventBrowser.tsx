@@ -47,6 +47,25 @@ const DATE_GROUP_FORMATTER = new Intl.DateTimeFormat("en-US", {
   day: "numeric",
   year: "numeric",
 });
+function timelineProgress(page: ReturnType<typeof timelinePaging>, archive: ArchiveState) {
+  const loading = page.loadDays.filter((day) => archive.errors[archiveDayKey(day)] === undefined);
+  const checking = page.requiredDays.filter((day) => archive.pending.has(archiveDayKey(day)));
+  const remaining = loading.length ? loading : checking;
+  // Multiple sources can cover the same calendar date. Boundary scans
+  // for overnight clips are outside the range printed in the heading.
+  const { fromDate, newestDate } = page;
+  if (remaining.length && fromDate && newestDate) {
+    const dates = new Set(remaining.map(({ date }) => date)
+      .filter((date) => date >= fromDate && date <= newestDate));
+    if (!dates.size) return "Checking overnight clips…";
+    return `${loading.length ? "Loading" : "Checking"} ${dates.size} date${dates.size === 1 ? "" : "s"}…`;
+  }
+  if (page.loadDays.length || SOURCE_TYPES.some((type) => !archive.catalogs[type] && archive.errors[catalogKey(type)] !== undefined)) {
+    return "Some dates need a retry.";
+  }
+  return page.rangeIncomplete ? "Finding recording dates…" : "Checking for updates…";
+}
+
 function formatTimestamp(ts: string): string {
   return TIMESTAMP_FORMATTER.format(new Date(recordingWallTimeMs(ts)));
 }
@@ -281,11 +300,13 @@ export const EventBrowser = memo(function EventBrowser({
     return [...archive.pending].some((key) => key.startsWith(`${type}/`));
   }).map((type) => BADGE_STYLES[type].label);
   const pending = loadingSources.length > 0;
-  const missingFailed = timelinePage.loadDays.some((day) => archive.errors[archiveDayKey(day)] !== undefined)
-    || SOURCE_TYPES.some((type) => !archive.catalogs[type] && archive.errors[catalogKey(type)] !== undefined);
-  let timelineRangeStatus = "Archive days loaded for this range.";
-  if (missingFailed) timelineRangeStatus = "Archive loading paused. Retry the failed request to continue.";
-  else if (timelinePage.rangeIncomplete) timelineRangeStatus = `Showing loaded recordings; ${timelinePage.loadDays.length} archive days still need loading.`;
+  const timelineStatus = view === "timeline" && (pending || !archive.restored || timelinePage.rangeIncomplete) ? (
+    <span className={`browse-progress${timelinePage.rangeIncomplete ? " timeline-loading" : ""}`} role="status">
+      {pending && <span className="browse-busy" />}
+      {timelineProgress(timelinePage, archive)}
+      {pending && <span className="browse-progress-sources">{loadingSources.join(" · ")}</span>}
+    </span>
+  ) : undefined;
   const timelineFooter = timelinePage.hasOlder ? (
     <div className="browse-load-more">
       <button
@@ -405,10 +426,10 @@ export const EventBrowser = memo(function EventBrowser({
           {listDate && <button type="button" className="browse-reset-day" onClick={() => changeDate("")}>
             All dates <Icon name="close" size={14} />
           </button>}
-          {pending || !archive.restored ? (
+          {view === "events" && (pending || !archive.restored) ? (
             <span className="browse-progress" role="status">
               <span className="browse-busy" />
-              {(view === "timeline" ? events : loadedEvents).length > 0 ? "Checking for recording updates…" : "Loading recordings…"}
+              {!loadingList && loadedEvents.length > 0 ? "Checking for recording updates…" : "Loading recordings…"}
               {loadingSources.length > 0 && <span className="browse-progress-sources">{loadingSources.join(" · ")}</span>}
             </span>
           ) : <span className="browse-tz"><Icon name="clock" size={14} />Times shown as recorded</span>}
@@ -422,22 +443,19 @@ export const EventBrowser = memo(function EventBrowser({
                   ? <>
                     <span className="sr-only">Timeline range: {timelinePage.fromDate}–{timelinePage.newestDate}. </span>
                     <strong>{RANGE_FORMATTER.formatRange(Date.parse(timelinePage.fromDate), Date.parse(timelinePage.newestDate))}</strong>
-                    <span className={timelinePage.rangeIncomplete ? "timeline-loading" : "sr-only"}>{timelineRangeStatus}</span>
+                    {!timelinePage.rangeIncomplete && <span className="sr-only">Archive days loaded for this range.</span>}
                   </>
-                  : timelinePage.rangeIncomplete
-                    ? "The common time range is not available yet."
-                    : "No older recordings."}
+                  : timelinePage.rangeIncomplete ? "Timeline" : "No older recordings."}
               </span>
             </div>
-            {!timelinePage.rangeIncomplete || events.some((event) => event.clips.length > 0) ? (
-              <Timeline
-                events={events}
-                fromDate={timelinePage.fromDate}
-                throughDate={timelineThrough}
-                onSelectEvent={onSelectEvent}
-                footer={timelineFooter}
-              />
-            ) : timelineFooter}
+            <Timeline
+              events={events}
+              fromDate={timelinePage.fromDate}
+              throughDate={timelineThrough}
+              onSelectEvent={onSelectEvent}
+              progress={timelineStatus}
+              footer={timelineFooter}
+            />
           </>
         ) : filtered.length === 0 ? (
           <div className="browse-empty">

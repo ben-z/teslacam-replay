@@ -87,6 +87,61 @@ describe("timeline requests remain independent", () => {
     expect(container.textContent).not.toContain("Newer");
   });
 
+  it("counts calendar dates once across sources and separates overnight checks from updates", async () => {
+    const head = deferred<ArchiveDay>();
+    const within = deferred<ArchiveDay>();
+    const savedDay = deferred<ArchiveDay>();
+    const boundary = deferred<ArchiveDay>();
+    const dates = ["2026-11-05", "2026-11-04", "2026-10-29"];
+    vi.mocked(readRecordingCache).mockResolvedValue({ catalogs: [], days: [] });
+    vi.mocked(fetchArchiveCatalog).mockImplementation(async (type) => ({ type,
+      dates: type === "RecentClips" ? dates : type === "SavedClips" ? [dates[1]] : [],
+    }));
+    vi.mocked(fetchArchiveDay).mockImplementation(({ type, date }) => {
+      if (type === "SavedClips") return savedDay.promise;
+      return date === dates[0] ? head.promise : date === dates[1] ? within.promise : boundary.promise;
+    });
+    await openTimeline();
+    const progress = () => container.querySelector(".browse-progress")?.textContent;
+    expect(progress()).toContain("Loading 2 dates…");
+    expect(container.textContent).not.toContain("No loaded video");
+    await act(async () => head.resolve(day(dates[0], "First")));
+    expect(progress()).toContain("Loading 1 date…");
+    expect(container.querySelector(".timeline-recordings")).not.toBeNull();
+    await act(async () => savedDay.resolve({ type: "SavedClips", date: dates[1], events: [] }));
+    expect(progress()).toContain("Loading 1 date…");
+    await act(async () => within.resolve(day(dates[1], "Second")));
+    expect(progress()).toContain("Checking overnight clips…");
+    await act(async () => boundary.resolve(day(dates[2], "Outside")));
+    expect(progress()).toBeUndefined();
+    expect(container.textContent).toContain("Approximate recording coverage");
+
+    const checking = deferred<ArchiveDay>();
+    vi.mocked(fetchArchiveDay).mockImplementation(async ({ type, date }) =>
+      type === "SavedClips" ? checking.promise : day(date, "Updated"));
+    await click("Refresh");
+    expect(progress()).toContain("Checking 1 date…");
+    expect(container.querySelector(".timeline-loading")).toBeNull();
+    await act(async () => checking.resolve({ type: "SavedClips", date: dates[1], events: [] }));
+    expect(progress()).toBeUndefined();
+  });
+
+  it("leaves loaded days playable and retries an incomplete week without a permanent spinner", async () => {
+    vi.mocked(readRecordingCache).mockResolvedValue({ catalogs: [], days: [] });
+    vi.mocked(fetchArchiveDay).mockImplementation(async ({ date }) => {
+      if (date === "2026-11-04") throw new Error("Network error");
+      return day(date, "Loaded");
+    });
+    await openTimeline();
+    expect(container.querySelector(".timeline-loading")?.textContent).toContain("Some dates need a retry.");
+    expect(container.querySelector(".browse-busy")).toBeNull();
+    expect(container.querySelector(".timeline-recordings")).not.toBeNull();
+    vi.mocked(fetchArchiveDay).mockImplementation(async ({ date }) => day(date, "Retried"));
+    await click("Retry Recent 2026-11-04");
+    expect(container.querySelector(".timeline-loading")).toBeNull();
+    expect(container.querySelectorAll(".timeline-day")).toHaveLength(2);
+  });
+
   it("mounts a dense day's keyboard links on expansion and leaves them usable after paging", async () => {
     const latest = day("2026-11-05", "Dense");
     const first = latest.events[0];
@@ -141,7 +196,7 @@ describe("timeline requests remain independent", () => {
       ? ["2026-11-06", ...saved().catalogs.find((entry) => entry.type === type)!.dates] : [] }));
     vi.mocked(fetchArchiveDay).mockImplementation(async ({ date }) => date === "2026-11-06" ? head.promise : day(date, "Older"));
     await openTimeline();
-    expect(container.querySelector(".recent-scan-status")!.textContent).toContain("still need loading");
+    expect(container.querySelector(".timeline-loading")!.textContent).toContain("Loading 1 date…");
     expect(container.querySelector(".timeline-day-label-date")!.textContent).toBe("Nov 5");
     expect(earlier()!.hasAttribute("aria-disabled")).toBe(false);
     await click("Earlier 7 days");

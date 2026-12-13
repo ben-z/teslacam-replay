@@ -177,14 +177,16 @@ export async function measureJourney(page, begin, report) {
 
 // Exercise the same keyboard path on a phone-sized library. Wait for
 // React to commit the selected date before looking for an enabled card.
-export async function selectPreviousDate(page) {
+export async function selectPreviousDate(page, weeksBack = 0) {
   await page.getByRole("button", { name: /^Archive date,/ }).click();
   const day = page.locator('.archive-picker-month button[tabindex="0"]');
-  const latest = await day.getAttribute("aria-label");
-  await day.press("ArrowLeft");
-  if (latest === await day.getAttribute("aria-label")) {
-    await day.press("Escape");
-    return { skipped: 1 };
+  for (let i = 0; i < (weeksBack || 1); i++) {
+    const current = await day.getAttribute("aria-label");
+    await day.press(weeksBack ? "ArrowUp" : "ArrowLeft");
+    if (current === await day.getAttribute("aria-label")) {
+      await day.press("Escape");
+      return { skipped: 1 };
+    }
   }
   const start = await page.evaluate(() => performance.now());
   await day.press("Enter");

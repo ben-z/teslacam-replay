@@ -11,6 +11,7 @@ interface Props {
   fromDate?: string;
   throughDate?: string;
   onSelectEvent?: (event: DashcamEvent, sessionList: DashcamEvent[], startTime?: number) => void;
+  progress?: ReactNode;
   footer?: ReactNode;
 }
 
@@ -158,7 +159,7 @@ export function buildTimeline(events: DashcamEvent[], fromDate?: string, through
   };
 }
 
-export function Timeline({ events, fromDate, throughDate, onSelectEvent, footer }: Props) {
+export function Timeline({ events, fromDate, throughDate, onSelectEvent, progress, footer }: Props) {
   const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
 
   const { days, sessionList } = useMemo(() => buildTimeline(events, fromDate, throughDate), [events, fromDate, throughDate]);
@@ -201,7 +202,8 @@ export function Timeline({ events, fromDate, throughDate, onSelectEvent, footer 
   if (days.length === 0) {
     return (
       <div className="timeline">
-        <div className="timeline-empty">{fromDate === undefined ? "No recorded video in the loaded pages" : "No loaded video in this date range"}</div>
+        <div className="timeline-empty">{progress ?? (fromDate === undefined
+          ? "No recorded video in the loaded pages" : "No loaded video in this date range")}</div>
         {footer}
       </div>
     );
@@ -214,7 +216,7 @@ export function Timeline({ events, fromDate, throughDate, onSelectEvent, footer 
           <div className="timeline-summary">
             <strong>{sessionList.length}</strong> recording{sessionList.length !== 1 ? "s" : ""} shown
             {" "}· Video on <strong>{dayCount}</strong> day{dayCount !== 1 ? "s" : ""}
-            <span className="timeline-coverage-note">Approximate recording coverage</span>
+            <span className="timeline-coverage-note">{progress ?? "Approximate recording coverage"}</span>
           </div>
           <div className="timeline-legend">
             <span className="timeline-legend-item"><span className="timeline-legend-dot timeline-legend-dot--recent" /> Recent</span>
