@@ -183,7 +183,20 @@ for a shorter chain of requests. The aggregate header budget stays at
 64 KiB per clip. Concurrent Recent scans share a small sample of actual cache
 misses to learn the most common location. They then use a 4 KiB probe
 centered on that cluster, falling back to a box walk as needed. Recent
-learns independently of the broader event-folder reads. The benchmark
+learns independently of the broader event-folder reads.
+
+During learning, up to 24 large movies (at least 1 MiB) can start
+together. Smaller files start with a box walk and keep a limit of eight.
+The usual 4 KiB probes start after four results. The extra parallelism
+lets a small upload batch complete in one round trip. It can cost about
+704 KiB more for the first large batch after a server restart when each
+extra wide read replaces a narrow one. The shared limit stays at 128
+across all dates. A controlled comparison after restoring 237 clocks
+used variable upstream delays and an unseen batch of 24 large movies.
+The same 24 requests finished in 1.84 s instead of 3.18 s, using
+1,152 KiB instead of 580 KiB. An 11-movie batch with a different trailer
+layout took 1.79 s instead of 2.89 s with 528 KiB in both cases. These
+comparisons time the clock reader after the listing. The benchmark
 fixture can vary slightly by FFmpeg version.
 These are local measurements. Live latency depends on the Drive proxy,
 network, device, cache ages and recording mix.

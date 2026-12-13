@@ -10,7 +10,10 @@ import type { ClockHandoff } from "./clock-handoff.js";
 
 // Small windows avoid downloading video data while following MP4 box headers.
 // The total budget bounds remote IO even for a malformed chain of boxes.
-const HEADER_CONFIG = { windowBytes: 4096, tailBytes: 48 * 1024, maximumReadBytes: 64 * 1024, sampleSize: 8 } as const;
+const HEADER_CONFIG = {
+  windowBytes: 4096, tailBytes: 48 * 1024, maximumReadBytes: 64 * 1024,
+  minimumTailSize: 1024 * 1024, sampleSize: 8, tailSampleSize: 24,
+} as const;
 const MP4_EPOCH_MS = Date.UTC(1904, 0, 1);
 
 type ReadRange = (source: DriveFileSource, start: number, end: number) => Promise<Buffer>;
@@ -122,7 +125,11 @@ export class CaptureTimeReader {
     // across pages and days and let the rest start as soon as it is useful.
     // An interactive recording never waits on a bulk scan.
     if (bulk && source.sizeBytes! > HEADER_CONFIG.windowBytes) {
-      while (locations.learning && this.samples.size >= HEADER_CONFIG.sampleSize) {
+      // Let a small burst of new minutes finish in one round trip. A
+      // large movie can supply its entire trailer in one probe. For short
+      // files that start with a box walk, limit speculative extra reads.
+      const limit = source.sizeBytes! >= HEADER_CONFIG.minimumTailSize ? HEADER_CONFIG.tailSampleSize : HEADER_CONFIG.sampleSize;
+      while (locations.learning && this.samples.size >= limit) {
         // A sample error belongs to that file and its caller.
         await Promise.race(this.samples).catch(() => {});
       }
@@ -209,7 +216,7 @@ async function readMovieCreationTime(
   // been learned. Trade a few more header bytes for a single round trip,
   // including short last clips with a smaller movie box. Bulk day scans
   // keep the narrow probe. Reserve at least 16 KiB for the fallback walk.
-  const wide = preferTail && size >= 1024 * 1024;
+  const wide = preferTail && size >= HEADER_CONFIG.minimumTailSize;
   const fromEnd = locations.predict(wide);
   if (fromEnd && size > fromEnd + HEADER_CONFIG.windowBytes) {
     const length = wide ? HEADER_CONFIG.tailBytes : HEADER_CONFIG.windowBytes;
