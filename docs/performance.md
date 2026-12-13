@@ -111,6 +111,16 @@ Readers share in-flight Drive pages by the exact query, including any
 continuation token and resource key. Once a page has arrived it no longer
 blocks another viewer from checking for changes.
 
+The listing comparison reads a previous date in both the normal Drive
+order and filename order. The second approach starts with newest files.
+After two full pages it can also start at the oldest end. The two walks
+use separate provider tokens. A join requires strict ordering and identical
+overlapping files in reverse order, including their metadata. Each walk
+must advance past the end of the other. A duplicate name, an ignored sort,
+a changed overlap or an unavailable second cursor makes the primary walk
+continue to the end. Camera files still use MP4 time for playback.
+Normal browsing keeps the existing order while this comparison is tested.
+
 The original server comparison used six synthetic cameras with the same
 duration and header layout across the day. Different MP4 layouts may require
 more range reads. Large Saved and Sentry clips can use a broader first
@@ -298,6 +308,16 @@ at 2×. If the cameras fall behind, another five seconds of playback
 measure the **Try Data saver** shortcut, including readiness and playhead
 advance while the streams switch. This runs last to avoid warming any
 of the preceding Data saver conversions.
+
+The last check requests `/api/archive/RecentClips/:date/listing` for the
+previous available Recent date with `order=default` and `order=recent`.
+Both requests run together. This costs two full listings but no camera
+reads. The browser compares the file count and complete listing validator
+before discarding the results. The `listing` row gives elapsed milliseconds,
+number of Drive pages, gateway-local responses, number of files supplied
+by the other end (`joined`) and a numeric equality result. A nonzero
+`joined` indicates a successful overlap. Comparisons with different cache
+hit counts should be interpreted separately.
 
 - **Library** measures navigation to the first enabled card. **Open**
   measures click to player shell, decoded frame and first presented frame.

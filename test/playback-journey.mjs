@@ -163,6 +163,39 @@ export async function measureJourney(page, begin, report) {
   if (direct.archive || direct.overflow) throw new Error();
 }
 
+// Check the candidate on a previous date to avoid concurrent live uploads.
+// The application returns only counts and the same validator used by a
+// complete day. Neither the date nor either validator leaves this browser.
+export async function measureRecentListing(page) {
+  return page.evaluate(async () => {
+    const options = { mode: "same-origin", redirect: "error", cache: "no-store" };
+    const catalog = await fetch("/api/archive/RecentClips", options);
+    if (!catalog.ok) throw new Error();
+    const date = (await catalog.json()).dates[1];
+    if (!date) return { skipped: 1 };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error();
+    const check = async (order) => {
+      const start = performance.now();
+      const response = await fetch("/api/archive/RecentClips/" + date + "/listing?order=" + order, options);
+      if (!response.ok) throw new Error();
+      const { files, joined } = await response.json();
+      const ms = performance.now() - start;
+      const metrics = performance.getEntriesByName(response.url).at(-1)?.serverTiming ?? [];
+      const field = (name) => metrics.find((row) => row.name === name);
+      const calls = Number(/count=(\d+)/.exec(field("list-page")?.description)?.[1] ?? 0);
+      const local = Number(/local=(\d+)/.exec(field("up-list")?.description)?.[1] ?? 0);
+      return { files, joined, ms, calls, local, tag: response.headers.get("ETag") };
+    };
+    const [serial, paired] = await Promise.all([check("default"), check("recent")]);
+    const match = Number(Boolean(serial.tag) && serial.tag === paired.tag && serial.files === paired.files);
+    return {
+      serial: serial.ms, paired: paired.ms, files: serial.files, joined: paired.joined,
+      serialCalls: serial.calls, pairedCalls: paired.calls, serialLocal: serial.local, pairedLocal: paired.local,
+      match, failed: 1 - match,
+    };
+  });
+}
+
 export async function measureRecentBookmark(page, bookmark, origin) {
   const target = new URL(bookmark);
   if (target.origin !== origin || !target.hash.startsWith("#/event/RecentClips/")) throw new Error();

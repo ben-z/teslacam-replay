@@ -96,7 +96,12 @@ export async function startDrive(directory, { minutes = 0, latency = 0, previews
       if (children.has(folderId)) {
         const offset = Number(searchParams.get("pageToken"));
         const limit = Number(searchParams.get("limit")) || 1000;
-        const list = children.get(folderId);
+        const order = searchParams.get("orderBy");
+        let list = children.get(folderId);
+        if (order === "name" || order === "name desc") {
+          list = [...list].sort((a, b) => a.name.localeCompare(b.name));
+          if (order === "name desc") list.reverse();
+        }
         const nextPageToken = offset + limit < list.length ? String(offset + limit) : undefined;
         return json({ folderId, files: list.slice(offset, offset + limit), nextPageToken });
       }

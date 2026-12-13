@@ -37,8 +37,7 @@ export class RecentArchive {
   }
 
   private async load(date: string, knownFolder?: DriveEntry, previous?: string): Promise<DayRead> {
-    const folder = knownFolder ?? await this.findPath(`/RecentClips/${date}`, "folder");
-    if (!folder) throw new HTTPException(404, { message: "RecentClips archive day not found" });
+    const folder = knownFolder ?? await this.dateFolder(date);
     // A conditional request needs its own current listing. Other readers
     // can share a complete scan, including a bookmark on the same date.
     if (previous) return this.scanDay(folder, previous);
@@ -116,6 +115,32 @@ export class RecentArchive {
     return file;
   }
 
+  private async dateFolder(date: string) {
+    const folder = await this.findPath(`/RecentClips/${date}`, "folder");
+    if (!folder) throw new HTTPException(404, { message: "RecentClips archive day not found" });
+    return folder;
+  }
+
+  // The measurement workflow can check the complete listing without
+  // starting movie reads, changing the index or exporting camera details.
+  async listingRevision(date: string, order: "default" | "recent") {
+    assertArchiveDate(date);
+    const { entries, etag, joined } = await this.readListing(await this.dateFolder(date), order);
+    return { files: entries.length, etag, joined };
+  }
+
+  private async readListing(date: DriveEntry, order: "default" | "recent", visit?: (files: DriveEntry[]) => Promise<void>) {
+    const entries: DriveEntry[] = [];
+    const joined = await this.drive.visitPages(this.drive.folderRef(date), ({ files }) => {
+      for (const file of files) this.validateFile(file, date.name);
+      entries.push(...files);
+      return visit?.(files);
+    }, order);
+    const listings = [{ folder: date, files: entries }];
+    const etag = archiveRevision("RecentClips", date.name, listings);
+    return { entries, listings, etag, joined };
+  }
+
   private async scanDay(date: DriveEntry, previous?: string): Promise<DayRead> {
     const snapshot = this.index.completeDay("RecentClips", date.name);
     const clocks = new Map<string, number>();
@@ -136,11 +161,8 @@ export class RecentArchive {
       return this.drive.captureTime(file, true);
     };
 
-    const entries: DriveEntry[] = [];
     const times = new Map<string, number | undefined>();
-    await this.drive.visitPages(this.drive.folderRef(date), async ({ files }) => {
-      for (const file of files) this.validateFile(file, date.name);
-      entries.push(...files);
+    const { entries, listings, etag } = await this.readListing(date, "default", async (files) => {
       // With the same snapshot, a new file already proves the day changed.
       // Start its read while more pages arrive. After a server restart the
       // client's validator can still match, so check all pages first.
@@ -157,8 +179,6 @@ export class RecentArchive {
       };
       await mapLimit(fronts, CAPTURE_CONFIG.concurrency, read);
     });
-    const listings = [{ folder: date, files: entries }];
-    const etag = archiveRevision("RecentClips", date.name, listings);
     if (previous && previous === etag) return { events: null, etag, listings };
     const events = await scanRecentClips({
       captureTime: async (file) => times.get(file.name) ?? captureTime(file),

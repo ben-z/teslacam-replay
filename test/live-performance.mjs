@@ -3,7 +3,7 @@
 import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
-import { measureJourney, measurePreviews, measureRecentBookmark } from "./playback-journey.mjs";
+import { measureJourney, measurePreviews, measureRecentBookmark, measureRecentListing } from "./playback-journey.mjs";
 
 const origin = process.env.TESLACAM_URL ?? "";
 const chrome = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(existsSync);
@@ -444,6 +444,12 @@ try {
       await constrainedGrid(address, 1, true);
       await constrainedGrid(address, 2, true);
       await constrainedGrid(address, 2, false);
+      if (recent) {
+        stage = "visit3-journey-listing";
+        const listing = await measureRecentListing(page);
+        report(stage, listing);
+        if (listing.failed) failed = true;
+      }
     }
   } catch (error) {
     await summarize(page, "partial", false).catch(() => {});
