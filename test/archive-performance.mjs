@@ -163,6 +163,9 @@ try {
       tx.onabort = () => reject(tx.error);
     });
     db.close();
+    // This fixture wrote the days directly. Match a completed viewer
+    // save so the first reload measures the normal returning path.
+    localStorage.setItem("replay:cached-days", "1");
   });
   const runs = [];
   for (let run = 1; run <= 3; run++) {
