@@ -1,3 +1,4 @@
+import { matchingCopy } from "./recording-copies.js";
 import { HTTPException } from "hono/http-exception";
 import type { DashcamEvent, EventType } from "./scan.js";
 import type { DayRead, DaySnapshot, FolderListing } from "./archive-revision.js";
@@ -59,7 +60,8 @@ export class RecordingIndex {
     const day = this.days.get(key);
     const parent = folderName(type, id);
     const files = day?.listings?.find(({ folder }) => folder.name === parent)?.files;
-    const file = files?.find((entry) => entry.name === name);
+    const matches = files?.filter((entry) => entry.name === name);
+    const file = matches?.length && name.endsWith(".mp4") ? matches.reduce(matchingCopy) : matches?.[0];
     if (day && file) this.save(key, day);
     return file;
   }

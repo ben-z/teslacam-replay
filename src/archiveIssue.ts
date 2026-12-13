@@ -8,7 +8,8 @@ const messages = {
   movie: "A video is missing a readable capture time. Check the recording files.",
   conflict: "Two recordings have the same capture time. Check for duplicate footage.",
   offset: "A recording’s filename and camera clock disagree. Check the recording files.",
-  duplicate: "More than one file matches the same recording and camera. Check for duplicates.",
+  duplicate: "Drive couldn’t confirm whether duplicate camera files match. Check the originals.",
+  different: "Different videos have the same camera filename. Check the original recordings.",
   layout: "A file doesn’t match the expected recording folder or camera layout.",
   empty: "A video has no readable file size. Check that the upload finished.",
 } as const;

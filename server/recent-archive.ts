@@ -7,6 +7,7 @@ import {
   type DriveFileSource,
   type GDriveLiteClient,
 } from "./gdrive-lite.js";
+import { matchingCopy, resolveRecording } from "./recording-copies.js";
 import { mapLimit } from "./map-limit.js";
 import { InFlight } from "./in-flight.js";
 import { RecordingIndex } from "./recording-index.js";
@@ -113,16 +114,19 @@ export class RecentArchive {
   private async findFile(segment: string, camera: string): Promise<DriveEntry | null> {
     const name = `${segment}-${camera}.mp4`;
     const file = this.index.listedFile("RecentClips", segment, name)
-      ?? await this.findPath(`/RecentClips/${segment.slice(0, 10)}/${name}`, "file");
+      ?? await resolveRecording(this.drive, `/RecentClips/${segment.slice(0, 10)}`, name);
     if (!file) return null;
     this.validateFile(file, segment.slice(0, 10));
     return file;
   }
 
   private async dateFolder(date: string) {
-    const folder = await this.findPath(`/RecentClips/${date}`, "folder");
-    if (!folder) throw new HTTPException(404, { message: "RecentClips archive day not found" });
-    return folder;
+    try {
+      return await this.drive.resolvePath(`/RecentClips/${date}`, "folder");
+    } catch (error) {
+      if (error instanceof DriveNotFoundError) throw new HTTPException(404, { message: "RecentClips archive day not found" });
+      throw error;
+    }
   }
 
   // The measurement workflow can check the complete listing without
@@ -136,13 +140,21 @@ export class RecentArchive {
   private async readListing(
     date: DriveEntry, order: "default" | "recent", visit?: (files: DriveEntry[]) => Promise<void>, previousSize = 0,
   ) {
-    const entries: DriveEntry[] = [];
+    const byName = new Map<string, DriveEntry>();
     const joined = await this.drive.visitPages(this.drive.folderRef(date), ({ files }) => {
-      for (const file of files) this.validateFile(file, date.name);
-      entries.push(...files);
-      return visit?.(files);
+      const added: DriveEntry[] = [];
+      for (const file of files) {
+        this.validateFile(file, date.name);
+        const prior = byName.get(file.name);
+        if (!prior) added.push(file);
+        byName.set(file.name, prior ? matchingCopy(prior, file) : file);
+      }
+      // A later page may supply a different canonical ID with identical
+      // bytes. The first copy has already established this name’s clock.
+      return added.length ? visit?.(added) : undefined;
     }, order, previousSize);
     if (joined) countJoinedFiles(joined);
+    const entries = [...byName.values()];
     const listings = [{ folder: date, files: entries }];
     const etag = archiveRevision("RecentClips", date.name, listings);
     return { entries, listings, etag, joined };
@@ -151,7 +163,7 @@ export class RecentArchive {
   private async scanDay(date: DriveEntry, priority: number, previous?: string): Promise<DayRead> {
     const snapshot = this.index.completeDay("RecentClips", date.name);
     const order = { priority };
-    const clocks = new Map<string, number>();
+    const clocks = new Map<string, { source: DriveFileSource; time: number }>();
     let previousSize = 0;
     for (const event of snapshot?.events ?? []) {
       for (const clip of event.clips) {
@@ -159,19 +171,19 @@ export class RecentArchive {
         // Only the preferred camera supplied this clock. A new Front for
         // a formerly rear-only minute must establish its own capture time.
         const source = clip.sourceByCamera?.[clip.cameras[0]];
-        if (source) clocks.set(sourceIdentity(source), clip.captureTimeMs);
+        if (source) clocks.set(source.name, { source, time: clip.captureTimeMs });
       }
     }
     const captureTime = (file: DriveEntry) => {
-      if (clocks.size) {
+      const known = clocks.get(file.name);
+      if (known) {
         const { identity } = this.drive.streamSource(this.drive.fileSource(file));
-        const known = clocks.get(identity);
-        if (known !== undefined) return known;
+        if (identity === sourceIdentity(known.source)) return known.time;
       }
       return this.drive.captureTime(file, order);
     };
 
-    const times = new Map<string, number | undefined>();
+    const times = new Map<string, number>();
     const { entries, listings, etag } = await this.readListing(date, "recent", async (files) => {
       // With the same snapshot, a new file already proves the day changed.
       // Start its read while more pages arrive. After a server restart the
@@ -179,11 +191,14 @@ export class RecentArchive {
       if (previous && snapshot?.etag !== previous) return;
       // A timestamp can straddle pages. Only Front is guaranteed to be the
       // preferred source before we have all cameras for the entire day.
-      const fronts = files.filter((file) => file.name.endsWith("-front.mp4"));
-      for (const file of fronts) {
-        if (times.has(file.name)) throw new ArchiveIssue("duplicate", `Duplicate recording file: ${file.name}`);
-        times.set(file.name, undefined);
-      }
+      // Another copy of a known name may sort before its canonical ID.
+      // Defer only these ambiguous names. A changed revision of the same
+      // file can start loading immediately alongside the remaining pages.
+      const fronts = files.filter((file) => {
+        if (!file.name.endsWith("-front.mp4")) return false;
+        const known = clocks.get(file.name);
+        return !known || known.source.id === file.id;
+      });
       const read = async (file: DriveEntry) => {
         times.set(file.name, await captureTime(file));
       };
@@ -215,15 +230,6 @@ export class RecentArchive {
     }
     if (!file.size || !/^[1-9]\d*$/.test(file.size)) {
       throw new ArchiveIssue("empty", `RecentClips recording has no valid video size: ${date}/${file.name}`);
-    }
-  }
-
-  private async findPath(path: string, type: "folder" | "file"): Promise<DriveEntry | null> {
-    try {
-      return await this.drive.resolvePath(path, type);
-    } catch (error) {
-      if (error instanceof DriveNotFoundError) return null;
-      throw error;
     }
   }
 }

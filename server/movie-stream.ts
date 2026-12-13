@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { pipeline } from "node:stream/promises";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout } from "node:timers/promises";
 import { recordGateway, timeDrive } from "./server-timing.js";
 
 // Tesla MP4s normally end with a small 'moov' box. FFmpeg opens byte 0,
@@ -11,6 +11,8 @@ import { recordGateway, timeDrive } from "./server-timing.js";
 // Serve the original bytes, including for fast-start and unusual layouts.
 const TAIL = 64 * 1024;
 const REWIND = 1024 * 1024;
+const PROBE_PAUSE_AT = REWIND / 2;
+const PROBE_GRACE_MS = 125;
 
 export interface Movie {
   url: string;
@@ -95,16 +97,21 @@ export async function openMovieStream({ url, headers, sizeBytes: size, observe }
     return value;
   }
 
+  let passes = 0;
   async function* read(start: number, signal?: AbortSignal) {
-    const probe = start === 0;
     // Speculation is optional. If it fails (or the tail is larger than our
     // window), the actual seek still goes to Drive for the exact offset.
-    if (probe && size > TAIL) tail ??= readTail().catch(() => null);
+    if (!start && size > TAIL) tail ??= readTail().catch(() => null);
     if (start >= tailStart && tail) {
       const bytes = await tail;
       if (bytes) { yield bytes.subarray(start - tailStart); return; }
     }
+    passes++;
+    const probe = passes === 1 && start === 0;
     while (start < size && !signal?.aborted) {
+      // One decoder owns this URL. Once it has reopened the media, the
+      // superseded probe must never start a new upstream range of its own.
+      if (probe && passes > 1) return;
       if (start < position && prefix) {
         const replay = prefix.subarray(start, position);
         start = position;
@@ -121,9 +128,18 @@ export async function openMovieStream({ url, headers, sizeBytes: size, observe }
         }).finally(() => { pending = undefined; }));
         start += chunk.length;
         yield chunk;
-        // Local writes can outrun the FIN from FFmpeg's initial probe.
-        // Let the socket close before discarding the rewind buffer.
-        if (probe && prefix) await setImmediate();
+        // A fast provider can fill the OS send buffer before FFmpeg
+        // closes its probe. Give the decoder one chance to request the
+        // trailer before we discard the rewind buffer. Seeks and the
+        // actual playback read run independently of this probe.
+        if (probe && prefix) {
+          // The marker only skips this pause for fast-start movies.
+          // Every actual byte and requested range is validated as usual.
+          if (size > REWIND && start >= PROBE_PAUSE_AT && start - chunk.length < PROBE_PAUSE_AT &&
+              !prefix.subarray(0, start).includes("moov")) {
+            await setTimeout(PROBE_GRACE_MS, undefined, { signal });
+          } else await setImmediate();
+        }
       } else {
         yield* await range(start);
         return;

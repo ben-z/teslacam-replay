@@ -97,6 +97,14 @@ function resources(mediaOnly) {
         }
         continue;
       }
+      if (metric.name === "copies") {
+        const copies = /^matched=(\d+) repeated=(\d+)$/.exec(metric.description);
+        if (copies) {
+          values.copies = Number(copies[1]);
+          values.repeated = Number(copies[2]);
+        }
+        continue;
+      }
       if (metric.name === "joined") {
         const joined = /^files=(\d+)$/.exec(metric.description);
         if (joined) values.joined = Number(joined[1]);
@@ -556,7 +564,7 @@ async function timelineWeek(page, address) {
   // Resource Timing can omit a failed request whose body was cancelled.
   // Collect its HTTP outcome separately. Never export a URL or error text.
   const isDay = (url) => /^\/api\/archive\/(Saved|Recent|Sentry)Clips\/\d{4}-\d{2}-\d{2}$/.test(new URL(url).pathname);
-  const issues = ["drive", "header", "timeout", "busy", "movie", "conflict", "offset", "duplicate", "layout", "empty"];
+  const issues = ["drive", "header", "timeout", "busy", "movie", "conflict", "offset", "duplicate", "layout", "empty", "different"];
   // Chromium also emits requestfailed for consumed 304s and for an
   // HTTP error whose body the viewer discarded. Count either just once.
   const noBody = new WeakSet();
@@ -623,6 +631,7 @@ async function timelineWeek(page, address) {
     ...result, ms, weeks, requests: days.length, recent: recent.length, firstRecent,
     responses, httpErrors, transport, status, issue, upstreamStatus,
     coldDays: cold.length, firstCold: cold[0] ?? 0, halfCold: cold[Math.ceil(cold.length / 2) - 1] ?? 0,
+    copies: sum("copies"), repeated: sum("repeated"),
     clocks: sum("clocks"), inherited: sum("inheritedClocks"), local: sum("localClocks"),
     outbound: sum("upheaderCalls"), fresh: sum("upheaderFresh"),
     connect: sum("upheaderConnect"), firstByte: sum("upheaderFirst"), upstream: sum("upheaderTotal"),

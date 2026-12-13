@@ -1,6 +1,7 @@
 import { ArchiveIssue } from "../src/archiveIssue.js";
 import type { DriveEntry, DriveFileSource, DriveFolderRef, DriveList, DriveThumbnailSource } from "./gdrive-lite.js";
 import { CAPTURE_CONFIG } from "./gdrive-lite.js";
+import { matchingCopy } from "./recording-copies.js";
 import { mapLimit } from "./map-limit.js";
 import { recordingOffsetMs, recordingWallTimeMs } from "../src/playback.js";
 import { ALL_CAMERAS, type DashcamEvent as PublicDashcamEvent, type EventClip as PublicEventClip } from "../src/types.js";
@@ -214,8 +215,8 @@ function groupClips(entries: DriveEntry[]): Map<string, Map<string, DriveEntry>>
       cameras = new Map();
       segments.set(timestamp, cameras);
     }
-    if (cameras.has(camera)) throw new ArchiveIssue("duplicate", `Duplicate recording file: ${file.name}`);
-    cameras.set(camera, file);
+    const previous = cameras.get(camera);
+    cameras.set(camera, previous ? matchingCopy(previous, file) : file);
   }
   return segments;
 }

@@ -1,10 +1,12 @@
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
-import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openMovieStream } from "./movie-stream";
 
-const movie = randomBytes(2 * 1024 * 1024);
+// Distinct offsets make gaps and duplicated bytes visible. Keep this
+// fixture deterministic and free of accidental fast-start markers.
+const movie = Buffer.alloc(2 * 1024 * 1024);
+for (let i = 0; i < movie.length; i += 4) movie.writeUInt32BE(i, i);
 const tail = movie.length - 65536;
 let requests: number[];
 let responder: (start: number, res: ServerResponse) => void;
@@ -98,6 +100,34 @@ describe("FFmpeg movie input", () => {
     await playing;
     expect(Buffer.concat(seen).equals(movie)).toBe(true);
     expect(requests.sort((a, b) => a - b)).toEqual([0, tail]);
+  });
+
+  it("hands a fast source to the rewind even with a lingering probe and permits reopening byte zero", async () => {
+    const seen: Buffer[] = [];
+    stream.close();
+    stream = await openMovieStream({
+      url, sizeBytes: movie.length, headers: { Authorization: "test" },
+      observe: (prefix) => {
+        seen.push(Buffer.from(prefix));
+        return (chunk) => seen.push(Buffer.from(chunk));
+      },
+    });
+    const probe = (await get(0)).body!.getReader();
+    let read = 0;
+    while (read < 512 * 1024) {
+      const { value, done } = await probe.read();
+      expect(done).toBe(false);
+      read += value!.length;
+    }
+    // Hold the initial socket open through both seeks. On a fast source
+    // this used to issue another Drive read and lose part of the movie.
+    await expectRange(tail + 20);
+    await expectRange(48);
+    expect(Buffer.concat(seen).equals(movie)).toBe(true);
+    expect(requests.sort((a, b) => a - b)).toEqual([0, tail]);
+    await probe.cancel().catch(() => {});
+    await expectRange(0);
+    expect(requests).toEqual([0, tail, 0]);
   });
 
   it("plays the entire movie when the optional observer fails", async () => {
