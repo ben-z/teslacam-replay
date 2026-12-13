@@ -43,7 +43,7 @@ function observe() {
     if (event.target instanceof HTMLImageElement && event.target.closest(".browse-card")) mark("preview");
   }, true);
   document.addEventListener("click", (event) => {
-    if (event.target.closest(".browse-card-open")) {
+    if (event.target.closest(".browse-card-open, .timeline-session-button")) {
       Object.assign(marks, {
         click: performance.now(), shell: null, decoded: null, frame: null, played: null, furthest: 0, rewind: 0,
       });
@@ -79,6 +79,10 @@ function resources(mediaOnly) {
       status: entry.responseStatus, cached: Number(!entry.transferSize && entry.responseStatus === 200),
       transfer: entry.transferSize,
     };
+    if (key === "Manifest" || key.endsWith("Day")) {
+      values.beforeRequest = Math.max(0, entry.requestStart - entry.startTime);
+      values.multiplexed = Number(["h2", "h3"].includes(entry.nextHopProtocol));
+    }
     if (key === "Chunk" && entry.transferSize && entry.responseStatus === 200) {
       values.body = entry.responseEnd - entry.responseStart;
     }
@@ -525,6 +529,64 @@ async function previousDate(page, address, repeat = false) {
   }
 }
 
+// Run separately by request. A single week can include thousands of
+// capture times. Keep all date labels and recording identities private.
+async function timelineWeek(page, address) {
+  const prefix = "timeline";
+  await openLibrary(page, prefix, address);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const now = () => page.evaluate(() => performance.now());
+  await button("All").click();
+  await page.locator(".browse-progress").waitFor({ state: "hidden" });
+  await page.evaluate(() => performance.clearResourceTimings());
+  stage = prefix + "-open";
+  const start = await now();
+  await button("Timeline").click();
+  // The library stays mounted during playback. Measure its completion
+  // independently of how long we spend in the player.
+  const loaded = page.waitForFunction(() => document.querySelector(".recent-scan-status") &&
+    (document.querySelector(".browse-error") || !document.querySelector(".timeline-loading, .browse-progress")) &&
+    performance.now(), undefined, { timeout: 360_000 }).then((handle) => handle.jsonValue()).catch(() => 0);
+  await page.locator(".timeline-recordings summary").first().click();
+  const recording = page.locator(".timeline-session-button:visible").first();
+  await recording.waitFor();
+  const pending = await page.locator(".browse-progress").count();
+  await recording.click();
+  await page.waitForFunction(() => window.bench.frame &&
+    [...document.querySelectorAll("video")].some((v) => v.currentSrc && v.readyState >= 2));
+  const { frame, click } = await page.evaluate(() => window.bench);
+  report(stage, { ms: click - start, frame: frame - click, pending });
+  await summarize(page, prefix, true);
+  await button("Back to browse").click();
+  stage = prefix + "-week";
+  await page.locator(".recent-scan-status").waitFor();
+  const completed = await loaded;
+  if (!completed) throw new Error();
+  const result = await page.evaluate(() => ({
+    days: document.querySelectorAll(".timeline-day").length,
+    sessions: document.querySelectorAll(".timeline-segment").length,
+    errors: document.querySelectorAll(".browse-error").length,
+    overflow: Math.max(0, document.documentElement.scrollWidth - innerWidth),
+  }));
+  const ms = completed - start;
+  const rows = await page.evaluate(resources, false);
+  const recent = rows.RecentDay ?? [];
+  const days = [...(rows.SavedDay ?? []), ...(rows.SentryDay ?? []), ...recent];
+  const sum = (key) => days.reduce((total, entry) => total + (entry[key] ?? 0), 0);
+  const firstRecent = recent.length ? Math.min(...recent.map((entry) => entry.start + entry.ms)) - start : 0;
+  const failures = days.filter((entry) => entry.status !== 200 && entry.status !== 304).length;
+  const invalid = failures || result.errors || result.overflow || !result.days || !result.sessions;
+  report(stage, {
+    ...result, ms, requests: days.length, recent: recent.length, firstRecent,
+    pages: sum("listpageCalls"), headers: sum("headerCalls"), headerBytes: sum("headerBytes"),
+    headerWait: sum("headerwait"), slowest: Math.max(0, ...days.map((entry) => entry.ms)),
+    beforeRequestMax: Math.max(0, ...days.map((entry) => entry.beforeRequest)),
+    failures, failed: Number(Boolean(invalid)),
+  });
+  if (invalid) failed = true;
+  await summarize(page, prefix, false);
+}
+
 // Recreate pressure on unequal camera bitrates without changing the server.
 // Each run has a new HTTP cache, so the high-bitrate stream competes for
 // bandwidth with all the others. Seek near the end of a one-second fragment.
@@ -602,6 +664,9 @@ try {
         // Reuse the same server with no saved days or HTTP cache.
         await freshPage({ width: 390, height: 844 }, (tab) => previousDate(tab, address, true));
       }
+    }
+    if (process.env.REPLAY_TIMELINE === "true") {
+      await freshPage({ width: 390, height: 844 }, (tab) => timelineWeek(tab, address));
     }
   } catch (error) {
     await summarize(page, "partial", false).catch(() => {});

@@ -60,6 +60,47 @@ describe("multi-camera recovery", () => {
     }
   });
 
+  it.each(["refilled", "missing", "slow", "seeking", "drops", "late", "repeated"])(
+    "only retries a delayed refill when the entire grid can sustain it (%s)", (scenario) => {
+      const { sync, cameras } = grid();
+      const starve = (time: number) => {
+        for (const camera of cameras) {
+          camera.readyState = 2;
+          camera.buffered.end = () => 1.03;
+        }
+        sync.pace(cameras, 2, time);
+        expect(sync.holding).toBe(true);
+        for (const camera of cameras) {
+          camera.readyState = 4;
+          camera.buffered.end = () => 2.3;
+        }
+        sync.pace(cameras, 2, time + 800);
+        expect(sync.holding).toBe(false);
+        expect(sync.rate).toBe(1);
+      };
+      starve(200);
+      for (const camera of cameras) camera.buffered.end = () => 4.1;
+      if (scenario === "seeking") cameras[1].seeking = true;
+      if (scenario === "slow") cameras[2].buffered.end = () => 2.5;
+      if (scenario === "drops") {
+        for (const camera of cameras) {
+          camera.quality.totalVideoFrames += 20;
+          camera.quality.droppedVideoFrames += 9;
+        }
+      }
+      sync.pace(scenario === "missing" ? cameras.slice(1) : cameras, 2, scenario === "late" ? 4800 : 1450, cameras.length);
+      expect(sync.rate).toBe(["refilled", "repeated"].includes(scenario) ? 2 : 1);
+      if (scenario === "repeated") {
+        starve(2300);
+        for (const camera of cameras) camera.buffered.end = () => 5;
+        sync.pace(cameras, 2, 3350);
+        expect(sync.rate).toBe(1);
+        sync.pace(cameras, 2, 10300);
+        expect(sync.rate).toBe(2);
+      }
+    },
+  );
+
   it("uses the normal buffer target as soon as the 2× retry window expires", () => {
     const { sync, cameras } = grid();
     for (const camera of cameras) {
