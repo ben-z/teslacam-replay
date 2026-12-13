@@ -19,7 +19,7 @@ function preloadPlayer() {
 
 type OpenRecording = {
   event: DashcamEvent;
-  bookmark?: ArchiveDay;
+  sourceDay?: ArchiveDay;
   initialTime: number;
   refreshing?: boolean;
   Player: typeof import("./components/Player").Player;
@@ -77,10 +77,10 @@ export function App({ library }: { library?: RecordingArchive }) {
   );
   const [opened, setOpened] = useState<OpenRecording | null>(null);
   const selectedEvent = opened?.event;
-  const bookmarkKey = opened?.bookmark && archiveDayKey(opened.bookmark);
-  const bookmarkNotice = !bookmarkKey ? undefined
-    : archive.errors[bookmarkKey] ? "Couldn’t check for changes"
-    : archive.days[bookmarkKey] !== opened?.bookmark ? "Recordings changed for this day" : undefined;
+  const sourceDayKey = opened?.sourceDay && archiveDayKey(opened.sourceDay);
+  const archiveNotice = !sourceDayKey ? undefined
+    : archive.errors[sourceDayKey] ? "Couldn’t check for changes"
+    : archive.days[sourceDayKey] !== opened?.sourceDay ? "Recordings changed for this day" : undefined;
   // The filtered list of events the user was browsing when they selected an event
   const [browseList, setBrowseList] = useState<DashcamEvent[]>([]);
   const browseFocusRef = useRef<HTMLElement | null>(null);
@@ -109,22 +109,21 @@ export function App({ library }: { library?: RecordingArchive }) {
     setEventError(null);
     try {
       const resolve = async () => {
-        const bookmark = !check && route.type === "RecentClips"
-          ? await recordings.restoreRecentBookmark(route.id) : undefined;
+        if (!check && route.type === "RecentClips") await recordings.restoreRecentBookmark(route.id);
         if (request !== routeRequest.current) return;
         const known = !check && recordings.readyRecording(route.type, route.id);
-        const event = known || await fetchEvent(route.type, route.id, !!check);
-        return { event, fetched: !known, bookmark: bookmark?.events.includes(event) ? bookmark : undefined };
+        if (known) return { ...known, fetched: false };
+        return { event: await fetchEvent(route.type, route.id, !!check), fetched: true, sourceDay: undefined };
       };
       // Resolve the code and recording together. Suspending on a second
       // import during render delays even a fully cached first frame.
       const [result, { Player }] = await Promise.all([resolve(), active?.current ?? loadPlayer()]);
       if (!result || request !== routeRequest.current) return;
-      const { event: canonical, fetched, bookmark } = result;
+      const { event: canonical, fetched, sourceDay } = result;
       // Keep the decoded frame, camera selections and buffers when Drive
       // confirms every file. A failed stream still needs a fresh playlist.
       if (active && !active.reload && canonical.revision && canonical.revision === active.current.event.revision) {
-        setOpened({ ...active.current, refreshing: false, bookmark: undefined });
+        setOpened({ ...active.current, refreshing: false, sourceDay: undefined });
         return;
       }
       // A day can take seconds to scan. Respect a seek during that wait.
@@ -134,7 +133,7 @@ export function App({ library }: { library?: RecordingArchive }) {
       writeEntry(canonical, { ...entry, captureTimeMs: requestedCaptureTime });
       const initialTime = requestedCaptureTime === undefined || !canonical.clips.length ? 0 : Math.max(0,
         (requestedCaptureTime - canonical.clips[0].captureTimeMs) / 1000);
-      setOpened({ event: canonical, initialTime, Player, bookmark });
+      setOpened({ event: canonical, initialTime, Player, sourceDay });
     } catch (error) {
       if (request === routeRequest.current) {
         if (active) setOpened({ ...active.current, refreshing: false });
@@ -247,7 +246,7 @@ export function App({ library }: { library?: RecordingArchive }) {
           <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
             <opened.Player
               event={opened.event}
-              bookmarkNotice={bookmarkNotice}
+              archiveNotice={archiveNotice}
               initialTime={opened.initialTime}
               onBack={handleBack}
               onPosition={rememberPosition}

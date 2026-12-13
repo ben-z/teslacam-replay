@@ -322,6 +322,42 @@ try {
   await button("Sentry").click();
   await button("Saved").click();
   await page.locator(".browse-card-img.loaded").first().waitFor();
+  // A new profile has no browser history for July. Keep its live check
+  // blocked until the old recording is actually playing, then fail it.
+  const savedDay = "/api/archive/SavedClips/2026-07-01";
+  const confirmed = await page.request.get(origin + savedDay);
+  assert.equal(confirmed.status(), 200);
+  const other = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "en-US" });
+  other.setDefaultTimeout(15_000);
+  other.on("pageerror", (error) => errors.push(error.message));
+  const otherButton = (name) => other.getByRole("button", { name, exact: true });
+  let releaseCheck, validator;
+  const held = new Promise((resolve) => { releaseCheck = resolve; });
+  await other.route((url) => url.pathname === savedDay, async (route) => {
+    if (new URL(route.request().url()).searchParams.has("preview")) return route.continue();
+    validator = route.request().headers()["if-none-match"];
+    await held;
+    await route.fulfill({ status: 503, body: "" });
+  });
+  try {
+    await other.goto(origin);
+    await otherButton("Saved").click();
+    await otherButton(/^Archive date,/).click();
+    await other.getByLabel("Archive month").selectOption("2026-07");
+    await otherButton(/July 1, 2026/).click();
+    await otherButton(/Open Saved recording .*Oakland/).click();
+    await otherButton("Play").click();
+    await other.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
+    assert(validator && validator === confirmed.headers().etag, "Validate the exact preview while playing");
+  } finally {
+    releaseCheck();
+  }
+  await other.getByText("Couldn’t check for changes").waitFor();
+  await otherButton("Pause").click();
+  await otherButton("Refresh").click();
+  await other.getByText("Couldn’t check for changes").waitFor({ state: "hidden" });
+  assert(await other.locator("video").first().evaluate((video) => video.currentTime >= 0.5));
+  await other.close();
   assert.deepEqual(errors, []);
   console.log(`Passed ${engine} playback, date navigation, focus restoration, responsive layout and accessibility checks.`);
 } finally {

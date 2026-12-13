@@ -51,11 +51,19 @@ export async function fetchArchiveCatalog(type: RecordingType): Promise<ArchiveC
   return catalog;
 }
 
-export async function fetchArchiveDay({ type, date }: ArchiveDayKey, previous?: ArchiveDay): Promise<ArchiveDay> {
+export async function fetchArchiveDay(
+  key: ArchiveDayKey,
+  previous?: ArchiveDay,
+  showPreview?: (day: ArchiveDay) => void,
+): Promise<ArchiveDay> {
+  const { type, date } = key;
   const token = catalogTokens.get(type);
-  const query = token ? `?catalog=${encodeURIComponent(token)}` : "";
+  const params = new URLSearchParams();
+  if (token) params.set("catalog", token);
+  if (showPreview && !previous) params.set("preview", "1");
+  const query = params.toString();
   const validator = previous?.type === type && previous.date === date && isDayETag(previous.etag) ? previous.etag : undefined;
-  const res = await fetch(`${API_BASE}/archive/${type}/${date}${query}`, {
+  const res = await fetch(`${API_BASE}/archive/${type}/${date}${query && "?" + query}`, {
     cache: "no-store",
     ...(validator && { headers: { "If-None-Match": validator } }),
   });
@@ -65,7 +73,15 @@ export async function fetchArchiveDay({ type, date }: ArchiveDayKey, previous?: 
   const day: unknown = await res.json();
   assertArchiveDay(day);
   if (day.type !== type || day.date !== date) throw new Error(`Expected ${type}/${date} recordings, received ${day.type}/${day.date}.`);
-  return isDayETag(etag) ? { ...day, etag } : day;
+  const result = isDayETag(etag) ? { ...day, etag } : day;
+  if (res.headers.get("X-Archive-Preview") === "1") {
+    if (!showPreview || previous || !isDayETag(etag)) throw new Error("Invalid archive preview.");
+    showPreview(result);
+    // The caller only receives a final result after the live check. A
+    // matching 304 preserves the rendered object, including its identity.
+    return fetchArchiveDay(key, result);
+  }
+  return result;
 }
 
 export async function fetchEvent(type: RecordingType, id: string, refresh: boolean): Promise<DashcamEvent> {

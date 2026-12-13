@@ -130,7 +130,7 @@ if (appOrigin !== undefined) {
   app.use("/api/*", cors({
     origin: "*",
     allowHeaders: ["Content-Type", "If-None-Match"],
-    exposeHeaders: ["ETag", "X-Archive-Catalog"],
+    exposeHeaders: ["ETag", "X-Archive-Catalog", "X-Archive-Preview"],
   }));
 }
 app.use("/api/*", async (c, next) => {
@@ -277,8 +277,13 @@ app.get("/api/archive/:type/:date", async (c) => {
   } catch {
     return c.json({ error: "Invalid archive date" }, 400);
   }
-  c.header("Cache-Control", "no-cache");
-  const { events, etag } = await library.archiveDay(type, date, c.req.query("catalog"), c.req.header("If-None-Match"));
+  // Only a viewer explicitly prepared to revalidate can get a preview.
+  // A miss takes the normal path without an extra request or Drive scan.
+  const previous = c.req.header("If-None-Match");
+  const preview = !previous && c.req.query("preview") === "1" ? library.previewDay(type, date) : undefined;
+  c.header("Cache-Control", preview ? "private, no-store" : "no-cache");
+  if (preview) c.header("X-Archive-Preview", "1");
+  const { events, etag } = preview ?? await library.archiveDay(type, date, c.req.query("catalog"), previous);
   if (etag) c.header("ETag", etag);
   if (events === null) return c.body(null, 304);
   return c.json({ type, date, events: publicEvents(events) });

@@ -126,17 +126,18 @@ export class RecordingArchive {
     const day = this.state.days[type + "/" + date];
     const details = this.state.details.filter((event) => event.type === type && event.id.slice(0, 10) === date);
     const events = day ? details.reduce(replaceEventSnapshot, day.events) : details.filter((event) => this.previews.has(event));
-    return events.find((event) => event.id === id);
+    const event = events.find((event) => event.id === id);
+    // Retain the exact day used for playback while the final check runs.
+    // A directly refreshed recording can be newer than the day it overlays.
+    if (event) return { event, sourceDay: day?.events.includes(event) ? day : undefined };
   }
 
   /** A cold Recent bookmark can otherwise wait for every clock on the
    * day. Check just its saved date, then reuse the normal revalidation
    * path. A slow or blocked database must not strand the direct link. */
-  async restoreRecentBookmark(id: string): Promise<ArchiveDay | undefined> {
+  async restoreRecentBookmark(id: string): Promise<void> {
     const key = { type: "RecentClips", date: id.slice(0, 10) } as const;
-    if (this.started) return;
-    const existing = this.state.days[archiveDayKey(key)];
-    if (existing) return existing;
+    if (this.started || this.state.days[archiveDayKey(key)]) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const fallback = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 100); });
     try {
@@ -145,10 +146,7 @@ export class RecordingArchive {
       if (this.started || !saved || !day || day.type !== key.type || day.date !== key.date
         || !isDayETag(day.etag) || !day.events.some((event) => event.id === id)) return;
       this.mergeSaved(saved);
-      const current = this.state.days[archiveDayKey(key)];
-      if (current !== day) return current;
-      void this.loadDay(key, true);
-      return day;
+      if (this.state.days[archiveDayKey(key)] === day) void this.loadDay(key, true);
     } finally {
       clearTimeout(timer);
     }
@@ -226,12 +224,19 @@ export class RecordingArchive {
     return this.request(id, async () => {
       const detailsAtStart = this.state.details;
       const existing = this.state.days[id];
-      const day = existing?.etag ? await fetchArchiveDay(key, existing) : await fetchArchiveDay(key);
+      const showPreview = (day: ArchiveDay) => {
+        if (this.state.days[id] || !this.state.catalogs[key.type]?.dates.includes(key.date)) return;
+        this.previews.add(day);
+        this.mergeSaved({ catalogs: [], days: [day] });
+      };
+      const day = !existing && !refresh
+        ? await fetchArchiveDay(key, undefined, showPreview)
+        : existing?.etag ? await fetchArchiveDay(key, existing) : await fetchArchiveDay(key);
       // A catalog refresh can remove this day while its scan is running.
       if (!this.state.catalogs[key.type]?.dates.includes(key.date)) return;
       const details = this.state.details.filter((event) => event.type !== key.type || event.id.slice(0, 10) !== key.date
         || (!this.previews.has(event) && !detailsAtStart.includes(event)));
-      if (existing === day) {
+      if (this.state.days[id] === day) {
         // A validated server preview has never been saved on this device.
         if (this.previews.delete(day)) this.persist(writeArchiveDay(day));
         if (details.length !== this.state.details.length) this.update({ details });
