@@ -7,12 +7,17 @@ export interface DaySnapshot {
   etag?: string;
 }
 
-export type DayRead = DaySnapshot | { events: null; etag: string };
+export interface FolderListing {
+  folder: DriveEntry;
+  files: DriveEntry[];
+}
+
+export type DayRead = DaySnapshot | { events: null; etag: string; listings: FolderListing[] };
 
 /** Hash a complete listing, including camera names, folder membership,
  * content revisions and thumbnail availability. Never send file IDs to the
  * browser. Change the version when scan or public event semantics change. */
-export function archiveRevision(type: EventType, date: string, groups: { folder: DriveEntry; files: DriveEntry[] }[]) {
+export function archiveRevision(type: EventType, date: string, groups: FolderListing[]) {
   const hash = createHash("sha256").update(JSON.stringify([type, date]));
   // Provider pagination and listing order can change independently of files.
   for (const { folder, files } of [...groups].sort((a, b) => a.folder.name.localeCompare(b.folder.name))) {

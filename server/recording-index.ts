@@ -1,12 +1,20 @@
 import { HTTPException } from "hono/http-exception";
 import type { DashcamEvent, EventType } from "./scan.js";
-import type { DayRead, DaySnapshot } from "./archive-revision.js";
+import type { DayRead, DaySnapshot, FolderListing } from "./archive-revision.js";
+
+const dayKey = (type: string, date: string) => type + "/" + date.slice(0, 10);
+const folderName = (type: string, id: string) => type === "RecentClips" ? id.slice(0, 10) : id;
 
 class Recordings extends Map<string, DashcamEvent> {
   complete?: DaySnapshot;
+  listings?: FolderListing[];
   checkedAt = 0;
+
+  forgetFolder(name: string) {
+    this.complete = undefined;
+    this.listings = this.listings?.filter(({ folder }) => folder.name !== name);
+  }
 }
-const dayKey = (type: string, date: string) => type + "/" + date.slice(0, 10);
 
 /** Keep private Drive references near the current browsing window. Each
  * partition owns the aliases for one source and folder date. A miss falls
@@ -30,7 +38,7 @@ export class RecordingIndex {
     return this.read(key, id, load, (event) => {
       if (!event) return this.remove(type, id);
       const day = this.days.get(key) ?? new Recordings();
-      day.complete = undefined;
+      day.forgetFolder(id);
       day.set(id, event);
       this.save(key, day);
     });
@@ -44,6 +52,18 @@ export class RecordingIndex {
     return event;
   }
 
+  /** A 304 after a restart proves the listing but doesn't supply capture
+   * times. Use it for exact files only, never as a public event snapshot. */
+  listedFile(type: EventType, id: string, name: string) {
+    const key = dayKey(type, id);
+    const day = this.days.get(key);
+    const parent = folderName(type, id);
+    const files = day?.listings?.find(({ folder }) => folder.name === parent)?.files;
+    const file = files?.find((entry) => entry.name === name);
+    if (day && file) this.save(key, day);
+    return file;
+  }
+
   /** A startup preview must be recent, complete and revalidatable. */
   preview(type: EventType, date: string, since: number): DaySnapshot | undefined {
     const day = this.days.get(dayKey(type, date));
@@ -53,7 +73,7 @@ export class RecordingIndex {
   remove(type: string, id: string) {
     const day = this.days.get(dayKey(type, id));
     if (!day) return;
-    day.complete = undefined;
+    day.forgetFolder(folderName(type, id));
     const previous = day.get(id);
     for (const [alias, candidate] of day) {
       if (alias === id || previous?.id === candidate.id) day.delete(alias);
@@ -111,7 +131,11 @@ export class RecordingIndex {
         if (indexed?.complete?.etag === result.etag) {
           indexed.checkedAt = Date.now();
           this.save(key, indexed);
-        } else this.days.delete(key);
+        } else {
+          const day = new Recordings();
+          day.listings = result.listings;
+          this.save(key, day);
+        }
         return;
       }
       const day = new Recordings();

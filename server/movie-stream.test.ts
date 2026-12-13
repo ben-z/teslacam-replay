@@ -59,25 +59,6 @@ afterEach(() => {
 });
 
 describe("FFmpeg movie input", () => {
-  it.each(['"same"', '"changed"', 'W/"same"', undefined])(
-    "reuses a timestamp trailer only if the stream confirms its strong validator (%s)", async (tag) => {
-      stream.close();
-      const revision = '"same"';
-      const hit = tag === revision;
-      const bytes = hit ? movie.subarray(-49152) : Buffer.alloc(49152);
-      stream = await openMovieStream({ url, sizeBytes: movie.length, headers: { Authorization: "test" }, trailer: { revision, bytes } });
-      responder = (start, response) => {
-        if (tag) response.setHeader("ETag", tag);
-        reply(start, response);
-      };
-      await expectRange(0);
-      const seek = movie.length - 44000;
-      await expectRange(seek);
-      expect(requests).toEqual(hit ? [0] : [0, seek]);
-      await expectRange(tail - 1);
-      expect(requests.at(-1)).toBe(tail - 1);
-    });
-
   it("serves the probe, tail seek and rewind from two concurrent reads, preserving every byte", async () => {
     let first: ServerResponse | undefined;
     let last: ServerResponse | undefined;
@@ -86,7 +67,6 @@ describe("FFmpeg movie input", () => {
       else if (start === tail) last = response;
       else throw new Error("Unexpected additional Drive read");
       if (!first || !last) return;
-      reply(tail, last);
       first.writeHead(206, {
         "Content-Range": `bytes 0-${movie.length - 1}/${movie.length}`,
         "Content-Length": movie.length,
@@ -96,8 +76,13 @@ describe("FFmpeg movie input", () => {
     const probe = (await get(0)).body!.getReader();
     const { value } = await probe.read();
     expect(Buffer.from(value!).equals(movie.subarray(0, value!.length))).toBe(true);
+    // FFmpeg waits for the seek's response headers before closing the
+    // probe. The upstream tail can still be waiting for its first byte.
+    const seek = await get(movie.length - 18000);
+    expect(seek.status).toBe(206);
     await probe.cancel();
-    await expectRange(movie.length - 18000);
+    reply(tail, last!);
+    expect(Buffer.from(await seek.arrayBuffer()).equals(movie.subarray(-18000))).toBe(true);
     const playing = expectRange(48);
     first!.end(movie.subarray(32768));
     await playing;

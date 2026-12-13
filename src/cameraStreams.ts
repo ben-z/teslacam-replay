@@ -1,0 +1,118 @@
+import Hls, { type FragBufferedData } from "hls.js/light";
+import { SYNC_THRESHOLD } from "./cameraSync";
+import type { CameraAngle } from "./types";
+
+// A cold manifest may wait for server-side segmentation.
+const HLS_LOAD_TIMEOUT_MS = 120_000;
+
+interface Source {
+  url: string;
+  eventKey: string;
+  timestamp: string;
+  startPosition: number;
+}
+
+interface Stream extends Source {
+  video: HTMLVideoElement;
+  hls?: Hls;
+}
+
+/** One live attachment per camera. The attachment is also the generation
+ * token for callbacks, since retries can have exactly the same URL. */
+export class CameraStreams {
+  private readonly active = new Map<CameraAngle, Stream>();
+
+  get(camera: CameraAngle) {
+    return this.active.get(camera);
+  }
+
+  release(camera: CameraAngle) {
+    const stream = this.get(camera);
+    if (!stream) return;
+    // Detach before notifying the media element or HLS of the change.
+    this.active.delete(camera);
+    stream.video.pause();
+    stream.hls?.destroy();
+    if (stream.video.hasAttribute("src")) {
+      stream.video.removeAttribute("src");
+      stream.video.load();
+    }
+  }
+
+  clear() {
+    for (const camera of this.active.keys()) this.release(camera);
+  }
+
+  attach(
+    camera: CameraAngle, video: HTMLVideoElement, source: Source,
+    onFailure: (camera: CameraAngle) => void,
+    onDuration: (camera: CameraAngle, url: string, duration: number) => void,
+  ) {
+    this.release(camera);
+    const stream: Stream = { ...source, url: new URL(source.url, location.href).href, video };
+    this.active.set(camera, stream);
+    if (Hls.isSupported()) {
+      const hls = new Hls({
+        startPosition: source.startPosition,
+        maxBufferLength: 10,
+        maxMaxBufferLength: 30,
+        manifestLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
+        levelLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
+        fragLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
+      });
+      stream.hls = hls;
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal && this.get(camera) === stream) {
+          console.warn(`HLS fatal error [${camera}]:`, data.type, data.details);
+          onFailure(camera);
+        }
+      });
+      hls.on(Hls.Events.LEVEL_LOADED, (_event, { details }) => {
+        if (!details.live && this.get(camera) === stream) onDuration(camera, details.url, details.totalduration);
+      });
+      hls.loadSource(source.url);
+      if (this.get(camera) === stream) hls.attachMedia(video);
+    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+      video.src = source.url;
+      video.load();
+    } else {
+      onFailure(camera);
+    }
+  }
+
+  ready(camera: CameraAngle) {
+    const stream = this.get(camera);
+    if (!stream || stream.video.readyState < 2) return false;
+    return stream.hls ? stream.hls.latestLevelDetails?.url === stream.url : stream.video.src === stream.url;
+  }
+
+  whenReady(camera: CameraAngle, reused: boolean, notify: () => void) {
+    const stream = this.get(camera);
+    if (!stream) return;
+    const { hls, video, url } = stream;
+    const buffered = (_event: string, data: FragBufferedData) => {
+      if (this.get(camera) === stream && data.frag.baseurl === url) notify();
+    };
+    const playable = () => {
+      if (this.get(camera) === stream && video.readyState >= 3 && this.ready(camera)) notify();
+    };
+    hls?.on(Hls.Events.FRAG_BUFFERED, buffered);
+    if (!hls || reused) video.addEventListener("canplay", playable);
+    return () => {
+      hls?.off(Hls.Events.FRAG_BUFFERED, buffered);
+      video.removeEventListener("canplay", playable);
+    };
+  }
+
+  // The browser clamps a seek past a growing EVENT playlist to its
+  // temporary live edge. Request a playlist covering the target instead.
+  needsPlaylist(camera: CameraAngle, position: number) {
+    const stream = this.get(camera);
+    if (!stream) return false;
+    const details = stream.hls?.latestLevelDetails;
+    if (details) return details.live && position >= details.totalduration;
+    const ranges = stream.video.seekable;
+    if (ranges.length) return position >= ranges.end(ranges.length - 1);
+    return Math.abs(stream.startPosition - position) > SYNC_THRESHOLD;
+  }
+}

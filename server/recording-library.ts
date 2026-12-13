@@ -113,7 +113,7 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
       return { folder, files, event };
     });
     const etag = archiveRevision(type, date, groups);
-    if (etag && previous === etag) return { events: null, etag };
+    if (etag && previous === etag) return { events: null, etag, listings: groups };
     const scanned = previous
       ? await mapLimit(groups, scanConcurrency, ({ folder, files }) => scanFolder(type, folder, files))
       : groups.map(({ event }) => event);
@@ -182,12 +182,13 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
     if (type === "RecentClips") return recentArchive.findClipSource(segment, camera);
 
     if (indexed) return null;
-    return resolveFile(`/${type}/${eventId}/${segment}-${camera}.mp4`);
+    return resolveFile(type, eventId, `${segment}-${camera}.mp4`);
   }
 
-  async function resolveFile(path: string) {
+  async function resolveFile(type: EventFolderType, id: string, name: string) {
     try {
-      return drive.fileSource(await drive.resolvePath(path, "file"));
+      const file = eventIndex.listedFile(type, id, name) ?? await drive.resolvePath(`/${type}/${id}/${name}`, "file");
+      return drive.fileSource(file);
     } catch (error) {
       if (error instanceof DriveNotFoundError) return null;
       throw error;
@@ -199,7 +200,7 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
     if (event) return getEventThumbnail(event);
     // The browser can retain a day across server restarts. Fetch only its
     // exact preview instead of reading every video header to redraw one card.
-    if (type !== "RecentClips") return resolveFile(`/${type}/${id}/thumb.png`);
+    if (type !== "RecentClips") return resolveFile(type, id, "thumb.png");
     if (segment) return recentArchive.findThumbnail(segment);
     // Older clients don't identify the first clip with a native preview.
     const legacy = await findEvent(type, id);

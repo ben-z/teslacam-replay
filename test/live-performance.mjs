@@ -86,14 +86,6 @@ function resources(mediaOnly) {
         }
         continue;
       }
-      if (metric.name === "trailers") {
-        const tails = /^checked=(\d+) strong=(\d+)$/.exec(metric.description);
-        if (tails) {
-          values.tailReads = Number(tails[1]);
-          values.tailValidators = Number(tails[2]);
-        }
-        continue;
-      }
       if (!["app", "drive", "resolve", "list-page", "list-wait", "read-text", "header", "header-wait", "movie", "movie-read", "preview"].includes(metric.name)) continue;
       const name = metric.name.replace("-", "");
       values[name] = metric.duration;

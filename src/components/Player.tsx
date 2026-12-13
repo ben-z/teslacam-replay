@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
-import Hls, { type FragBufferedData } from "hls.js/light";
+import { CameraStreams } from "../cameraStreams";
 import { hlsManifestUrl } from "../api";
 import { prepareNextClip } from "../clipPrefetch";
 import type { DashcamEvent, CameraAngle } from "../types";
@@ -30,7 +30,7 @@ type Layout = "grid" | "focus";
 const SYNC_INTERVAL = 200; // ms - how often to check sync
 const SPEED_OPTIONS = [0.5, 1, 1.5, 2];
 const NEXT_SEGMENT_PREFETCH_WINDOW = 15; // seconds before boundary
-const HLS_LOAD_TIMEOUT_MS = 120_000; // first-run server-side segmentation can take tens of seconds
+
 const WALL_CLOCK_FORMATTER = new Intl.DateTimeFormat("en-US", {
   hour: "numeric",
   minute: "2-digit",
@@ -79,7 +79,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
   const completedDurationsRef = useRef(completedDurations);
   completedDurationsRef.current = completedDurations;
   const pendingFinalSeekRef = useRef<{ eventKey: string; timestamp: string; time: number; cameras: CameraAngle[]; layout: Layout; focusCamera: CameraAngle } | null>(null);
-  const hlsSourcesRef = useRef<Map<CameraAngle, { url: string; eventKey: string; timestamp: string; startPosition: number }>>(new Map());
+  const [streams] = useState(() => new CameraStreams());
   const eventKeyRef = useRef(eventKey);
   eventKeyRef.current = eventKey;
 
@@ -91,7 +91,6 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
 
   // Refs for mutable state (avoid stale closures)
   const videoElsRef = useRef<Map<CameraAngle, HTMLVideoElement>>(new Map());
-  const hlsInstancesRef = useRef<Map<CameraAngle, Hls>>(new Map());
   const isPlayingRef = useRef(false);
   const segmentIdxRef = useRef(0);
   const [sync] = useState(() => new CameraSync());
@@ -195,13 +194,9 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
   }, []);
 
   const handleMediaReady = useCallback((cam: CameraAngle) => {
-    const video = videoElsRef.current.get(cam);
-    const source = hlsSourcesRef.current.get(cam);
-    const hls = hlsInstancesRef.current.get(cam);
-    if (!participantCamerasRef.current.includes(cam) || !video || video.readyState < 2 || !source || source.eventKey !== eventKeyRef.current) return;
-    if (hls ? hls.latestLevelDetails?.url !== source.url : video.src !== source.url) return;
-    clearBuffering(cam);
-  }, [clearBuffering]);
+    if (!participantCamerasRef.current.includes(cam) || streams.get(cam)?.eventKey !== eventKeyRef.current) return;
+    if (streams.ready(cam)) clearBuffering(cam);
+  }, [clearBuffering, streams]);
 
   const handleVideoError = useCallback((cam: CameraAngle) => {
     if (!participantCamerasRef.current.includes(cam)) return;
@@ -211,10 +206,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     clearBuffering(cam);
     videoErrorsRef.current = errors;
     setVideoErrors(errors);
-    // Destroy HLS instance on fatal error — HLS.js can't recover in-place.
-    // attachHls will create a fresh instance when the camera is retried.
-    const hls = hlsInstancesRef.current.get(cam);
-    if (hls) { hls.destroy(); hlsInstancesRef.current.delete(cam); }
+    streams.release(cam);
     if (participantCamerasRef.current.length > 0 && participantCamerasRef.current.every((camera) => errors.has(camera))) {
       canplayCleanupRef.current?.();
       canplayCleanupRef.current = null;
@@ -224,11 +216,11 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       setIsPlaying(false);
       videoElsRef.current.forEach((video) => video.pause());
     }
-  }, [clearBuffering]);
+  }, [clearBuffering, streams]);
 
   const playCamera = useCallback((camera: CameraAngle, video: HTMLVideoElement) => {
     if (sync.holding || !participantCamerasRef.current.includes(camera) || videoErrorsRef.current.has(camera)) return;
-    const source = hlsSourcesRef.current.get(camera);
+    const source = streams.get(camera);
     const localTime = displayTimeRef.current - segmentOffsetsRef.current[segmentIdxRef.current];
     const duration = source && completedDurationsRef.current[source.timestamp]?.[camera];
     if (duration !== undefined && localTime >= duration) {
@@ -242,16 +234,16 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     }
     video.play().catch((error: unknown) => {
       // Pausing or replacing a source intentionally cancels its pending play.
-      if (sync.holding || !isPlayingRef.current || !participantCamerasRef.current.includes(camera) || hlsSourcesRef.current.get(camera) !== source) return;
+      if (sync.holding || !isPlayingRef.current || !participantCamerasRef.current.includes(camera) || streams.get(camera) !== source) return;
       isPlayingRef.current = false;
       setIsPlaying(false);
       videoElsRef.current.forEach((element) => element.pause());
       setPlayerError(`Playback could not start: ${error instanceof Error ? error.message : String(error)}`);
     });
-  }, [sync]);
+  }, [sync, streams]);
 
   const recordCompletedDuration = useCallback((cam: CameraAngle, url: string, duration: number) => {
-    const source = hlsSourcesRef.current.get(cam);
+    const source = streams.get(cam);
     if (!source || source.eventKey !== eventKeyRef.current || source.url !== new URL(url, location.href).href) return;
     if (!Number.isFinite(duration) || duration <= 0) {
       console.error(`Invalid completed video duration for ${source.timestamp}/${cam}: ${duration}`);
@@ -266,48 +258,14 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
         durations: { ...durations, [source.timestamp]: { ...durations[source.timestamp], [cam]: duration } },
       };
     });
-  }, [handleVideoError]);
+  }, [handleVideoError, streams]);
 
   const attachHls = useCallback((cam: CameraAngle, url: string, timestamp: string, startPosition: number) => {
     const video = videoElsRef.current.get(cam);
     if (!video) return;
-    hlsSourcesRef.current.set(cam, { url: new URL(url, location.href).href, eventKey: eventKeyRef.current, timestamp, startPosition });
-
-    const existing = hlsInstancesRef.current.get(cam);
-    if (existing) {
-      hlsInstancesRef.current.delete(cam);
-      existing.destroy();
-    }
-
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        startPosition,
-        maxBufferLength: 10,
-        maxMaxBufferLength: 30,
-        manifestLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
-        levelLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
-        fragLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
-      });
-      hls.loadSource(url);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
-          console.warn(`HLS fatal error [${cam}]:`, data.type, data.details);
-          handleVideoError(cam);
-        }
-      });
-      hls.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
-        if (!data.details.live) recordCompletedDuration(cam, data.details.url, data.details.totalduration);
-      });
-      hlsInstancesRef.current.set(cam, hls);
-    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      // Safari native HLS
-      video.src = url;
-      video.load();
-    } else {
-      handleVideoError(cam);
-    }
-  }, [handleVideoError, recordCompletedDuration]);
+    streams.attach(cam, video, { url, eventKey: eventKeyRef.current, timestamp, startPosition },
+      handleVideoError, recordCompletedDuration);
+  }, [handleVideoError, recordCompletedDuration, streams]);
 
   // Ended events avoid an extra sync interval at each file change. The
   // sampling loop uses the same check if the browser missed a notification.
@@ -328,7 +286,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     // Ignore ended events during segment loading (stale events from previous segment)
     if (segmentLoadingRef.current || !participantCamerasRef.current.includes(cam)) return;
     const video = videoElsRef.current.get(cam);
-    const source = hlsSourcesRef.current.get(cam);
+    const source = streams.get(cam);
     if (!video?.ended || !source) return;
     recordCompletedDuration(cam, source.url, video.duration);
     if (advanceIfEnded(participantCamerasRef.current.filter((camera) => !videoErrorsRef.current.has(camera)))) return;
@@ -338,7 +296,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       next.add(cam);
       return next;
     });
-  }, [advanceIfEnded, recordCompletedDuration]);
+  }, [advanceIfEnded, recordCompletedDuration, streams]);
 
   const handleWaiting = useCallback((cam: CameraAngle) => {
     if (!participantCamerasRef.current.includes(cam) || videoErrorsRef.current.has(cam)) return;
@@ -422,7 +380,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       }
       if (advanceIfEnded(playable)) return;
       const cameraDurations = playable.map((cam) => {
-        const source = hlsSourcesRef.current.get(cam);
+        const source = streams.get(cam);
         return source ? completedDurationsRef.current[source.timestamp]?.[cam] : undefined;
       });
       const nextStart = segmentIdxRef.current < segmentOffsetsRef.current.length - 2 ? segmentOffsetsRef.current[segmentIdxRef.current + 1] : null;
@@ -471,7 +429,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
           playCamera(cam, v);
         }
         if (finishingLastSegment || v.readyState < 2 || buffering.has(cam)) continue;
-        const source = hlsSourcesRef.current.get(cam);
+        const source = streams.get(cam);
         const duration = source && completedDurationsRef.current[source.timestamp]?.[cam];
         sync.correct(v, expectedLocal, duration, leader !== undefined && cam !== leader, now);
       }
@@ -484,19 +442,13 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       }
     }, SYNC_INTERVAL);
     return () => clearInterval(syncInterval);
-  }, [advanceIfEnded, samplePlayback, playCamera, sync, playbackRate]);
+  }, [advanceIfEnded, samplePlayback, playCamera, sync, playbackRate, streams]);
 
-  // A seek beyond a growing EVENT playlist is clamped to its temporary
-  // live edge by the browser. Ask for a playlist covering the target instead.
   const needsPlaylist = useCallback((camera: CameraAngle, position: number) => {
-    const source = hlsSourcesRef.current.get(camera);
-    if (!source || completedDurationsRef.current[source.timestamp]?.[camera] !== undefined) return false;
-    const details = hlsInstancesRef.current.get(camera)?.latestLevelDetails;
-    if (details) return details.live && position >= details.totalduration;
-    const ranges = videoElsRef.current.get(camera)?.seekable;
-    if (ranges?.length) return position >= ranges.end(ranges.length - 1);
-    return Math.abs(source.startPosition - position) > SYNC_THRESHOLD;
-  }, []);
+    const source = streams.get(camera);
+    return source !== undefined && completedDurationsRef.current[source.timestamp]?.[camera] === undefined
+      && streams.needsPlaylist(camera, position);
+  }, [streams]);
 
   // Loading a new segment resets its errors. Changing the displayed cameras
   // preserves the current segment, source metadata, and recording position.
@@ -526,18 +478,8 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       setDisplayTime(targetGlobalTime);
       displayTimeRef.current = targetGlobalTime;
 
-      for (const [camera, video] of videoElsRef.current) {
-        if (participants.includes(camera)) continue;
-        video.pause();
-        const hls = hlsInstancesRef.current.get(camera);
-        if (hls) {
-          hls.destroy();
-          hlsInstancesRef.current.delete(camera);
-        }
-        if (video.hasAttribute("src")) {
-          video.removeAttribute("src");
-          video.load();
-        }
+      for (const camera of videoElsRef.current.keys()) {
+        if (!participants.includes(camera)) streams.release(camera);
       }
 
       const playable = participants.filter((camera) => !videoErrorsRef.current.has(camera));
@@ -574,36 +516,18 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       for (const camera of playable) {
         const video = videoElsRef.current.get(camera);
         if (!video) continue;
-        const source = hlsSourcesRef.current.get(camera);
+        const source = streams.get(camera);
         const cameraTime = cameraSeekTime(seekTime, completedDurationsRef.current[seg.timestamp]?.[camera]);
-        const existing = hlsInstancesRef.current.get(camera);
         const sameSource = source?.eventKey === eventKey && source.timestamp === seg.timestamp
-          && (existing || video.hasAttribute("src")) && !needsPlaylist(camera, cameraTime);
+          && source.video === video && !needsPlaylist(camera, cameraTime);
         if (!sameSource) {
           attachHls(camera, hlsManifestUrl(event.type, event.id, seg.timestamp, camera, cameraTime), seg.timestamp, cameraTime);
         }
-        const hls = hlsInstancesRef.current.get(camera);
-        const expectedSource = hlsSourcesRef.current.get(camera);
-        if (hls) {
-          const handler = (_event: string, data: FragBufferedData) => {
-            if (hlsSourcesRef.current.get(camera) !== expectedSource || data.frag.baseurl !== expectedSource?.url) return;
-            onReady();
-          };
-          hls.on(Hls.Events.FRAG_BUFFERED, handler);
-          cleanups.push(() => hls.off(Hls.Events.FRAG_BUFFERED, handler));
-        }
-        if (!hls || sameSource) {
-          const readyHandler = () => {
-            if (hlsSourcesRef.current.get(camera) !== expectedSource || video.readyState < 3) return;
-            if (hls && hls.latestLevelDetails?.url !== expectedSource?.url) return;
-            onReady();
-          };
-          video.addEventListener("canplay", readyHandler);
-          cleanups.push(() => video.removeEventListener("canplay", readyHandler));
-        }
+        const cleanup = streams.whenReady(camera, sameSource, onReady);
+        if (cleanup) cleanups.push(cleanup);
         if (Math.abs(video.currentTime - cameraTime) > (sameSource ? SYNC_THRESHOLD : 0)) video.currentTime = cameraTime;
         video.playbackRate = sync.rate;
-        if (sameSource && (!hls || hls.latestLevelDetails?.url === expectedSource?.url) && video.readyState >= 2) {
+        if (sameSource && streams.ready(camera)) {
           clearBuffering(camera);
           for (let range = 0; range < video.buffered.length; range++) {
             if (video.buffered.start(range) <= cameraTime && video.buffered.end(range) >= cameraTime) {
@@ -616,7 +540,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
       canplayCleanupRef.current = () => cleanups.forEach((cleanup) => cleanup());
       if (bufferedAtPosition) onReady();
     },
-    [event.clips, event.type, event.id, eventKey, allEventCameras, needsPlaylist, attachHls, playCamera, clearBuffering, sync]
+    [event.clips, event.type, event.id, eventKey, allEventCameras, needsPlaylist, attachHls, playCamera, clearBuffering, sync, streams]
   );
 
   // Advance to next segment
@@ -795,15 +719,9 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
 
   // Reset state and load first segment when event changes
   useEffect(() => {
-    // Stop existing playback
     isPlayingRef.current = false;
     setIsPlaying(false);
-    videoElsRef.current.forEach((v) => v.pause());
-
-    // Destroy all HLS instances (fresh start for new event)
-    hlsInstancesRef.current.forEach((hls) => hls.destroy());
-    hlsInstancesRef.current.clear();
-    hlsSourcesRef.current.clear();
+    streams.clear();
     pendingFinalSeekRef.current = null;
     setCompletedDurationState({ eventKey, durations: {} });
 
@@ -835,7 +753,7 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
     }
 
     loadSegment(initialSegment, startTime - offsets[initialSegment], true);
-  }, [eventKey, initialTime, loadSegment]);
+  }, [eventKey, initialTime, loadSegment, streams]);
 
   // A layout/camera change reconciles sources without resetting playback.
   useEffect(() => {
@@ -851,17 +769,9 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
   useEffect(() => {
     return () => {
       canplayCleanupRef.current?.();
-      hlsInstancesRef.current.forEach((hls) => hls.destroy());
-      hlsInstancesRef.current.clear();
-      hlsSourcesRef.current.clear();
-      videoElsRef.current.forEach((v) => {
-        v.pause();
-        v.removeAttribute("src");
-        v.load();
-      });
-      videoElsRef.current.clear();
+      streams.clear();
     };
-  }, []);
+  }, [streams]);
 
   // Keyboard shortcuts (refs prevent churn from displayTime updates)
   useEffect(() => {
@@ -1152,12 +1062,9 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
         )}
         {allEventCameras.map((cam) => {
           const isActive = activeCameras.includes(cam);
-          const video = videoElsRef.current.get(cam);
-          const hls = hlsInstancesRef.current.get(cam);
-          const source = hlsSourcesRef.current.get(cam);
           const completedDuration = segment && completedDurations[segment.timestamp]?.[cam];
           const atCompletedEnd = completedDuration !== undefined && displayTime >= segmentOffsets[segmentIdx] + completedDuration;
-          const initialLoading = bufferingCameras.has(cam) && (!video || video.readyState < 2 || (hls && hls.latestLevelDetails?.url !== source?.url));
+          const initialLoading = bufferingCameras.has(cam) && !streams.ready(cam);
           const isFocused = cam === focusCamera && layout === "focus";
           const isOverlayCam = (layout === "focus" && cam === focusCamera) ||
             (layout === "grid" && cam === "front");
@@ -1178,8 +1085,8 @@ export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, 
                 aria-label={`${CAMERA_LABELS[cam]} camera`}
                 style={{ visibility: !isActive || inRecordingGap || initialLoading ? "hidden" : undefined }}
                 onError={(e) => {
-                  // Only report error if video has media loaded (ignore errors from clearing src)
-                  if ((e.target as HTMLVideoElement).currentSrc) handleVideoError(cam);
+                  const video = e.currentTarget;
+                  if (video.error && video.currentSrc && streams.get(cam)?.video === video) handleVideoError(cam);
                 }}
                 onEnded={() => handleEnded(cam)}
                 onWaiting={() => handleWaiting(cam)}

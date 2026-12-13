@@ -21,6 +21,8 @@ src/                    # Frontend (React + TypeScript)
   startup.ts            # Shared entry starts library reads during the production JS download
   recordingArchive.ts   # Client catalogs, day snapshots, requests and recovery
   cameraSync.ts         # Multi-camera clock correction and overload recovery
+  cameraStreams.ts      # One active HLS or native video attachment per camera
+  clipPrefetch.ts       # Low-priority preparation for the next video file
   api.ts                # API client (events, HLS, telemetry)
   types.ts              # Shared TypeScript interfaces
   useTelemetry.ts       # Custom hook for telemetry frame syncing
@@ -88,13 +90,14 @@ docker run -p 3001:3001 -e GDRIVE_BASE_URL=http://host.docker.internal:8765 tesl
 
 ### Backend
 - **Drive access**: `gdrive-lite.ts` talks to `gdrive-serve-lite`; file IDs and direct read URLs are retained while building pages so playback does not re-resolve paths
-- **Event index**: In-memory index of recordings touched by the current server process. A successful archive-day read replaces that folder-date partition, including removed recordings and bookmark aliases; gdrive-serve-lite owns remote metadata caching and pagination.
+- The event index holds 32 source and date partitions. A complete day replaces its partition and removes old bookmark aliases. After a restart, an HTTP 304 can supply private file references for playback. Only a complete scan can also supply a public preview.
 - **HLS streaming**: On-demand ffmpeg transcoding/remuxing with segment caching below the configured `CACHE_DIR`
 - **Day browsing**: `/api/archive` previews recently checked complete days for a browser without a saved snapshot. `/api/archive/:type` lists available archive dates from folder names; `/api/archive/:type/:date` returns one complete partition. Saved/Sentry use the event-folder date; Recent uses its native date folder. Clip dates can cross partition boundaries. Timeline requests the visible window plus each source’s nearest preceding archive day, draws loaded footage while missing days arrive, and never gates navigation on background checks or disk writes. `/api/events/page` provides one early Saved or Sentry folder on cold startup and also serves older clients. Never persist a partial day. Player routes use the in-memory event index or single-folder resolution.
 
 ### Multi-Camera Sync
 - 6 cameras: front, back, left_repeater, right_repeater, left_pillar, right_pillar
 - HLS.js light per active camera or native HLS. Check drift every 200 ms, adjust follower rates for small differences, and seek for larger offsets.
+- `CameraStreams` owns the video element while a source is attached and clears it on release. Match callbacks to the current attachment because consecutive retries can use the same URL.
 - Layout modes include a responsive grid and single-camera focus.
 
 ## Development Notes

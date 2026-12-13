@@ -66,6 +66,8 @@ type RecordingRoute = { type: RecordingType; id: string };
 // A fresh Drive listing can join Recent fragments into an earlier recording.
 // Anchor calendar selections and refreshes to the actual capture time.
 function recordingPosition(event: DashcamEvent, elapsedSec: number) {
+  // Saved and Sentry folders may contain just event.json or a thumbnail.
+  if (!event.clips.length) return null;
   return {
     type: event.type,
     id: event.id,
@@ -138,7 +140,7 @@ export function App({ library }: { library?: RecordingArchive }) {
       const { event: canonical, fetched, bookmark } = result;
       if (fetched) recordings.rememberRecording(canonical);
       history.replaceState(null, "", `#/event/${canonical.type}/${canonical.id}`);
-      const initialTime = requestedCaptureTime === undefined ? 0 : Math.max(0,
+      const initialTime = requestedCaptureTime === undefined || !canonical.clips.length ? 0 : Math.max(0,
         (requestedCaptureTime - canonical.clips[0].captureTimeMs) / 1000);
       pendingStartTime.current = null;
       setOpened({ event: canonical, initialTime, Player, bookmark });

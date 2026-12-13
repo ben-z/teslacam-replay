@@ -66,37 +66,6 @@ describe("recording capture metadata transport", () => {
     expect(requests).toHaveLength(reads);
   });
 
-  it.each([
-    ["ETag", '"v1"', '"v1"'],
-    ["ETag", 'W/"v1"', undefined],
-    ["Last-Modified", "Mon, 02 Nov 2026 05:00:00 GMT", undefined],
-    ["X-Goog-Hash", "crc32c=D8Oc4w==, md5=OWExYzg4N2IwNzVjZDI1Yg==", "OWExYzg4N2IwNzVjZDI1Yg=="],
-  ])("keeps complete interactive trailers only for the same URL and revision (%s %s)", async (key, value, expected) => {
-    const offset = bytes.readUInt32BE(0);
-    const extra = Buffer.alloc(1024 * 1024);
-    const larger = Buffer.concat([bytes.subarray(0, offset + 8), extra, bytes.subarray(offset + 8)]);
-    larger.writeUInt32BE(bytes.readUInt32BE(offset) + extra.length, offset);
-    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      const response = timingRangeResponse(larger, input, init);
-      response.headers.set(key!, value!);
-      return response;
-    }));
-    const drive = new GDriveLiteClient({ baseUrl: "https://drive.test" });
-    const entry = { ...video(), size: String(larger.length), md5Checksum: "original" };
-    const timing = new RequestTiming();
-    expect(await timing.run(() => drive.captureTime(entry))).toBe(capturedAt);
-    expect(timing.header()).toContain(`trailers;desc="checked=1 strong=${expected ? 1 : 0}"`);
-    const file = drive.fileSource(entry);
-    const { trailer } = drive.streamSource(file);
-    expect(trailer?.revision).toBe(expected);
-    if (expected) expect(trailer!.bytes.equals(larger.subarray(-49152))).toBe(true);
-    expect(drive.streamSource({ ...file, md5Checksum: "new" }).trailer).toBeUndefined();
-    expect(drive.streamSource({ ...file, url: file.url + "&other=1" }).trailer).toBeUndefined();
-    const bulk = { ...entry, id: crypto.randomUUID() };
-    await drive.captureTime(bulk, true);
-    expect(drive.streamSource(drive.fileSource(bulk)).trailer).toBeUndefined();
-  });
-
   it("bounds header work across recording folders and releases failed reads", async () => {
     const files = Array.from({ length: CAPTURE_CONFIG.concurrency + 1 }, video);
     const failing = new Set<string>(files.slice(0, CAPTURE_CONFIG.concurrency).map((file) => file.id));

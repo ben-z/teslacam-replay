@@ -54,11 +54,31 @@ describe("recording index partitions", () => {
     const index = new RecordingIndex();
     const event = recording();
     await index.readDay(type, date, async () => ({ events: [event], etag: "a" }));
-    await index.readDay(type, date, async () => ({ events: null, etag: "a" }));
+    await index.readDay(type, date, async () => ({ events: null, etag: "a", listings: [] }));
     expect(index.get(type, event.id)).toBe(event);
-    await index.readDay(type, date, async () => ({ events: null, etag: "b" }));
+    await index.readDay(type, date, async () => ({ events: null, etag: "b", listings: [] }));
     expect(index.get(type, event.id)).toBeUndefined();
     expect(index.get(type, event.clips[1].timestamp)).toBeUndefined();
+  });
+
+  it("keeps verified files scoped to their source, folder and day lifetime", async () => {
+    const index = new RecordingIndex(1);
+    const folders = [date + "_10-00-00", date + "_11-00-00"];
+    const listings = folders.map((name) => ({
+      folder: { name, id: name, mimeType: "folder" },
+      files: [{ name: "thumb.png", id: name + "/thumb", mimeType: "image/png" }],
+    }));
+    const source = "SavedClips";
+    const thumb = (id: string) => index.listedFile(source, id, "thumb.png");
+    await index.readDay(source, date, async () => ({ events: null, etag: "b", listings }));
+    expect(index.preview(source, date, 0)).toBeUndefined();
+    expect(index.listedFile("SentryClips", folders[0], "thumb.png")).toBeUndefined();
+    expect(thumb(folders[0])).toBe(listings[0].files[0]);
+    await index.readEvent(source, folders[0], async () => null);
+    expect(thumb(folders[0])).toBeUndefined();
+    expect(thumb(folders[1])).toBe(listings[1].files[0]);
+    await index.readDay(type, date, async () => ({ events: [recording()] }));
+    expect(thumb(folders[1])).toBeUndefined();
   });
 
   it("does not resurrect a removed day from an outstanding scan", async () => {
