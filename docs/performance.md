@@ -76,3 +76,42 @@ network, device, cache ages and recording mix.
    and capture-time metadata require additional space. A production pod
    replacement starts with an empty server cache. Browser snapshots can
    still be revalidated without rereading video headers.
+
+## Measure the deployed app with real recordings
+
+Run **Measure private playback** manually on `main` after the matching release
+passes its private health checks. This workflow uses the production
+environment's Tailscale identity. It never deploys, clears caches, changes
+Drive or uploads browser artifacts. It reads private recordings in an
+ephemeral Chrome profile. Only numeric performance summaries should appear
+in the measurement log. The job needs no Azure, Kubernetes or Drive credentials.
+
+Chrome makes three visits in the same profile. Each visit opens a Saved,
+Sentry and Recent recording when available, starts playback and seeks. It
+also plays the Saved grid at 2× for five seconds. This can prepare several
+full camera files on the server and consumes Drive bandwidth. Run it when
+that traffic is appropriate. The first visit has a fresh browser profile.
+Server and sidecar caches may already be warm.
+
+- **Library** measures navigation to the first enabled card. **Open**
+  measures click to player shell, decoded frame and first presented frame.
+- **Grid** measures readiness of all recorded angles, time from Play to
+  alignment within 150 ms after advancing one second of footage, and the
+  median and largest gaps in the last four seconds. A zero alignment time
+  means the target was never reached. Waiting counts samples taken about
+  every 100 ms while an angle was paused, seeking or short of playable data.
+- **Network** rows describe the first resource of each kind and the count,
+  failures and longest duration across the group. Times are in milliseconds.
+  A cached hit can have a zero transfer size. A validated day has HTTP 304.
+- **Server-Timing** reports application time until headers and the union of
+  active Drive proxy reads. It separates path resolution, listing pages,
+  text metadata, MP4 header ranges, preview response headers, movie range
+  response headers and streamed movie reads. Each operation reports calls
+  started and the longest completed call. The timers can overlap. A shared
+  request attributes the work to the initiating request. Background work
+  after the response and HTTP cache hits require separate interpretation.
+
+The proxy interval includes its cache, network, Google and response handling.
+It cannot isolate Google's own execution time. Compare a fresh day with a
+validated one and compare player shell, manifest, first chunk and first
+presented frame before changing concurrency or encoding settings.

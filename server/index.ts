@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
+import { RequestTiming, timeDrive } from "./server-timing.js";
 import { cors } from "hono/cors";
 import { compress } from "hono/compress";
 import { HTTPException } from "hono/http-exception";
@@ -141,6 +142,15 @@ if (appOrigin !== undefined) {
     exposeHeaders: ["ETag", "X-Archive-Catalog"],
   }));
 }
+app.use("/api/*", async (c, next) => {
+  const path = c.req.path;
+  if (!path.startsWith("/api/archive/") && !path.startsWith("/api/events/") && !path.endsWith("/stream.m3u8")) {
+    return next();
+  }
+  const timing = new RequestTiming();
+  await timing.run(next);
+  c.header("Server-Timing", timing.header());
+});
 app.use("*", compress());
 
 const EVENT_PAGE_SIZE = positiveInt(process.env.EVENT_PAGE_SIZE, 48);
@@ -546,7 +556,8 @@ app.get("/api/events/:type/:id/thumbnail", async (c) => {
   const source = await findThumbnail(type, id, segment);
   if (!source) return c.json({ error: "Thumbnail not found" }, 404);
 
-  const res = await drive.fetchSource(source, c.req.raw.signal);
+  const endPreview = timeDrive("preview");
+  const res = await drive.fetchSource(source, c.req.raw.signal).finally(endPreview);
   if (!res.ok || !res.body) {
     await res.body?.cancel();
     return c.json({ error: `Cannot read thumbnail: HTTP ${res.status}` }, 502);

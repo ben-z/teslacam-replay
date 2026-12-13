@@ -1,0 +1,53 @@
+name: Measure private playback
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: teslacam-private-benchmark
+  cancel-in-progress: false
+
+jobs:
+  playback:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@cdca7365b2dadb8aad0a33bc7601856ffabcc48e # v4.3.0
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: tailscale/github-action@d1b6cd204f8dceda5b3eaad7f1f767be390056cd # v4.2.0
+        with:
+          oauth-client-id: ${{ vars.TAILSCALE_CLIENT_ID }}
+          audience: ${{ vars.TAILSCALE_AUDIENCE }}
+          tags: ${{ vars.TAILSCALE_CI_TAG }}
+          version: 1.102.4
+          args: --accept-dns=false
+      - name: Measure playback without exporting media or browser logs
+        shell: bash
+        env:
+          TESLACAM_URL: ${{ vars.TESLACAM_URL }}
+        run: |
+          set -euo pipefail
+          sudo tailscale set --accept-routes=false
+          sudo tailscale debug prefs | jq -e '.RouteAll == false and .CorpDNS == false' >/dev/null
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          # Keep credentials out of the browser. Only numeric metrics with
+          # fixed labels may reach the Actions log, even if Chrome fails.
+          env -i PATH="$PATH" HOME="$work" TMPDIR="$work" CHROME_PATH="$(command -v google-chrome)" \
+            TESLACAM_URL="$TESLACAM_URL" GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" \
+            node test/live-performance.mjs 2>/dev/null | \
+            grep -E '^MEASURE [A-Za-z0-9_-]+( [A-Za-z]+=-?[0-9]+)+$'

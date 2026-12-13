@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { pipeline } from "node:stream/promises";
+import { timeDrive } from "./server-timing.js";
 
 // Tesla MP4s normally end with a small 'moov' box. FFmpeg opens byte 0,
 // seeks to that box, then reopens near byte 0 for the video. Overlap the
@@ -22,10 +23,11 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
   const key = `/${randomUUID()}.mp4`;
   const tailStart = Math.max(0, size - TAIL);
   async function range(start: number) {
+    const endOpen = timeDrive("movie");
     const response = await fetch(url, {
       headers: { ...headers, Range: `bytes=${start}-`, "Accept-Encoding": "identity" },
       redirect: "error", signal: stop.signal,
-    });
+    }).finally(endOpen);
     if (response.status !== 206 || !response.body ||
         response.headers.get("Content-Range") !== `bytes ${start}-${size - 1}/${size}` ||
         (response.headers.has("content-length") && Number(response.headers.get("content-length")) !== size - start)) {
@@ -39,9 +41,14 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
     const stream = await range(tailStart);
     const bytes = Buffer.alloc(size - tailStart);
     let offset = 0;
-    for await (const chunk of stream) {
-      bytes.set(chunk, offset);
-      offset += chunk.length;
+    const endRead = timeDrive("movie-read");
+    try {
+      for await (const chunk of stream) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+      }
+    } finally {
+      endRead?.();
     }
     if (offset !== bytes.length) throw new Error("Truncated movie tail");
     return bytes;
@@ -55,7 +62,8 @@ export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) 
 
   async function readNext() {
     reader ??= (await range(position)).getReader();
-    const { done, value } = await reader.read();
+    const endRead = timeDrive("movie-read");
+    const { done, value } = await reader.read().finally(endRead);
     if (done || position + value.length > size) throw new Error("Unexpected movie length");
     if (prefix && position + value.length <= prefix.length) prefix.set(value, position);
     else prefix = undefined;

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
 import { InFlight } from "./in-flight.js";
 import { CACHE_DIR } from "./paths.js";
@@ -249,6 +250,7 @@ export class GDriveLiteClient {
     } else {
       this.activeCaptureReads++;
     }
+    const endRead = timeDrive("header");
     try {
       const response = await fetch(stream.url, {
         headers: { ...stream.headers, Range: `bytes=${start}-${end}` },
@@ -288,6 +290,7 @@ export class GDriveLiteClient {
       }
       return Buffer.concat(chunks);
     } finally {
+      endRead?.();
       // Let a short event open without queuing behind a week of Recent footage.
       const next = this.waitingCaptureReads.shift() ?? this.waitingBulkReads.shift();
       if (next) next();
@@ -343,6 +346,7 @@ export class GDriveLiteClient {
     timeoutMs: number,
     read: (response: Response) => Promise<T>,
   ): Promise<T> {
+    const endRead = timeDrive(operation);
     const startedAt = new Date().toISOString();
     const started = performance.now();
     let status: number | undefined;
@@ -359,6 +363,7 @@ export class GDriveLiteClient {
       outcome = "success";
       return result;
     } finally {
+      endRead?.();
       console.info(JSON.stringify({
         event: "drive_metadata",
         operation,
