@@ -5,13 +5,19 @@ workflow. The production pod contains the app and a loopback-only
 `gdrive-serve-lite` sidecar pinned to commit
 `9ccfe0cbb911d35be498cd1fd318cc4f233061d4`.
 
-The sidecar build adds the timing adapter from `deploy/gateway`. A Go
-syntax rewrite wraps the CLI's handler once in the disposable image build.
-The build checks that the hook exists and runs the CLI tests. When
-updating the pin, verify that the handler still passes the request context
-to its HTTP client. The adapter uses the Go standard library and records
-only counts and durations. See [performance notes](../docs/performance.md)
-for the meaning of each field.
+The sidecar build adds two small Go adapters from `deploy/gateway`.
+Go syntax rewrites wrap the CLI's handler for numeric transport timing
+and set the field selection for name-sorted listings. The latter skips
+Drive web links and Workspace export links. Replay streams camera files
+and previews through the gateway's own local URLs. Unsorted listings,
+path lookups and direct file metadata keep the upstream field selection.
+
+The image build checks both integration points and runs the CLI, Drive
+and server tests. When updating the pin, verify that the handler still
+passes request context to the HTTP client and that the listing contains
+the full file revision, shortcut and thumbnail details. Both adapters
+use the Go standard library. See [performance notes](../docs/performance.md)
+for the meaning of each timing field.
 
 Both images are tagged with the Replay commit so the gateway adapter and
 its consumer can be traced to the same revision. The sidecar label
@@ -103,12 +109,18 @@ Anyone who already knows that revision could derive the same key, so
 keep this endpoint behind the app's usual access controls. Remove
 `CLOCK_HANDOFF_ORIGIN` to restore the normal disk cache.
 
+Before applying the manifest, the workflow checks whether an existing
+private Ingress has the configured host and a valid Tailscale address.
+If it does, the runner tries to reach that gateway over HTTPS. The first
+HTTP response establishes a baseline, even if an old release is unhealthy.
+After 30 transport failures a warning allows recovery to continue.
+
 During rollout, the workflow samples the version endpoint over separate
-TLS connections to the validated private IP. The summary counts failed
-samples, including any period without a previous service during an initial
-installation. It does not retry those samples. Rollout errors and the final
-verification gates still fail the deployment. A successful sample alone
-cannot establish uninterrupted playback.
+TLS connections to the validated private IP. A warning distinguishes
+failed transfers from non-200 responses. The samples have no retries.
+Rollout errors and the final verification gates still fail the deployment.
+One runner's connectivity alone cannot establish continuous availability
+or an outage for other viewers.
 
 For rollback, dispatch the current `main` workflow with the previously deployed
 immutable images and application SHA. This uses the current routing and

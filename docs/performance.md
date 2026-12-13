@@ -291,8 +291,13 @@ It picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
 844 × 390. The Saved link should make zero archive requests. The bookmark
 check reopens a Recent bookmark, measures the first presented frame and
-reports whether its day was revalidated without loading any catalogs. Stages can
-be skipped if there is no suitable second clip or earlier day. To repeat
+reports whether its day was revalidated without loading any catalogs.
+On the small screen, the browser then opens Recent and chooses the
+previous available day, plays its first recording and seeks forward.
+These `previous` rows cover a mature date even if the current date
+has just started. The listing comparison runs later so it cannot warm
+the UI test. Stages can be skipped if there is no suitable second clip
+or earlier day. To repeat
 this against a local fixture set `REPLAY_JOURNEY=true` and
 `TESLACAM_URL=http://127.0.0.1:3001` when running
 `node test/live-performance.mjs`.
@@ -336,8 +341,13 @@ reads. The browser compares the file count and complete listing validator
 before discarding the results. The `listing` row gives elapsed milliseconds,
 number of Drive pages, gateway-local responses, number of files supplied
 by the other end (`joined`) and a numeric equality result. A nonzero
-`joined` indicates a successful overlap. Comparisons with different cache
-hit counts should be interpreted separately.
+`joined` indicates a successful overlap. `serialFirstByte` and
+`pairedFirstByte` give the mean milliseconds per upstream request from
+connection acquisition to its first response byte. The deployed gateway
+omits web and export links on sorted listings. The default listing
+retains the full selection. This experiment changes both ordering and
+fields, so compare the same strategy across releases and check page
+counts, file counts and local hits before interpreting timing changes.
 
 - **Library** measures navigation to the first enabled card. **Open**
   measures click to player shell, decoded frame and first presented frame.

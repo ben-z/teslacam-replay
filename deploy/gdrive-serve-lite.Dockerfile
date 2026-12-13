@@ -6,12 +6,15 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-# Wrap the pinned gateway's HTTP handler without forking its main program.
-# Fail the build if an upstream change removes the integration point.
-RUN entry=cmd/gdrive-serve-lite/main.go && \
+# Limit sorted Drive listings and trace the pinned gateway's HTTP calls.
+# Fail the build if an upstream change removes either integration point.
+RUN client=internal/drive/client.go && \
+    gofmt -w -r 'v.Set("fields", "nextPageToken,incompleteSearch,files("+fileFields+")") -> v.Set("fields", "nextPageToken,incompleteSearch,files("+recordingListFields(v, fileFields)+")")' "$client" && \
+    grep -Fq 'recordingListFields(values, fileFields)' "$client" && \
+    entry=cmd/gdrive-serve-lite/main.go && \
     gofmt -w -r 'app.Handler() -> withDriveTiming(app.Handler())' "$entry" && \
     grep -Fq 'withDriveTiming(app.Handler())' "$entry" && \
-    CGO_ENABLED=0 go test ./cmd/gdrive-serve-lite
+    CGO_ENABLED=0 go test ./cmd/gdrive-serve-lite ./internal/drive ./internal/server
 RUN CGO_ENABLED=0 GOOS=linux go build \
     -trimpath \
     -ldflags="-s -w" \
