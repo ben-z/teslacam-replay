@@ -595,6 +595,11 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
     onBack();
   }
 
+  const startSmallForRate = useCallback((rate: number, count = participantCamerasRef.current.length) =>
+    !document.hidden && !live.current.videoErrors.size
+      && streams.tightBandwidth(selectionRef.current.focusCamera, count, rate)
+      && startSmall(), [streams, startSmall]);
+
   // Play/Pause
   const togglePlay = useCallback(() => {
     if (participantCamerasRef.current.length === 0) return;
@@ -616,6 +621,9 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
         || (completedEnd !== null && live.current.displayTime >= completedEnd);
       if (atLastSegment && atAvailableEnd) seekTo(0);
       update({ isPlaying: true });
+      // A faster rate selected while paused may change the quality. Let
+      // the switch wait for the whole group before playing any camera.
+      if (startSmallForRate(playbackRate)) return;
       const start = () => videoElsRef.current.forEach((v, cam) => {
         if (!participantCamerasRef.current.includes(cam) || live.current.videoErrors.has(cam) || !v.currentSrc || !v.paused) return;
         v.playbackRate = sync.rate;
@@ -631,7 +639,7 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
         start();
       }
     }
-  }, [event, seekTo, playCamera, currentPosition, sync, onPosition, streams, playbackRate]);
+  }, [event, seekTo, playCamera, currentPosition, sync, onPosition, streams, playbackRate, startSmallForRate]);
 
   useEffect(() => {
     if (finalDurationKnown && live.current.displayTime > totalDuration) {
@@ -673,14 +681,15 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
   }, []);
 
   // Playback speed
-  const changeRate = useCallback((rate: number) => {
+  function changeRate(rate: number) {
+    if (live.current.isPlaying && rate > playbackRate && startSmallForRate(rate)) currentPosition();
     setPlaybackRate(rate);
     sync.reset(rate);
     setRecovery(null);
     videoElsRef.current.forEach((v) => {
       v.playbackRate = rate;
     });
-  }, [sync]);
+  }
 
   // Keep one request per selected camera through ordinary clock ticks.
   // Pausing, seeking out of range or changing the view cancels pending work.
@@ -756,9 +765,7 @@ export function Player({ event, engine, archiveNotice, initialTime, cardImage, o
   // Sample it while the old camera and its source are still attached.
   function selectView(next: Layout, camera?: CameraAngle) {
     currentPosition();
-    if (layout === "focus" && next === "grid" && streams.tightBandwidth(focusCamera, activeCameras.length, playbackRate)) {
-      startSmall();
-    }
+    if (layout === "focus" && next === "grid") startSmallForRate(playbackRate, activeCameras.length);
     if (camera) setFocusCamera(camera);
     setLayout(next);
   }

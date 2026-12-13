@@ -366,6 +366,13 @@ network, device, cache ages and recording mix.
    the available time. The budget excludes the wait for the first byte.
    With less evidence or native HLS it starts with Standard.
 
+   If you choose a faster speed after Grid opens, Auto rechecks the
+   same Focus samples against the new playback budget. While paused it
+   waits until Play to switch. Changing the selection alone leaves the
+   paused image in place. During playback it can switch at the current
+   position as soon as the speed increases. Opening Grid at 2× and
+   selecting 2× after opening it use the same bandwidth threshold.
+
    During playback, Auto gives a brief network refill 700 ms to recover
    before switching to Data saver. At 1.5× or 2× it can switch as soon as
    the synchronization controller detects decoder overload. It checks
@@ -492,8 +499,11 @@ Server and sidecar caches may already be warm.
 On the private runner, each visit and Grid trial ends with a `link` row.
 The runner reads the active Tailscale connection to the app from its local
 daemon. One of `direct`, `peerRelay` or `derp` is set when the path can
-be identified. All zeros mean unknown. This is a snapshot after playback,
-so earlier requests could have used a different path. No peer addresses,
+be identified. Zero for all three means unknown. `statusAvailable` records
+whether the daemon returned a peer map. `matched` requires a single active
+peer with the verified IP or its exact /32 route, including a service IP
+routed by a gateway. Broader subnet routes do not count. This is a snapshot
+after playback, so earlier requests could have used a different path. No peer addresses,
 identities or relay locations are logged.
 
 To compare the viewing modes, enable **compare_grid**. This adds eight

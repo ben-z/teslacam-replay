@@ -261,6 +261,81 @@ describe("opening at a selected recording time", () => {
       expect(sessionStorage.getItem("teslacam-grid-quality")).toBe(manual ? "standard" : null);
     });
 
+  it.each([
+    { transfer: 280, rate: 2, small: true },
+    { transfer: 280, rate: 2, small: true, playing: true },
+    { transfer: 280, rate: 2, small: true, failure: true },
+    { transfer: 280, rate: 2, small: false, standard: true },
+    { transfer: 210, rate: 2, small: false },
+    { transfer: 280, rate: 1.5, small: false },
+    { transfer: 280, rate: 1, small: false },
+    { transfer: 520, initial: 0.5, rate: 1, small: true },
+    { transfer: 520, initial: 0.5, rate: 0.5, small: false },
+  ])("checks the new speed in Grid %j",
+    async ({ transfer, rate, initial, small, playing, standard, failure }) => {
+      if (standard) sessionStorage.setItem("teslacam-grid-quality", "standard");
+      await open(recording(["2026-10-21_20-00-00"], ["front", "back", "left_repeater", "right_repeater"]), 7);
+      const active = () => instances.filter((entry) => !entry.destroyed);
+      const speed = container.querySelector<HTMLSelectElement>('[aria-label="Playback speed"]')!;
+      const chooseRate = (value: number) => act(async () => {
+        speed.value = String(value);
+        speed.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      if (initial) await chooseRate(initial);
+      const toggleView = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+      const expectQuality = (preview: boolean) => {
+        expect(active()).toHaveLength(4);
+        for (const { url } of active()) expect(url.includes(`/${GRID_PREVIEW_PATH}/`)).toBe(preview);
+      };
+      for (let i = 0; i < 2; i++) active()[0].fragmentLoaded(transfer);
+      await toggleView();
+      const play = container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!;
+      const ready = (hls: HlsDouble) => {
+        Object.defineProperties(hls.video!, {
+          readyState: { configurable: true, value: 4 },
+          buffered: { configurable: true, value: { length: 1, start: () => 0, end: () => 60 } },
+        });
+        hls.complete(60);
+        hls.buffered();
+      };
+      await act(async () => active().forEach(ready));
+      expectQuality(false);
+      if (playing) {
+        await act(async () => play.click());
+        for (const { video } of active()) {
+          Object.defineProperty(video!, "paused", { configurable: true, value: false });
+          video!.currentTime = 7.5;
+          await act(async () => { video!.dispatchEvent(new Event("canplay")); });
+        }
+      }
+      await chooseRate(rate);
+      if (!playing) {
+        expectQuality(false);
+        await act(async () => play.click());
+      }
+      expectQuality(small);
+      expect(position()).toBe(playing ? 7.5 : 7);
+      expect(play.ariaLabel).toBe("Pause");
+      if (failure) {
+        await act(async () => active()[0].queuedFailure()());
+        expectQuality(false);
+        await act(async () => play.click());
+        await toggleView();
+        for (let i = 0; i < 2; i++) active()[0].fragmentLoaded(transfer);
+        await toggleView();
+        await act(async () => play.click());
+        expectQuality(false);
+      } else if (small && !playing) {
+        const calls = vi.mocked(HTMLMediaElement.prototype.play);
+        expect(calls).not.toHaveBeenCalled();
+        await act(async () => active().slice(0, 3).forEach(ready));
+        expect(calls).not.toHaveBeenCalled();
+        await act(async () => ready(active()[3]));
+        expect(calls).toHaveBeenCalledTimes(4);
+      }
+      expect(sessionStorage.getItem("teslacam-grid-quality")).toBe(standard ? "standard" : null);
+    });
+
   it("identifies the repeated hour even when a recording stays within one offset", async () => {
     const event = recording(["2026-11-01_01-01-34"], ["front"]);
     event.clips[0].captureTimeMs = Date.parse("2026-11-01T09:01:34Z");

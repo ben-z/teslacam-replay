@@ -47,7 +47,9 @@ export function useGridQuality(eventKey: string, grid: boolean, recovering: bool
     }
   }
   const startSmall = useCallback(() => {
-    if (mode === "auto" && automatic === undefined) setDecision({ key: eventKey, preview: true });
+    if (mode !== "auto" || automatic !== undefined) return false;
+    setDecision({ key: eventKey, preview: true });
+    return true;
   }, [mode, automatic, eventKey]);
   return { mode, preview, select, startSmall };
 }
