@@ -73,6 +73,40 @@ describe("original MP4 creation time", () => {
     return { reader, files };
   }
 
+  it("opens a cold event in one read and teaches bulk scans the actual location of the clock", async () => {
+    const files = Array.from({ length: 5 }, (_, i) => trailingFixture(i));
+    const read = vi.fn((file: DriveFileSource, start: number, end: number) => files[Number(file.id)].readRange(file, start, end));
+    const reader = new CaptureTimeReader(read, cacheDirectory);
+    const clocks = await Promise.all(files.slice(0, 4).map((file) => reader.read(file.source, { preferTail: true })));
+    expect(clocks).toEqual([0, 1, 2, 3].map((i) => CAPTURE_TIME + i * 1000));
+    expect(read).toHaveBeenCalledTimes(4);
+    for (const [file, start, end] of read.mock.calls) {
+      expect(end).toBe(file.sizeBytes! - 1);
+      expect(end - start + 1).toBeLessThanOrEqual(48 * 1024);
+    }
+    expect(await reader.read(files[4].source)).toBe(CAPTURE_TIME + 4000);
+    expect(read).toHaveBeenCalledTimes(5);
+    const [, start, end] = read.mock.calls[4];
+    expect(end - start + 1).toBe(4096);
+  });
+
+  it("covers the end of an event with a smaller movie box in one interactive read", async () => {
+    const { reader, files } = await trainedReader();
+    const last = trailingFixture(4, 3_000_000, 6_000);
+    files.push(last);
+    expect(await reader.read(last.source, { preferTail: true })).toBe(CAPTURE_TIME + 4000);
+    expect(last.readRange).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("retains the bounded fallback for unrecognized layouts (fast start %s)", async (fastStart) => {
+    const file = fixture(box("moov", movieHeader(1, CAPTURE_TIME), true), 12_000_000, fastStart);
+    const reader = new CaptureTimeReader(file.readRange, cacheDirectory);
+    expect(await reader.read(file.source, { preferTail: true })).toBe(CAPTURE_TIME);
+    expect(file.readRange.mock.calls.length).toBeGreaterThan(1);
+    const total = file.readRange.mock.calls.reduce((bytes, [, start, end]) => bytes + end - start + 1, 0);
+    expect(total).toBeLessThanOrEqual(64 * 1024);
+  });
+
   it.each([0, 1])("reads each new trailing version %i movie's own timestamp in one bounded request", async (version) => {
     const { reader, files } = await trainedReader();
     const file = trailingFixture(4, 40_000_000, 18_250, version);

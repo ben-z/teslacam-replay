@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore, Component, lazy, Suspense } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore, Component } from "react";
 import type { ReactNode } from "react";
 import { fetchEvent } from "./api";
 import { archiveEvents, RecordingArchive } from "./recordingArchive";
@@ -14,7 +14,12 @@ function preloadPlayer() {
     void loadPlayer().catch(() => { /* Opening the recording will surface an error. */ });
   }
 }
-const Player = lazy(async () => ({ default: (await loadPlayer()).Player }));
+
+type OpenRecording = {
+  event: DashcamEvent;
+  initialTime: number;
+  Player: typeof import("./components/Player").Player;
+};
 
 class ErrorBoundary extends Component<
   { children: ReactNode },
@@ -81,8 +86,8 @@ export function App() {
   const [view, setView] = useState<ViewMode>(() =>
     parseHash() ? "player" : "browse"
   );
-  const [selectedEvent, setSelectedEvent] = useState<DashcamEvent | null>(null);
-  const [initialTime, setInitialTime] = useState(0);
+  const [opened, setOpened] = useState<OpenRecording | null>(null);
+  const selectedEvent = opened?.event;
   const pendingStartTime = useRef<ReturnType<typeof recordingPosition> | null>(null);
   // The filtered list of events the user was browsing when they selected an event
   const [browseList, setBrowseList] = useState<DashcamEvent[]>([]);
@@ -104,18 +109,13 @@ export function App() {
     }
   }, [view, selectedEvent, eventError]);
 
-  const selectEvent = useCallback((event: DashcamEvent) => {
-    setSelectedEvent(event);
-    setView("player");
-  }, []);
-
   const loadRoute = useCallback(async (route: RecordingRoute, refresh: boolean) => {
     const request = ++routeRequest.current;
     const pending = pendingStartTime.current;
     const requestedCaptureTime = pending?.type === route.type && pending.id === route.id ? pending.captureTimeMs : undefined;
     if (requestedCaptureTime === undefined) pendingStartTime.current = null;
     setView("player");
-    setSelectedEvent(null);
+    setOpened(null);
     setEventError(null);
     try {
       // Complete day snapshots have the same playback information as the
@@ -125,20 +125,22 @@ export function App() {
       const day = snapshot.days[archiveDayKey({ type: route.type, date: route.id.slice(0, 10) })];
       const known = !refresh && day && archiveEvents(snapshot).find((event) =>
         event.type === route.type && event.id === route.id);
-      const [canonical] = await Promise.all([known || fetchEvent(route.type, route.id, refresh), loadPlayer()]);
+      // Resolve the code and recording together. Suspending on a second
+      // import during render delays even a fully cached first frame.
+      const [canonical, { Player }] = await Promise.all([known || fetchEvent(route.type, route.id, refresh), loadPlayer()]);
       if (request !== routeRequest.current) return;
       if (!known) recordings.rememberRecording(canonical);
       history.replaceState(null, "", `#/event/${canonical.type}/${canonical.id}`);
-      setInitialTime(requestedCaptureTime === undefined ? 0 : Math.max(0,
-        (requestedCaptureTime - canonical.clips[0].captureTimeMs) / 1000));
+      const initialTime = requestedCaptureTime === undefined ? 0 : Math.max(0,
+        (requestedCaptureTime - canonical.clips[0].captureTimeMs) / 1000);
       pendingStartTime.current = null;
-      selectEvent(canonical);
+      setOpened({ event: canonical, initialTime, Player });
     } catch (error) {
       if (request === routeRequest.current) {
         setEventError(error instanceof Error ? error.message : String(error));
       }
     }
-  }, [selectEvent, recordings]);
+  }, [recordings]);
 
   useEffect(() => {
     if (view === "browse") void recordings.start();
@@ -154,7 +156,7 @@ export function App() {
         pendingStartTime.current = null;
         pushedHashRef.current = false;
         setBrowseList([]);
-        setSelectedEvent(null);
+        setOpened(null);
         setView("browse");
       }
     };
@@ -194,7 +196,7 @@ export function App() {
     } else {
       // Direct load via URL or navigation - just go to browse
       routeRequest.current++;
-      setSelectedEvent(null);
+      setOpened(null);
       setView("browse");
       history.replaceState(null, "", location.pathname + location.search);
     }
@@ -252,22 +254,20 @@ export function App() {
             onLoadDays={handleLoadDays}
           />
         </div>
-        {view === "player" && (selectedEvent ? (
+        {view === "player" && (opened ? (
           <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-            <Suspense fallback={<div className="event-loading" role="status">Loading player…</div>}>
-              <Player
-                event={selectedEvent}
-                initialTime={initialTime}
-                onBack={handleBack}
-                onRefresh={(position) => {
-                  pendingStartTime.current = recordingPosition(selectedEvent, position);
-                  void loadRoute(selectedEvent, true);
-                }}
-                onNavigate={handleNavigate}
-                hasPrev={selectedIdx > 0}
-                hasNext={selectedIdx >= 0 && selectedIdx < navList.length - 1}
-              />
-            </Suspense>
+            <opened.Player
+              event={opened.event}
+              initialTime={opened.initialTime}
+              onBack={handleBack}
+              onRefresh={(position) => {
+                pendingStartTime.current = recordingPosition(opened.event, position);
+                void loadRoute(opened.event, true);
+              }}
+              onNavigate={handleNavigate}
+              hasPrev={selectedIdx > 0}
+              hasNext={selectedIdx >= 0 && selectedIdx < navList.length - 1}
+            />
           </div>
         ) : (
           <div className="event-loading" role="status">
