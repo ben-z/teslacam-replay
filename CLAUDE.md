@@ -21,6 +21,7 @@ src/                    # Frontend (React + TypeScript)
   startup.ts            # Shared entry starts library reads during the production JS download
   recordingArchive.ts   # Client catalogs, day snapshots, requests and recovery
   cameraSync.ts         # Multi-camera clock correction and overload recovery
+  usePlaybackState.ts   # One playback snapshot for media callbacks and React
   cameraStreams.ts      # One active HLS or native video attachment per camera
   clipPrefetch.ts       # Low-priority preparation for the next file or nearby Grid fragment
   api.ts                # API client (events, HLS, telemetry)
@@ -36,6 +37,7 @@ src/                    # Frontend (React + TypeScript)
     GridQuality.tsx     # Per-tab quality for Grid and its recovery actions
 server/                 # Backend (Hono + Node.js)
   index.ts              # Main server, API routes, caching, middleware
+  folder-pages.ts       # Drive pagination and verified overlapping Recent listings
   gdrive-lite.ts        # Thin HTTP client for gdrive-serve-lite
   scan.ts               # Drive listing scanner (SavedClips, SentryClips, RecentClips)
   capture-time.ts       # Cached MP4 clock and bounded range reads

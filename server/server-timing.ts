@@ -66,10 +66,15 @@ export class RequestTiming {
   private readonly drive = new Activity();
   private readonly operations = new Map<Operation, Activity>();
   private readonly gateway = new Map<GatewayOperation, GatewayActivity>();
+  private joinedFiles = 0;
   private clocks = 0;
   private headerBytes = 0;
   private inheritedClocks = 0;
   private localClocks = 0;
+
+  countJoinedFiles(count: number) {
+    this.joinedFiles += count;
+  }
 
   countHeaderRange(bytes: number, first: boolean) {
     this.headerBytes += bytes;
@@ -118,6 +123,7 @@ export class RequestTiming {
       const description = `count=${activity.calls} max=${activity.longest.toFixed(1)}ms`;
       entries.push(`${key};dur=${activity.duration(now).toFixed(1)};desc="${description}"`);
     }
+    if (this.joinedFiles) entries.push(`joined;desc="files=${this.joinedFiles}"`);
     if (this.headerBytes) entries.push(`ranges;desc="clocks=${this.clocks} bytes=${this.headerBytes}"`);
     if (this.inheritedClocks || this.localClocks) {
       entries.push(`clocks;desc="inherited=${this.inheritedClocks} local=${this.localClocks}"`);
@@ -129,6 +135,10 @@ export class RequestTiming {
 
 export function timeDrive(operation: Operation) {
   return requests.getStore()?.start(operation);
+}
+
+export function countJoinedFiles(count: number) {
+  requests.getStore()?.countJoinedFiles(count);
 }
 
 export function countHeaderRange(bytes: number, first: boolean) {

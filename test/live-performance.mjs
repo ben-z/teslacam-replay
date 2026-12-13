@@ -90,6 +90,11 @@ function resources(mediaOnly) {
         }
         continue;
       }
+      if (metric.name === "joined") {
+        const joined = /^files=(\d+)$/.exec(metric.description);
+        if (joined) values.joined = Number(joined[1]);
+        continue;
+      }
       if (metric.name === "clocks") {
         const hits = /^inherited=(\d+) local=(\d+)$/.exec(metric.description);
         if (hits) {
@@ -137,7 +142,7 @@ async function summarize(page, prefix, mediaOnly) {
 // Distinguish data starvation from an overloaded decoder or repeated
 // synchronization seeks. Record only aggregates across the grid, including
 // time spent out of sync after the first alignment.
-async function measureGrid({ gridAt, rate }) {
+async function measureGrid({ gridAt, rate, duration = 5000 }) {
   const start = performance.now();
   const angles = [...document.querySelectorAll(".player-focus-cell")].map((node) => node.parentElement.querySelector("video"));
   if (!angles.length) throw new Error();
@@ -163,7 +168,7 @@ async function measureGrid({ gridAt, rate }) {
     angle.addEventListener("seeking", () => seeks++, { signal: listeners.signal });
     angle.addEventListener("waiting", () => stalls++, { signal: listeners.signal });
   }
-  while (performance.now() - start < 5000) {
+  while (performance.now() - start < duration) {
     const elapsed = performance.now() - start;
     const times = angles.map((v) => v.currentTime);
     const spread = Math.max(...times) - Math.min(...times);
@@ -184,27 +189,41 @@ async function measureGrid({ gridAt, rate }) {
   }
   listeners.abort();
   if (!samples.length) throw new Error();
+  const elapsed = performance.now() - start;
   const activity = performance.getEntriesByType("resource").filter((entry) => entry.startTime >= gridAt);
   const requests = activity.filter((entry) => new URL(entry.name).pathname.endsWith(".ts"));
   const previews = requests.filter((entry) => new URL(entry.name).pathname.includes("/grid-v1/"));
+  // A browser cache hit can repeat the original response's conversion time.
+  const metrics = previews.filter((entry) => entry.transferSize).flatMap((entry) => entry.serverTiming);
+  const durations = (name) => metrics.filter((m) => m.name === name).map((m) => m.duration);
+  const encodes = durations("grid-encode");
+  const queues = durations("grid-queue");
   // Count manifests that opened a source movie, ignoring cached Server-Timing.
   const movies = activity.filter((entry) => entry.transferSize && new URL(entry.name).pathname.endsWith("/stream.m3u8") &&
     entry.serverTiming.some((metric) => metric.name === "movie"));
   const median = (items) => items.sort((a, b) => a - b)[Math.floor(items.length / 2)];
   const progress = (position() - initial) * 1000;
-  const rateMet = Number(!limited && progress >= 0.9 * rate * (performance.now() - start));
+  const rateMet = Number(!limited && progress >= 0.9 * rate * elapsed);
   return {
-    aligned, waiting, driftMedian: median(samples), driftMax: samples.at(-1),
+    elapsed, aligned, waiting, driftMedian: median(samples), driftMax: samples.at(-1),
     failed: document.querySelectorAll(".player-video-error").length,
     cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls, limited, holding,
     initialBuffer, bufferMedian: median(buffers), low, progress, rateMet,
     frames: frames("totalVideoFrames") - initialFrames, dropped: frames("droppedVideoFrames") - initialDropped,
     movies: movies.length, previewMovies: movies.filter((entry) => new URL(entry.name).pathname.includes("/grid-v1/")).length,
+    encodes: encodes.length, encodeMedian: median(encodes) ?? 0, encodeMax: Math.max(0, ...encodes),
+    queueMedian: median(queues) ?? 0, queueMax: Math.max(0, ...queues),
+    previewHits: durations("grid-cache").length, previewJoins: durations("grid-join").length,
     previewChunks: previews.length, previewBytes: previews.reduce((sum, entry) => sum + entry.transferSize, 0),
     chunks: requests.length, bytes: requests.reduce((sum, entry) => sum + entry.transferSize, 0),
     slowest: Math.max(0, ...requests.map((entry) => entry.duration)),
     failures: requests.filter((entry) => entry.responseStatus >= 400).length,
   };
+}
+
+function validGrid(result, cameras = result.cameras, duration = 5000) {
+  return result.cameras === cameras && result.aligned && !result.failed && !result.failures &&
+    result.driftMedian < 150 && result.progress >= duration / 2;
 }
 
 async function measureRecovery(page, rate, cameras) {
@@ -231,8 +250,7 @@ async function measureRecovery(page, rate, cameras) {
   }, { cameras, ...start });
   const result = await page.evaluate(measureGrid, { gridAt: start.gridAt, rate });
   const quality = await page.getByLabel("Grid quality").inputValue();
-  if (quality !== "preview" || result.cameras !== cameras || result.previewChunks < cameras ||
-      !result.aligned || result.failed || result.failures || result.driftMedian >= 150 || result.progress < 2500) failed = true;
+  if (quality !== "preview" || result.previewChunks < cameras || !validGrid(result, cameras)) failed = true;
   return { rate, ...await ready.jsonValue(), ...result };
 }
 
@@ -292,7 +310,7 @@ async function play(page, prefix, rate, playUntil = 1.2, preview = false, recove
     await button("Play").click();
     const result = await page.evaluate(measureGrid, { gridAt, rate });
     report(stage, { rate, ready: ready - gridAt, ...result });
-    if (!result.aligned || result.failed || result.failures || result.driftMedian >= 150 || result.progress < 2500) failed = true;
+    if (!validGrid(result)) failed = true;
     if (preview && result.previewChunks < result.cameras) failed = true;
     let switched = false;
     if (recover) {
@@ -300,6 +318,22 @@ async function play(page, prefix, rate, playUntil = 1.2, preview = false, recove
       const recovery = await measureRecovery(page, rate, result.cameras);
       report(stage, recovery);
       switched = !recovery.skipped;
+      if (switched) {
+        // Move beyond the short conversions cached by the two quality
+        // trials. Avoid a file boundary or end-of-event during sampling.
+        stage = prefix + "-sustained";
+        const duration = 12_000;
+        const enough = await page.evaluate((seconds) => [...document.querySelectorAll(".player-focus-cell")]
+          .every((node) => {
+            const video = node.parentElement.querySelector("video");
+            return video.duration - video.currentTime > seconds;
+          }), rate * duration / 1000 + 1);
+        if (enough) {
+          const sustained = await page.evaluate(measureGrid, { gridAt: await now(), rate, duration });
+          report(stage, { rate, ...sustained });
+          if (!validGrid(sustained, result.cameras, duration)) failed = true;
+        } else report(stage, { skipped: 1 });
+      }
     }
     await button("Pause").click();
     if (preview || switched) {

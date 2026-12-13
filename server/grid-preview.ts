@@ -60,18 +60,27 @@ export class GridPreviews {
 
   async read(name: string, file: FileHandle, sourceBytes: number, signal: AbortSignal, background = false) {
     const cached = this.recent.get(name);
-    if (cached) return cached;
-    return this.pending.run(name, signal, async (interested) => {
+    if (cached) return { data: cached, timing: "grid-cache" };
+    // Each viewer has its own measurement. Only the one starting the
+    // shared conversion gets charged for its queue and encoder time.
+    let timing = "grid-join";
+    const data = await this.pending.run(name, signal, async (interested) => {
+      const start = performance.now();
       const release = await this.encoders.acquire({ signal: interested, background });
       if (!release) throw new Error("Grid preview workers are busy");
       try {
+        const ready = performance.now();
         const bytes = await encode(file, sourceBytes, interested);
         interested.throwIfAborted();
+        const queue = (ready - start).toFixed(1);
+        const encodeTime = (performance.now() - ready).toFixed(1);
+        timing = `grid-queue;dur=${queue}, grid-encode;dur=${encodeTime}`;
         this.recent.set(name, bytes);
         return bytes;
       } finally {
         release();
       }
     });
+    return { data, timing };
   }
 }

@@ -10,6 +10,7 @@ import { mapLimit } from "./map-limit.js";
 import { InFlight } from "./in-flight.js";
 import { RecordingIndex } from "./recording-index.js";
 import { archiveRevision, type DayRead } from "./archive-revision.js";
+import { countJoinedFiles } from "./server-timing.js";
 import { sourceIdentity } from "./source-identity.js";
 import { scanRecentClips, type DashcamEvent } from "./scan.js";
 import { recordingWallTimeMs } from "../src/playback.js";
@@ -129,13 +130,16 @@ export class RecentArchive {
     return { files: entries.length, etag, joined };
   }
 
-  private async readListing(date: DriveEntry, order: "default" | "recent", visit?: (files: DriveEntry[]) => Promise<void>) {
+  private async readListing(
+    date: DriveEntry, order: "default" | "recent", visit?: (files: DriveEntry[]) => Promise<void>, previousSize = 0,
+  ) {
     const entries: DriveEntry[] = [];
     const joined = await this.drive.visitPages(this.drive.folderRef(date), ({ files }) => {
       for (const file of files) this.validateFile(file, date.name);
       entries.push(...files);
       return visit?.(files);
-    }, order);
+    }, order, previousSize);
+    if (joined) countJoinedFiles(joined);
     const listings = [{ folder: date, files: entries }];
     const etag = archiveRevision("RecentClips", date.name, listings);
     return { entries, listings, etag, joined };
@@ -144,8 +148,10 @@ export class RecentArchive {
   private async scanDay(date: DriveEntry, previous?: string): Promise<DayRead> {
     const snapshot = this.index.completeDay("RecentClips", date.name);
     const clocks = new Map<string, number>();
+    let previousSize = 0;
     for (const event of snapshot?.events ?? []) {
       for (const clip of event.clips) {
+        previousSize += clip.cameras.length;
         // Only the preferred camera supplied this clock. A new Front for
         // a formerly rear-only minute must establish its own capture time.
         const source = clip.sourceByCamera?.[clip.cameras[0]];
@@ -162,7 +168,7 @@ export class RecentArchive {
     };
 
     const times = new Map<string, number | undefined>();
-    const { entries, listings, etag } = await this.readListing(date, "default", async (files) => {
+    const { entries, listings, etag } = await this.readListing(date, "recent", async (files) => {
       // With the same snapshot, a new file already proves the day changed.
       // Start its read while more pages arrive. After a server restart the
       // client's validator can still match, so check all pages first.
@@ -178,7 +184,7 @@ export class RecentArchive {
         times.set(file.name, await captureTime(file));
       };
       await mapLimit(fronts, CAPTURE_CONFIG.concurrency, read);
-    });
+    }, previousSize);
     if (previous && previous === etag) return { events: null, etag, listings };
     const events = await scanRecentClips({
       captureTime: async (file) => times.get(file.name) ?? captureTime(file),

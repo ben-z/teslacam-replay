@@ -447,8 +447,10 @@ app.on("GET", [`${playlistBase}/:chunk`, `${previewBase}/:chunk`], async (c) => 
     if (c.req.param("variant") === GRID_PREVIEW_PATH) {
       try {
         const background = c.req.header("X-Playback-Prefetch") === "1";
-        const data = await previews.read(chunk, file, fileStat.size, c.req.raw.signal, background);
-        return new Response(data, { headers: { ...headers, "Content-Length": String(data.length) } });
+        const { data, timing } = await previews.read(chunk, file, fileStat.size, c.req.raw.signal, background);
+        return new Response(data, {
+          headers: { ...headers, "Content-Length": String(data.length), "Server-Timing": timing },
+        });
       } catch {
         return c.json({ error: "Grid preview unavailable. Try standard quality." }, 503);
       } finally {
