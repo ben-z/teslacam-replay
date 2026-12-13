@@ -221,6 +221,50 @@ describe("conditional archive days", () => {
     expect(await preview()).toEqual(empty);
   });
 
+  it.each(["RecentClips", "SavedClips", "SentryClips"])("reuses a verified %s listing for playback after a restart", async (type) => {
+    const recent = type === "RecentClips";
+    if (!recent) provider.add(type, true);
+    const folder = type + "/" + (recent ? date : id);
+    provider.add(folder, true);
+    const front = provider.add(`${folder}/${id}-front.mp4`);
+    const second = date + "_10-01-00";
+    const back = provider.add(`${folder}/${second}-back.mp4`);
+    if (recent) {
+      front.hasThumbnail = true;
+      front.thumbnailUrl = "/thumbnail/" + front.id;
+      provider.thumbnails.set(front.id, { body: "preview", status: 200 });
+    } else {
+      const thumbnail = provider.add(folder + "/thumb.png");
+      provider.reads.set(thumbnail.id, { body: "preview", status: 200 });
+    }
+    await start();
+    const route = `/api/archive/${type}/${date}`;
+    const day = await request(route);
+    const tag = day.headers.get("ETag")!;
+    expect(tag).toBeTruthy();
+
+    vi.resetModules();
+    serve.mockClear();
+    await start();
+    provider.headerReads.length = 0;
+    const verified = await request(route, { headers: { "If-None-Match": tag } });
+    expect(verified.status).toBe(304);
+    expect(await (await request("/api/archive")).json()).toEqual({ catalogs: [], days: [] });
+    provider.requests.length = 0;
+    const manifest = `/api/hls/${type}/${id}/${second}/back/stream.m3u8`;
+    expect((await request(manifest)).status).toBe(200);
+    expect(ensureHlsSegments.mock.calls.at(-1)![0].url).toContain(`/file/${back.id}/`);
+    const preview = await request(`/api/events/${type}/${id}/thumbnail` + (recent ? "?segment=" + id : ""));
+    expect(await preview.text()).toBe("preview");
+    expect(provider.requests).toHaveLength(1);
+    expect(provider.headerReads).toHaveLength(0);
+
+    provider.remove(`${folder}/${second}-back.mp4`);
+    const refreshed = await request(route, { headers: { "If-None-Match": tag } });
+    expect(refreshed.status).toBe(200);
+    expect((await request(manifest)).status).toBe(404);
+  });
+
   it.each(["RecentClips", "SavedClips", "SentryClips"])("revalidates %s from a complete listing without reading media", async (type) => {
     const recent = type === "RecentClips";
     if (!recent) provider.add(type, true);

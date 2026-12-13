@@ -245,6 +245,20 @@ describe("calendar playback selection", () => {
     expect(playerStart()).toBe(0);
   });
 
+  it("can refresh a Saved folder while its only camera disappears and returns", async () => {
+    const saved: DashcamEvent = { ...selected, type: "SavedClips" };
+    const empty = { ...saved, clips: [], totalDurationSec: 0 };
+    vi.mocked(fetchEvent).mockResolvedValueOnce(saved).mockResolvedValueOnce(empty).mockResolvedValueOnce(saved);
+    await open();
+    await select(saved, undefined);
+    state.position = 15;
+    await click("Refresh recording");
+    expect(playerStart()).toBe(0);
+    await click("Refresh recording");
+    expect(fetchEvent).toHaveBeenCalledTimes(3);
+    expect(playerStart()).toBe(0);
+  });
+
   it("keeps the latest playback moment through refresh, retry and regrouping of Recent clips", async () => {
     const fragment = recording("2026-10-21_04-00-00");
     const full = { ...selected, clips: [...selected.clips, ...fragment.clips] };

@@ -17,6 +17,9 @@ generates one H.264/AAC movie, varies the MP4 creation times, and simulates
   a viewer without a copy of the day in IndexedDB.
 - **Validated day.** Send the prior revision. Expect HTTP 304, an empty day
   body and no MP4 reads. The server still checks the Drive listings.
+  After a restart those listings can supply the exact camera and thumbnail
+  locations until a day is replaced or evicted. They never become a
+  startup preview without a complete recording scan.
 - **New viewer, warm server.** Hold live catalogs and check that the first
   card appears from the server index without a Drive read.
 - **Returning viewer.** Populate IndexedDB with 120 days, 4,800 recordings
@@ -104,9 +107,8 @@ network, device, cache ages and recording mix.
    This reduces stalls at 2× before the next playlist reload. Initial opens
    at zero and already covered positions skip the extra wait.
    FFmpeg usually needs the beginning and end of the same movie. The
-   server can reuse a trailer read for capture time if the file identity,
-   URL and a strong HTTP validator match. It keeps at most 128 of these
-   interactive trailers in memory. With no validator it overlaps two reads.
+   server overlaps the reads and sends seek response headers immediately
+   so FFmpeg can release the initial connection while the tail arrives.
    A bounded rewind buffer covers FFmpeg reopening the start of the file.
 3. Check focus and grid playback with `npm run test:browser`. The player
    follows decoded video time and adjusts small drift gradually. Camera
@@ -197,9 +199,6 @@ this against a local fixture set `REPLAY_JOURNEY=true` and
   started and the longest completed call. The range counters give the
   number of uncached movie clocks probed and total range bytes requested.
   Compare header calls with those clocks to measure extra round trips.
-  The trailer counters report how many interactive trailer reads came
-  with a strong validator. A single movie request indicates that a
-  validated trailer may have saved a second read.
   Within `list-page` and `header`, the `list-wait` and `header-wait`
   intervals end when the proxy supplies HTTP response headers. The list
   proxy fetches and decodes its upstream page before sending those headers.

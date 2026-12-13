@@ -40,8 +40,9 @@ export class RecentArchive {
     if (!folder) throw new HTTPException(404, { message: "RecentClips archive day not found" });
     if (previous) {
       const { files } = await this.drive.listFolder(this.drive.folderRef(folder));
-      const etag = archiveRevision("RecentClips", date, [{ folder, files }]);
-      if (etag === previous) return { events: null, etag };
+      const listings = [{ folder, files }];
+      const etag = archiveRevision("RecentClips", date, listings);
+      if (etag === previous) return { events: null, etag, listings };
       // Keep this exact listing even if a previous scan is still running.
       // File and metadata reads share work by revision in the Drive client.
       return this.scanDay(folder, files, etag);
@@ -110,7 +111,9 @@ export class RecentArchive {
   }
 
   private async findFile(segment: string, camera: string): Promise<DriveEntry | null> {
-    const file = await this.findPath(`/RecentClips/${segment.slice(0, 10)}/${segment}-${camera}.mp4`, "file");
+    const name = `${segment}-${camera}.mp4`;
+    const file = this.index.listedFile("RecentClips", segment, name)
+      ?? await this.findPath(`/RecentClips/${segment.slice(0, 10)}/${name}`, "file");
     if (!file) return null;
     this.validateFile(file, segment.slice(0, 10));
     return file;

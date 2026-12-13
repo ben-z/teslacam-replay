@@ -4,7 +4,6 @@ import { createServer } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
 import { timeDrive } from "./server-timing.js";
-import { mediaRevision, type MovieTail } from "./source-identity.js";
 
 // Tesla MP4s normally end with a small 'moov' box. FFmpeg opens byte 0,
 // seeks to that box, then reopens near byte 0 for the video. Overlap the
@@ -17,15 +16,13 @@ export interface Movie {
   url: string;
   headers: Record<string, string>;
   sizeBytes: number;
-  trailer?: MovieTail;
 }
 
-export async function openMovieStream({ url, headers, sizeBytes: size, trailer }: Movie) {
+export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) {
   if (!Number.isSafeInteger(size) || size <= 0) throw new Error("Invalid movie size");
   const stop = new AbortController();
   const key = `/${randomUUID()}.mp4`;
-  const tailStart = Math.max(0, size - (trailer?.bytes.length ?? TAIL));
-  let tail: Promise<Buffer | null> | undefined;
+  const tailStart = Math.max(0, size - TAIL);
   async function range(start: number) {
     const endOpen = timeDrive("movie");
     const response = await fetch(url, {
@@ -37,11 +34,6 @@ export async function openMovieStream({ url, headers, sizeBytes: size, trailer }
         (response.headers.has("content-length") && Number(response.headers.get("content-length")) !== size - start)) {
       await response.body?.cancel();
       throw new Error(`Invalid movie range response (HTTP ${response.status})`);
-    }
-    // Only trust a prior header read after the actual stream confirms
-    // its revision. Otherwise FFmpeg's seek gets an exact, fresh range.
-    if (!start && trailer && mediaRevision(response.headers) === trailer.revision) {
-      tail = Promise.resolve(trailer.bytes);
     }
     return response.body;
   }
@@ -63,6 +55,7 @@ export async function openMovieStream({ url, headers, sizeBytes: size, trailer }
     return bytes;
   }
 
+  let tail: Promise<Buffer | null> | undefined;
   let prefix: Buffer | undefined = Buffer.alloc(Math.min(REWIND, size));
   let position = 0;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -83,7 +76,7 @@ export async function openMovieStream({ url, headers, sizeBytes: size, trailer }
     const probe = start === 0;
     // Speculation is optional. If it fails (or the tail is larger than our
     // window), the actual seek still goes to Drive for the exact offset.
-    if (!start && size > TAIL && !trailer) tail ??= readTail().catch(() => null);
+    if (probe && size > TAIL) tail ??= readTail().catch(() => null);
     if (start >= tailStart && tail) {
       const bytes = await tail;
       if (bytes) { yield bytes.subarray(start - tailStart); return; }

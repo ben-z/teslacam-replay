@@ -10,6 +10,7 @@ interface HlsDouble {
   url: string;
   destroyed: boolean;
   video: HTMLVideoElement | null;
+  queuedFailure: () => () => void;
   buffered: () => void;
   complete: (duration: number) => void;
 }
@@ -37,6 +38,10 @@ vi.mock("hls.js/light", () => ({
     }
     off(event: string, callback: (event: string, data: unknown) => void) { this.handlers.get(event)?.delete(callback); }
     destroy() { this.destroyed = true; this.handlers.clear(); }
+    queuedFailure() {
+      const callbacks = Array.from(this.handlers.get("error") ?? []);
+      return () => callbacks.forEach((callback) => callback("error", { fatal: true }));
+    }
     buffered() {
       for (const callback of this.handlers.get("fragBuffered") ?? []) callback("fragBuffered", { frag: { baseurl: this.url } });
     }
@@ -344,6 +349,42 @@ describe("media clock synchronization", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Focus Front camera"]')!.click());
     expect(container.querySelector(".player-videos-focus")).not.toBeNull();
     expect(position()).toBe(60);
+  });
+});
+
+describe("camera stream lifetime", () => {
+  it("releases native HLS when the video leaves the player", async () => {
+    runtime.native = true;
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
+    await open(recording(["2026-10-21_20-00-00"], ["front"]), 0);
+    const video = container.querySelector("video")!;
+    expect(video.src).toContain("stream.m3u8");
+    const pause = vi.spyOn(video, "pause").mockClear();
+    const load = vi.spyOn(video, "load").mockClear();
+    await act(async () => root.render(null));
+    expect(video.hasAttribute("src")).toBe(false);
+    expect(pause).toHaveBeenCalled();
+    expect(load).toHaveBeenCalled();
+  });
+
+  it("ignores late failures from a replaced playlist, including retries at the same URL", async () => {
+    await open(recording(["2026-10-21_20-00-00"], ["front"]), 0);
+    const failure = instances[0].queuedFailure();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await act(async () => failure());
+    const retry = container.querySelector<HTMLButtonElement>('[aria-label="Retry Front camera"]')!;
+    expect(retry).not.toBeNull();
+    await act(async () => retry.click());
+    expect(instances[1].url).toBe(instances[0].url);
+    await act(async () => failure());
+    expect(instances[1].destroyed).toBe(false);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    const later = instances[1].queuedFailure();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" })); });
+    expect(instances[1].destroyed).toBe(true);
+    await act(async () => later());
+    expect(instances[2].destroyed).toBe(false);
+    expect(position()).toBe(5);
   });
 });
 

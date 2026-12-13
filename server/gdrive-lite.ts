@@ -1,9 +1,9 @@
 import path from "node:path";
-import { countTrailer, timeDrive } from "./server-timing.js";
+import { timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
 import { InFlight } from "./in-flight.js";
 import { CACHE_DIR } from "./paths.js";
-import { mediaRevision, sourceIdentity, type MovieTail } from "./source-identity.js";
+import { sourceIdentity } from "./source-identity.js";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
 const PAGE_SIZE = 1000;
@@ -122,9 +122,6 @@ export class GDriveLiteClient {
   private readonly pendingPaths = new InFlight<DriveEntry>();
   private readonly pendingTexts = new InFlight<string>();
   private readonly eventTexts = new Map<string, string>();
-  // Reuse the end of a movie just read for its timestamp. Bound this to
-  // 128 interactive reads (at most 8 MiB). Bulk pages must not evict them.
-  private readonly tails = new Map<string, MovieTail & { url: string }>();
   private readonly captureTimes: CaptureTimeReader;
   private activeCaptureReads = 0;
   private readonly waitingCaptureReads: (() => void)[] = [];
@@ -153,18 +150,15 @@ export class GDriveLiteClient {
     );
   }
 
-  streamSource(source: DriveFileSource) {
+  streamSource(source: DriveFileSource): { url: string; headers: Record<string, string>; identity: string } {
     const url = new URL(source.url);
     if (url.origin !== this.origin || !["http:", "https:"].includes(url.protocol) || url.username || url.password) {
       throw new Error("Drive file sources must use the configured proxy origin");
     }
-    const identity = sourceIdentity(source);
-    const tail = this.tails.get(identity);
     return {
       url: url.href,
       headers: this.authHeaders(),
-      identity,
-      trailer: tail?.url === url.href ? tail : undefined,
+      identity: sourceIdentity(source),
     };
   }
 
@@ -293,16 +287,7 @@ export class GDriveLiteClient {
       if (received !== expectedLength) {
         throw new Error(`Truncated recording header range for ${source.name}`);
       }
-      const bytes = Buffer.concat(chunks);
-      if (!bulk && end + 1 === source.sizeBytes && start > 0 && received > 4096 && received <= 64 * 1024) {
-        const revision = mediaRevision(response.headers);
-        countTrailer(Boolean(revision));
-        if (revision) {
-          if (this.tails.size >= 128) this.tails.delete(this.tails.keys().next().value!);
-          this.tails.set(stream.identity, { url: stream.url, revision, bytes });
-        }
-      }
-      return bytes;
+      return Buffer.concat(chunks);
     } finally {
       endRead?.();
       // Let a short event open without queuing behind a week of Recent footage.
