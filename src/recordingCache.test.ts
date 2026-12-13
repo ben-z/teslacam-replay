@@ -89,6 +89,22 @@ describe("persistent archive day cache", () => {
     expect((await readRecordingCache()).days[0]).not.toBe(saved[0]);
   });
 
+  it("reads only the requested bookmark day, respecting catalog removals", async () => {
+    const recent = catalog("RecentClips");
+    const saved = day("RecentClips", recent.dates[1]);
+    await writeArchiveCatalog(recent);
+    await writeArchiveCatalog(catalog("SavedClips"));
+    await writeArchiveDay(saved);
+    await writeArchiveDay(day("RecentClips", recent.dates[0]));
+    await writeArchiveDay(day("SavedClips", saved.date));
+    const reads = vi.spyOn(IDBObjectStore.prototype, "get");
+    expect(await readRecordingCache(undefined, saved)).toEqual({ catalogs: [recent], days: [saved] });
+    expect(reads).toHaveBeenCalledExactlyOnceWith([saved.type, saved.date]);
+    await writeArchiveCatalog({ ...recent, dates: [recent.dates[0]] });
+    await writeArchiveDay(saved); // orphan from a slow tab
+    expect((await readRecordingCache(undefined, saved)).days).toEqual([]);
+  });
+
   it("makes the newest saved day of each source usable before decoding a long history", async () => {
     const dates = Array.from({ length: 12 }, (_, index) => "2026-11-" + String(13 - index).padStart(2, "0"));
     const recent = dates.slice(1).map((date) => day("RecentClips", date));

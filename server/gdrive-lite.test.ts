@@ -83,7 +83,9 @@ describe("recording capture metadata transport", () => {
     }));
     const drive = new GDriveLiteClient({ baseUrl: "https://drive.test" });
     const entry = { ...video(), size: String(larger.length), md5Checksum: "original" };
-    expect(await drive.captureTime(entry)).toBe(capturedAt);
+    const timing = new RequestTiming();
+    expect(await timing.run(() => drive.captureTime(entry))).toBe(capturedAt);
+    expect(timing.header()).toContain(`trailers;desc="checked=1 strong=${expected ? 1 : 0}"`);
     const file = drive.fileSource(entry);
     const { trailer } = drive.streamSource(file);
     expect(trailer?.revision).toBe(expected);

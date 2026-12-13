@@ -21,6 +21,7 @@ interface BrowserProps {
 }
 interface PlayerProps {
   event: DashcamEvent;
+  bookmarkNotice?: string;
   initialTime: number;
   onBack: () => void;
   onRefresh: (position: number) => void;
@@ -46,7 +47,8 @@ vi.mock("./components/EventBrowser", () => ({
   },
 }));
 vi.mock("./components/Player", () => ({
-  Player: ({ event, initialTime, onBack, onRefresh, onNavigate }: PlayerProps) => <div>
+  Player: ({ event, initialTime, bookmarkNotice, onBack, onRefresh, onNavigate }: PlayerProps) => <div>
+    {bookmarkNotice}
     <output data-testid="player" data-recording={event.id} data-start={initialTime} />
     <button onClick={onBack}>Player back</button>
     <button onClick={() => onRefresh(state.position)}>Refresh recording</button>
@@ -117,6 +119,45 @@ function playerStart() {
 }
 
 describe("calendar playback selection", () => {
+  it.each(["unchanged", "updated", "unavailable"])("opens a direct Recent bookmark during a targeted day check (%s)", async (outcome) => {
+    const type = selected.type;
+    const date = selected.id.slice(0, 10);
+    const saved = { type, date, etag: 'W/"archive-1-' + "a".repeat(43) + '"', events: [selected] };
+    history.replaceState(null, "", "/#/event/" + type + "/" + selected.id);
+    vi.mocked(readRecordingCache).mockResolvedValue({ catalogs: [{ type, dates: [date] }], days: [saved] });
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(fetchArchiveDay).mockImplementation(async () => {
+      await waiting;
+      if (outcome === "unavailable") throw new Error("Offline");
+      return outcome === "unchanged" ? saved : { type, date, events: [{ ...selected, city: "New" }] };
+    });
+    await open();
+    expect(readRecordingCache).toHaveBeenCalledExactlyOnceWith(undefined, { type, date });
+    expect(fetchArchiveCatalog).not.toHaveBeenCalled();
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith({ type, date }, saved);
+    expect(fetchEvent).not.toHaveBeenCalled();
+    expect(playerStart()).toBe(0);
+    await act(async () => { release(); });
+    expect(container.textContent?.includes("Recordings changed for this day")).toBe(outcome === "updated");
+    expect(container.textContent?.includes("Couldn’t check for changes")).toBe(outcome === "unavailable");
+    state.position = 27;
+    vi.mocked(fetchEvent).mockResolvedValue(selected);
+    await click("Refresh recording");
+    expect(fetchEvent).toHaveBeenCalledExactlyOnceWith(type, selected.id, true);
+    expect(playerStart()).toBe(27);
+  });
+
+  it("falls back to a live bookmark when local storage fails", async () => {
+    history.replaceState(null, "", "/#/event/RecentClips/" + selected.id);
+    vi.mocked(readRecordingCache).mockRejectedValue(new Error("Blocked"));
+    vi.mocked(fetchEvent).mockResolvedValue(selected);
+    await open();
+    expect(fetchEvent).toHaveBeenCalledExactlyOnceWith(selected.type, selected.id, false);
+    expect(fetchArchiveDay).not.toHaveBeenCalled();
+    expect(playerStart()).toBe(0);
+  });
+
   it("opens a cached day immediately at the selected time, and rechecks it on refresh", async () => {
     const date = selected.id.slice(0, 10);
     vi.mocked(readRecordingCache).mockResolvedValue({

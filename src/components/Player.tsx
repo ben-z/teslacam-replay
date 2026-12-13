@@ -16,6 +16,7 @@ import "./Player.css";
 
 interface Props {
   event: DashcamEvent;
+  bookmarkNotice?: string;
   initialTime: number;
   onBack: () => void;
   onRefresh: (position: number) => void;
@@ -51,8 +52,9 @@ const BADGE_MAP = {
   SavedClips: { label: "Saved", color: "var(--saved-color)" },
 } as const;
 
-export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasPrev, hasNext }: Props) {
+export function Player({ event, bookmarkNotice, initialTime, onBack, onRefresh, onNavigate, hasPrev, hasNext }: Props) {
   const recordingTitleRef = useRef<HTMLHeadingElement>(null);
+  const [dismissedNotice, setDismissedNotice] = useState<string>();
   const [layout, setLayout] = useState<Layout>("focus");
   const [focusCamera, setFocusCamera] = useState<CameraAngle>("front");
   const [isPlaying, setIsPlaying] = useState(false);
@@ -1138,6 +1140,16 @@ export function Player({ event, initialTime, onBack, onRefresh, onNavigate, hasP
 
       {/* Video area: stable DOM — all cameras always rendered, inactive hidden */}
       <div className={`player-videos player-videos-${layout}`} data-cameras={allEventCameras.length}>
+        {bookmarkNotice && bookmarkNotice !== dismissedNotice && (
+          <div className="player-bookmark-notice" role="status">
+            <span>{bookmarkNotice}</span>
+            <button onClick={() => onRefresh(currentPosition())}>Refresh</button>
+            <button aria-label="Dismiss update" onClick={() => {
+              setDismissedNotice(bookmarkNotice);
+              recordingTitleRef.current?.focus();
+            }}><Icon name="close" size={14} /></button>
+          </div>
+        )}
         {allEventCameras.map((cam) => {
           const isActive = activeCameras.includes(cam);
           const video = videoElsRef.current.get(cam);

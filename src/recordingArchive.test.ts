@@ -51,6 +51,24 @@ beforeEach(() => {
 });
 
 describe("independent archive resources", () => {
+  it("does not wait indefinitely for a blocked local bookmark or apply it late", async () => {
+    const archive = new RecordingArchive();
+    const saved = savedArchive();
+    saved.days[0].etag = 'W/"archive-1-' + "a".repeat(43) + '"';
+    const slow = deferred<SavedArchive>();
+    vi.mocked(readRecordingCache).mockReturnValue(slow.promise);
+    vi.useFakeTimers();
+    try {
+      const lookup = archive.restoreRecentBookmark(saved.days[0].events[0].id);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await lookup).toBeUndefined();
+      slow.resolve(saved);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchArchiveDay).not.toHaveBeenCalled();
+      expect(archive.getSnapshot().days).toEqual({});
+    } finally { vi.useRealTimers(); }
+  });
+
   it("opens an early folder before discovery ends and always gives the complete day priority", async () => {
     const key = { ...head, type: "SavedClips" } as const;
     const first = day(key.type, key.date, "Early").events[0];

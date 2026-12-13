@@ -105,6 +105,28 @@ export async function measureJourney(page, begin, report) {
   if (direct.archive || direct.overflow) throw new Error();
 }
 
+export async function measureRecentBookmark(page, bookmark, origin) {
+  const target = new URL(bookmark);
+  if (target.origin !== origin || !target.hash.startsWith("#/event/RecentClips/")) throw new Error();
+  await page.goto("about:blank");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const check = page.waitForResponse((response) => {
+    const path = new URL(response.url()).pathname;
+    return path.startsWith("/api/archive/RecentClips/") || path.startsWith("/api/events/RecentClips/");
+  });
+  await page.goto(bookmark, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.bench.frame);
+  const response = await check;
+  if (response.status() !== 304 && !response.ok()) throw new Error();
+  const counters = await page.evaluate(() => ({
+    ms: window.bench.frame,
+    catalogs: performance.getEntriesByType("resource").filter((entry) =>
+      /^\/api\/archive(?:\/\w+)?$/.test(new URL(entry.name).pathname)).length,
+  }));
+  if (counters.catalogs) throw new Error();
+  return { ...counters, checked: Number(new URL(response.url()).pathname.startsWith("/api/archive/")), status: response.status() };
+}
+
 function observeBoundary() {
   const video = [...document.querySelectorAll("video")].find((v) => v.currentSrc && v.paused && v.readyState >= 3);
   const stats = window.transition = { start: performance.now(), before: 0, after: 0, longest: 0, gap: 0, waiting: 0 };

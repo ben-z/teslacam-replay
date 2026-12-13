@@ -1,5 +1,5 @@
 import path from "node:path";
-import { timeDrive } from "./server-timing.js";
+import { countTrailer, timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
 import { InFlight } from "./in-flight.js";
 import { CACHE_DIR } from "./paths.js";
@@ -296,6 +296,7 @@ export class GDriveLiteClient {
       const bytes = Buffer.concat(chunks);
       if (!bulk && end + 1 === source.sizeBytes && start > 0 && received > 4096 && received <= 64 * 1024) {
         const revision = mediaRevision(response.headers);
+        countTrailer(Boolean(revision));
         if (revision) {
           if (this.tails.size >= 128) this.tails.delete(this.tails.keys().next().value!);
           this.tails.set(stream.identity, { url: stream.url, revision, bytes });
