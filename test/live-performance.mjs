@@ -1,5 +1,6 @@
 // Read-only, manual measurement against the deployed private app or a local
 // fixture. Keep URLs, page content, console logs and exception messages private.
+import { execFileSync } from "node:child_process";
 import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
@@ -29,6 +30,25 @@ async function target() {
   const addresses = new Set(hosts.map(({ address }) => address));
   if (addresses.size !== 1 || !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(hosts[0].address)) throw new Error();
   return hosts[0].address;
+}
+
+// Read the runner's local Tailscale status after measurement. Keep only
+// the route type for the same address that served the verified page.
+function reportLink(prefix, address) {
+  if (process.env.GITHUB_ACTIONS !== "true") return;
+  const link = { direct: 0, peerRelay: 0, derp: 0 };
+  try {
+    const status = JSON.parse(execFileSync("tailscale", ["status", "--active", "--json"], {
+      encoding: "utf8", timeout: 1500, stdio: ["ignore", "pipe", "ignore"],
+    }));
+    const app = Object.values(status.Peer ?? {}).find((p) => p.TailscaleIPs?.includes(address));
+    if (app?.CurAddr) link.direct = 1;
+    else if (app?.PeerRelay) link.peerRelay = 1;
+    else if (app?.Relay) link.derp = 1;
+  } catch {
+    // Missing status leaves all flags zero. Never log identities or errors.
+  }
+  report(prefix + "-link", link);
 }
 
 function observe() {
@@ -189,7 +209,7 @@ async function summarize(page, prefix, mediaOnly) {
 // Distinguish data starvation from an overloaded decoder or repeated
 // synchronization seeks. Record only aggregates across the grid, including
 // time spent out of sync after the first alignment.
-async function measureGrid({ gridAt, rate, duration = 5000, extend = false }) {
+async function measureGrid({ gridAt, rate, duration = 5000, extend = false, opening }) {
   const start = performance.now();
   const angles = [...document.querySelectorAll(".player-focus-cell")].map((node) => node.parentElement.querySelector("video"));
   if (!angles.length) throw new Error();
@@ -205,11 +225,13 @@ async function measureGrid({ gridAt, rate, duration = 5000, extend = false }) {
   const quality = document.querySelector('[aria-label="Grid quality"]');
   const small = () => Number(quality?.dataset.preview === "true");
   const smallStart = small();
-  const initial = position();
+  // A quality change on Play can replace all six sources. In the order
+  // trials, count progress from the known, paused frame before that click.
+  const initial = opening?.position ?? position();
   // A growing playlist can initially list just a few fragments. Keep
   // measuring from Play while it fills in. Require a spare second on
   // every camera and anchor the check to the original playback position.
-  const ends = extend ? angles.map((video) => video.currentTime + rate * 12 + 1) : null;
+  const ends = extend ? angles.map((video) => (opening?.position ?? video.currentTime) + rate * 12 + 1) : null;
   let confirmedAt = -1;
   const initialBuffer = Math.min(...angles.map(buffer));
   // Auto can replace a media source mid-sample and reset decoder counters.
@@ -268,6 +290,12 @@ async function measureGrid({ gridAt, rate, duration = 5000, extend = false }) {
   const requests = activity.filter((entry) => new URL(entry.name).pathname.endsWith(".ts"));
   const previews = requests.filter((entry) => new URL(entry.name).pathname.includes("/grid-v"));
   const deliveries = requests.filter((entry) => entry.transferSize && entry.responseStart > 0 && entry.responseStatus === 200);
+  // Read server timing only on completed network transfers. A cache
+  // hit can retain the timing of the original server response.
+  const durations = (name, entries = deliveries) => entries.flatMap((entry) =>
+    entry.serverTiming.filter((metric) => metric.name === name).map((metric) => metric.duration));
+  const app = durations("app");
+  const drive = durations("drive");
   // Overlapping camera requests share one link. Count each interval of
   // active response bodies just once and omit browser cache hits.
   let receiving = 0, lastEnd = 0, transferred = 0;
@@ -276,14 +304,10 @@ async function measureGrid({ gridAt, rate, duration = 5000, extend = false }) {
     lastEnd = Math.max(lastEnd, entry.responseEnd);
     transferred += entry.encodedBodySize;
   }
-  // A browser cache hit can repeat the original response's conversion time.
-  const metrics = previews.filter((entry) => entry.transferSize).flatMap((entry) => entry.serverTiming);
-  const durations = (name) => metrics.filter((m) => m.name === name).map((m) => m.duration);
   // One high-resolution camera can be the limiting factor even with
   // short median queue and conversion times across the whole grid.
   const frontAll = deliveries.filter((entry) => new URL(entry.name).pathname.includes("/front/grid-v"));
   const front = frontAll.filter((entry) => entry.serverTiming.some((m) => m.name === "grid-encode"));
-  const frontTiming = (name) => front.flatMap((entry) => entry.serverTiming.filter((m) => m.name === name).map((m) => m.duration));
   const encodes = durations("grid-encode");
   const queues = durations("grid-queue");
   // Count manifests that opened a source movie, ignoring cached Server-Timing.
@@ -294,6 +318,7 @@ async function measureGrid({ gridAt, rate, duration = 5000, extend = false }) {
   const rateMet = Number(!limited && progress >= 0.9 * rate * elapsed);
   return {
     duration, elapsed, ...(extend ? { confirmedAt } : {}),
+    ...(opening ? { smallOpening: opening.small, toPlay: start - opening.time } : {}),
     aligned, waiting, driftMedian: median(samples), driftMax: samples.at(-1),
     failed: document.querySelectorAll(".player-video-error").length,
     cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls, limited, holding, filling,
@@ -304,15 +329,15 @@ async function measureGrid({ gridAt, rate, duration = 5000, extend = false }) {
     encodes: encodes.length, encodeMedian: median(encodes) ?? 0, encodeMax: Math.max(0, ...encodes),
     queueMedian: median(queues) ?? 0, queueMax: Math.max(0, ...queues),
     frontAll: frontAll.length, frontMedian: median(frontAll.map((entry) => entry.duration)) ?? 0,
-    frontJoins: frontAll.filter((entry) => entry.serverTiming.some((m) => m.name === "grid-join")).length,
-    frontHits: frontAll.filter((entry) => entry.serverTiming.some((m) => m.name === "grid-cache")).length,
+    frontJoins: durations("grid-join", frontAll).length, frontHits: durations("grid-cache", frontAll).length,
     frontNew: front.length, frontDelivery: median(front.map((entry) => entry.duration)) ?? 0,
-    frontQueue: median(frontTiming("grid-queue")) ?? 0, frontEncode: median(frontTiming("grid-encode")) ?? 0,
+    frontQueue: median(durations("grid-queue", front)) ?? 0, frontEncode: median(durations("grid-encode", front)) ?? 0,
     previewHits: durations("grid-cache").length, previewJoins: durations("grid-join").length,
     previewChunks: previews.length, previewBytes: previews.reduce((sum, entry) => sum + entry.transferSize, 0),
     chunks: requests.length, bytes: requests.reduce((sum, entry) => sum + entry.transferSize, 0),
     slowest: Math.max(0, ...requests.map((entry) => entry.duration)),
     deliveries: deliveries.length, receiving, activeMbps: receiving > 0 ? transferred * 8 / (1_000 * receiving) : 0,
+    timed: app.length, appMax: Math.max(0, ...app), driveMax: Math.max(0, ...drive),
     waitMedian: median(deliveries.map((entry) => entry.responseStart - entry.startTime)) ?? 0,
     waitMax: Math.max(0, ...deliveries.map((entry) => entry.responseStart - entry.startTime)),
     bodyMax: Math.max(0, ...deliveries.map((entry) => entry.responseEnd - entry.responseStart)),
@@ -359,6 +384,10 @@ async function measureRecovery(page, rate, cameras) {
   const quality = await page.getByLabel("Grid quality").inputValue();
   if (quality !== "preview" || result.previewChunks < cameras || !validGrid(result, cameras)) failed = true;
   return { rate, ...await ready.jsonValue(), ...result };
+}
+
+function comparesOrder(trial) {
+  return trial === "speed-first" || trial === "grid-first";
 }
 
 async function play(page, prefix, rate, mode = "standard", trial = "visit") {
@@ -439,6 +468,8 @@ async function play(page, prefix, rate, mode = "standard", trial = "visit") {
   await summarize(page, prefix, true);
   if (rate && await button("Grid").isVisible() && await button("Grid").isEnabled()) {
     stage = prefix + "-grid";
+    const speed = page.getByLabel("Playback speed");
+    if (trial === "speed-first") await speed.selectOption(String(rate));
     const gridAt = await now();
     await button("Grid").click();
     const quality = page.getByLabel("Grid quality");
@@ -451,9 +482,15 @@ async function play(page, prefix, rate, mode = "standard", trial = "visit") {
       return active.length > 0 && active.every((v) => v?.currentSrc && v.readyState >= 3 && !v.seeking);
     }, { preview, gridAt });
     const ready = await now();
-    await page.getByLabel("Playback speed").selectOption(String(rate));
+    const opening = comparesOrder(trial) ? await page.evaluate(() => ({
+      time: performance.now(),
+      position: Math.min(...[...document.querySelectorAll(".player-focus-cell")]
+        .map((node) => node.parentElement.querySelector("video").currentTime)),
+      small: Number(document.querySelector('[aria-label="Grid quality"]').dataset.preview === "true"),
+    })) : undefined;
+    if (trial !== "speed-first") await speed.selectOption(String(rate));
     await button("Play").click();
-    const result = await page.evaluate(measureGrid, { gridAt, rate, extend: later || compare });
+    const result = await page.evaluate(measureGrid, { gridAt, rate, opening, extend: later || compare || Boolean(opening) });
     report(stage, { rate, ready: ready - gridAt, ...result });
     if (!validGrid(result)) failed = true;
     if ((preview || result.smallEnd) && result.previewChunks < result.cameras) failed = true;
@@ -553,6 +590,7 @@ async function visit(page, visit, address) {
   report(stage, summary);
   if (summary.errors) failed = true;
   await summarize(page, prefix, false);
+  reportLink(prefix, address);
   return bookmarks;
 }
 
@@ -781,7 +819,8 @@ async function gridTrial(address, rate, mode, trial = "constrained") {
       const session = await context.newCDPSession(page);
       await session.send("Network.enable");
       await session.send("Network.emulateNetworkConditions", {
-        offline: false, latency: 30, downloadThroughput: 30_000_000 / 8, uploadThroughput: -1,
+        offline: false, latency: 30, downloadThroughput: (comparesOrder(trial) ? 60_000_000 : 30_000_000) / 8,
+        uploadThroughput: -1,
       });
     }
     await openLibrary(page, prefix, address);
@@ -790,6 +829,7 @@ async function gridTrial(address, rate, mode, trial = "constrained") {
     if (!await page.locator(".browse-card-open").count()) return report(prefix, { empty: 1 });
     await play(page, prefix, rate, mode, trial);
   });
+  reportLink(prefix, address);
 }
 
 try {
@@ -869,6 +909,10 @@ try {
           await gridTrial(address, rate, mode, "compare");
         }
       }
+      // A connection can carry six angles at 1× but fall behind at 2×.
+      // Compare the same speed and recording with the controls reversed.
+      await gridTrial(address, 2, "auto", "speed-first");
+      await gridTrial(address, 2, "auto", "grid-first");
     }
   } catch (error) {
     await summarize(page, "partial", false).catch(() => {});

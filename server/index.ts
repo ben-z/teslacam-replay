@@ -136,18 +136,17 @@ if (appOrigin !== undefined) {
 }
 app.use("/api/*", async (c, next) => {
   const path = c.req.path;
-  // A direct opening fragment can own segmentation before the manifest.
-  // Grid previews provide their own queue and encoder timings.
-  const opening = path.endsWith("_000.ts") && !path.includes("/grid-v");
-  if (!opening && path !== "/api/archive" && !path.startsWith("/api/archive/") && !path.startsWith("/api/events/") &&
-      !path.endsWith("/stream.m3u8") && !path.endsWith("/telemetry")) {
+  // Rebuilding any missing fragment can require a new read from Drive.
+  if (!path.startsWith("/api/hls/") && path !== "/api/archive" && !path.startsWith("/api/archive/") &&
+      !path.startsWith("/api/events/") && !path.endsWith("/telemetry")) {
     return next();
   }
   const timing = new RequestTiming();
   await timing.run(next);
   const handoff = path === "/api/archive" && clocks
     ? `, handoff;desc="restored=${inheritedClocks || 0} entries=${clocks.size}"` : "";
-  c.header("Server-Timing", timing.header() + handoff);
+  // Preserve the preview encoder's own queue, work and cache measurements.
+  c.header("Server-Timing", timing.header() + handoff, { append: true });
 });
 // A rolling replacement reads only the bounded binary snapshot, never
 // a video, Drive reference, plaintext timestamp or session credential.

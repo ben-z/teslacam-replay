@@ -9,7 +9,7 @@ on:
         default: false
       compare_grid:
         type: boolean
-        description: Compare Auto, Standard and Data saver at 1× and 2× in six fresh profiles without a network limit
+        description: Compare Grid quality at 1× and 2× without a cap and check both orders of the controls at 60 Mbps
         default: false
       timeline:
         type: boolean
