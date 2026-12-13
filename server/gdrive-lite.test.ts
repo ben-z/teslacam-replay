@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rm } from "node:fs/promises";
-import { CAPTURE_CONFIG, DriveNotFoundError, GDriveLiteClient } from "./gdrive-lite";
+import { CAPTURE_CONFIG, DriveNotFoundError, GDriveLiteClient, type DriveEntry } from "./gdrive-lite";
+import { mapBatches } from "./map-limit";
 import { timingMp4, timingRangeResponse } from "./test-mp4";
 import { RequestTiming } from "./server-timing.js";
 
@@ -399,7 +400,7 @@ describe("Drive listing completeness", () => {
     }
   });
 
-  it("overlaps page work without allowing a large date to queue an unbounded scan", async () => {
+  it("keeps reading pages while a bounded number of cameras are busy", async () => {
     const fetch = vi.fn().mockImplementation(async () => {
       const page = fetch.mock.calls.length;
       return Response.json({ folderId: "date", files: [{ ...file, id: String(page) }], nextPageToken: page < 4 ? String(page) : undefined });
@@ -409,20 +410,25 @@ describe("Drive listing completeness", () => {
     const first = heldPage();
     const second = heldPage();
     const scanned: string[] = [];
-    const scan = drive.visitPages({ id: "date" }, async ({ files }) => {
-      scanned.push(files[0].id);
-      if (files[0].id === "1") await first.promise;
-      if (files[0].id === "2") await second.promise;
-    });
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    const scan = mapBatches(
+      (submit) => drive.visitPages({ id: "date" }, ({ files }) => submit(files)),
+      2,
+      async (file: DriveEntry) => {
+        scanned.push(file.id);
+        if (file.id === "1") await first.promise;
+        if (file.id === "2") await second.promise;
+        return file.id;
+      },
+    );
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
     expect(scanned).toEqual(["1", "2"]);
     second.resolve();
     await vi.waitFor(() => expect(scanned).toEqual(["1", "2", "3", "4"]));
     first.resolve();
-    await scan;
+    expect((await scan).results).toEqual(["1", "2", "3", "4"]);
   });
 
-  it("reports the first page processing failure and waits for the other page to drain", async () => {
+  it("reports a listing failure only after running camera reads drain", async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json({ folderId: "date", files: [file], nextPageToken: "next" }))
       .mockResolvedValueOnce(Response.json({ folderId: "date", files: [] }));
@@ -430,14 +436,20 @@ describe("Drive listing completeness", () => {
     const drive = new GDriveLiteClient({ baseUrl: "http://drive.test" });
     const first = heldPage();
     let failed = false;
-    const scan = drive.visitPages({ id: "date" }, async ({ files }) => {
-      if (files.length) return first.promise;
-      failed = true;
-      throw new Error("Cannot read recording header");
-    });
+    let finished = false;
+    const scan = mapBatches(
+      (submit) => drive.visitPages({ id: "date" }, ({ files }) => {
+        if (files.length) return submit(files);
+        failed = true;
+        throw new Error("Cannot process this page");
+      }),
+      2,
+      () => first.promise,
+    ).finally(() => { finished = true; });
     await vi.waitFor(() => expect(failed).toBe(true));
+    expect(finished).toBe(false);
     first.resolve();
-    await expect(scan).rejects.toThrow("Cannot read recording header");
+    await expect(scan).rejects.toThrow("Cannot process this page");
   });
 
   it("rejects provider-declared omissions even when a page has files and a continuation", async () => {

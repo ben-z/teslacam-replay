@@ -415,6 +415,14 @@ arrives. An active download always finishes, and a second reader can
 join an existing scan. Date ordering affects neither the returned
 events nor the eligibility of a cached clock.
 
+Each date uses one queue across all Drive pages. A date can have up to
+256 active workers, including those waiting for a slot in the shared
+128-read pool. A worker takes the next file as soon as it finishes.
+A slow camera no longer holds up the next page or another worker.
+A listing or header failure stops admission and drains work already
+in progress before the scanner reports the error. Only the final,
+complete date is eligible for the index.
+
 Select **journey** to extend the third visit. It jumps to ten seconds before
 the first file change in Saved and plays through it. The boundary gap is
 the time between two video frame presentations, including one normal frame
