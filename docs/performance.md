@@ -489,16 +489,34 @@ full camera files on the server and consumes Drive bandwidth. Run it when
 that traffic is appropriate. The first visit has a fresh browser profile.
 Server and sidecar caches may already be warm.
 
-To compare the actual viewing modes without imposing a network limit,
-enable **compare_grid**. This adds six separate browser profiles after the
-other tests. Each opens the first Saved recording at 1280 × 800, plays in
-Focus, seeks, enters Grid and then selects the requested rate. At each of
+On the private runner, each visit and Grid trial ends with a `link` row.
+The runner reads the active Tailscale connection to the app from its local
+daemon. One of `direct`, `peerRelay` or `derp` is set when the path can
+be identified. All zeros mean unknown. This is a snapshot after playback,
+so earlier requests could have used a different path. No peer addresses,
+identities or relay locations are logged.
+
+To compare the viewing modes, enable **compare_grid**. This adds eight
+separate browser profiles after the other tests. Each opens the first
+Saved recording at 1280 × 800, plays in Focus and seeks. The first six
+enter Grid and then select the requested rate with no imposed network
+limit. At each of
 1× and 2× the order is Auto, Standard and Data saver. Auto starts with no
 saved preference. The fixed modes are set before opening the recording so
 a quality switch does not inflate startup time. The profiles have empty
 browser caches and share the server, including conversions made by earlier
 tests. This can transfer hundreds of additional megabytes. Leave it off
 for a regular archive check.
+
+The last two profiles use Auto with a 60 Mbps ceiling and 30 ms of delay.
+The `speed-first2` trial selects 2× in Focus before entering Grid.
+The `grid-first2` trial opens Grid at 1×, waits for every camera to be
+ready and selects 2×. `smallOpening` reports whether the first paused Grid
+used Data saver. Compare it with `smallStart` immediately after Play and
+`smallEnd` at the end of the sample. Progress starts from the paused frame
+in both trials, including any delay to switch quality during playback.
+`toPlay` covers the interaction between that frame and the start of
+sampling. It includes selecting the speed in the second profile.
 
 Compare the `compare-auto`, `compare-standard` and `compare-preview` rows
 at the same rate. They cover twelve seconds after Play when the current
@@ -764,7 +782,13 @@ counts, file counts and local hits before interpreting timing changes.
   response bodies (`receiving`) counts overlapping intervals once.
   `activeMbps` is payload throughput during those intervals. It excludes
   browser hits and gaps between downloads, so it can exceed sustained
-  playback throughput. `previewChunks` and `previewBytes` count only
+  playback throughput. `timed` counts deliveries reporting application
+  time. `appMax` and `driveMax` are the maximum application and Drive
+  times reported before response headers, in milliseconds. The two
+  maxima can come from different requests. A slow transfer of a cached
+  fragment may have little server preparation time. Use the media and
+  playlist counters to check which request opened a source movie.
+  `previewChunks` and `previewBytes` count only
   Data saver transfers. Compare the median duration (`frontMedian`) of
   all completed Front preview transfers (`frontAll`) across builds.
   This includes joined conversions (`frontJoins`) and hits on the
@@ -796,7 +820,10 @@ counts, file counts and local hits before interpreting timing changes.
   These include unverified records. A hit requires an exact revision
   match and a successful authentication check.
 - **Server-Timing** reports application time until headers and the union of
-  active Drive proxy reads. It separates path resolution, listing pages,
+  active Drive proxy reads. Every HLS playlist and fragment includes those
+  two measurements, even a later fragment that had to be reconstructed.
+  Smaller fragments retain their Grid conversion timings alongside them.
+  Server timing separates path resolution, listing pages,
   text metadata, MP4 header ranges, preview response headers, movie range
   response headers and streamed movie reads. Each operation reports calls
   started and the longest completed call. The range counters give the

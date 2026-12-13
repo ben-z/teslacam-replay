@@ -959,7 +959,9 @@ describe("RecentClips archive API", () => {
     expect(first.headers.get("Cache-Control")).toBe("private, max-age=86400, immutable");
     expect(await first.text()).toBe("recovered");
     expect(ensureHlsSegments.mock.calls[0].at(-1)).toBe(chunk);
-    expect(await (await request(route)).text()).toBe("recovered");
+    const cached = await request(route);
+    expect(await cached.text()).toBe("recovered");
+    expect(cached.headers.get("Server-Timing")).toMatch(/app;dur=[\d.]+, drive;dur=0\.0(?:,|$)/);
     expect(ensureHlsSegments).toHaveBeenCalledTimes(1);
     // A complete movie can be shorter than the request. Do not loop.
     expect((await request(route.replace("042.ts", "777.ts"))).status).toBe(404);
@@ -984,7 +986,12 @@ describe("RecentClips archive API", () => {
       expect((await request(route.replace("/front/", "/back/"), { headers })).status).toBe(200);
       expect((await request(route, { headers: { ...headers, "X-Playback-Prefetch": "1" } })).status).toBe(200);
       expect(ahead).not.toHaveBeenCalled();
-      expect(await (await request(route, { headers })).text()).toBe("preview");
+      const preview = await request(route, { headers });
+      expect(await preview.text()).toBe("preview");
+      const timing = preview.headers.get("Server-Timing");
+      expect(timing).toContain("grid-cache");
+      expect(timing).toContain("app;dur=");
+      expect(timing).toContain("drive;dur=0.0");
       expect(ahead).toHaveBeenCalledOnce();
       await ahead.mock.results[0].value;
       // A missing next fragment must never trigger a rebuild or source lookup.
