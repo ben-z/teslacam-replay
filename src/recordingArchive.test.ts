@@ -217,6 +217,42 @@ describe("independent archive resources", () => {
     }
   });
 
+  it("uses the in-flight preview immediately and skips the database timeout and empty-cache fallback", async () => {
+    vi.useFakeTimers();
+    try {
+      const disk = deferred<SavedArchive>();
+      vi.mocked(readRecordingCache).mockReturnValue(disk.promise);
+      const catalog = deferred<ArchiveCatalog>();
+      vi.mocked(fetchArchiveCatalog).mockImplementation(async (source) => source === type ? catalog.promise : { type: source, dates: [] });
+      const preview = day(type, head.date, "First visit");
+      const archive = new RecordingArchive();
+      const start = archive.start(Promise.resolve({ catalogs: [{ type, dates }], days: [preview] }));
+      expect(archive.start()).toBe(start);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(archiveEvents(archive.getSnapshot())).toEqual(preview.events);
+      expect(archive.getSnapshot().restored).toBe(false);
+      expect(writeArchiveDay).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(120);
+      disk.resolve({ catalogs: [], days: [] });
+      catalog.resolve({ type, dates });
+      await start;
+      expect(fetchArchivePreview).not.toHaveBeenCalled();
+      expect(archiveEvents(archive.getSnapshot())[0].city).toBe("Live recording");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps live checks running if the first visit preview fails", async () => {
+    useSavedArchive();
+    const archive = new RecordingArchive();
+    await archive.start(Promise.reject(new Error("Preview unavailable")));
+    expect(fetchArchivePreview).not.toHaveBeenCalled();
+    expect(archive.getSnapshot().errors).toEqual({});
+    expect(fetchArchiveCatalog).toHaveBeenCalledTimes(3);
+    expect(archiveEvents(archive.getSnapshot())[0].city).toBe("Live recording");
+  });
+
   it("shows a server preview while catalogs load and only saves it after verification", async () => {
     const preview = day(type, head.date, "Preview");
     preview.etag = 'W/"archive-1-' + "a".repeat(43) + '"';

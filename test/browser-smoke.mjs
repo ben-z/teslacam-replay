@@ -60,17 +60,32 @@ try {
     await gate;
     await route.continue();
   }, { times: 1 });
+  // A profile with no databases can fetch its preview before either
+  // module is ready. Releasing startup hands it the single response.
+  let releaseStartup;
+  const startupGate = new Promise(resolve => { releaseStartup = resolve; });
+  const startupScript = "**/assets/startup-*.js";
+  await page.route(startupScript, async route => {
+    await startupGate;
+    await route.continue();
+  }, { times: 1 });
   try {
     await Promise.all([
+      page.waitForRequest(startupScript), page.waitForRequest(mainScript),
+      page.waitForRequest(origin + "/api/archive"),
       page.goto(origin, { waitUntil: "commit" }),
-      page.waitForRequest(mainScript),
-      ...catalogs.map((path) => page.waitForRequest(origin + path)),
     ]);
+    const catalogRequests = Promise.all(catalogs.map(path => page.waitForRequest(origin + path)));
+    releaseStartup();
+    await catalogRequests;
     await page.getByText("Loading the viewer…").waitFor();
   } finally {
+    releaseStartup();
     release();
   }
   await page.waitForLoadState();
+  assert.equal(requests.filter(path => path === "/api/archive").length, 1, "Reuse one startup preview");
+  assert(await page.evaluate(() => !("replayStartup" in window)), "Release the early response");
   await page.addScriptTag({ content: axe.source });
   const card = button(/^Open Saved recording/);
   try {
@@ -282,7 +297,7 @@ try {
   await front.waitFor();
   assert.equal(requests.filter((path) => path === direct).length, 1);
   assert.equal(await page.locator(".browse-content").count(), 0, "Direct links have no hidden library");
-  assert(!requests.some((path) => catalogs.includes(path)), "Direct playback should skip the library");
+  assert(!requests.some((path) => path === "/api/archive" || catalogs.includes(path)), "Direct playback should skip the library");
   assert.equal(await timelinePosition.getAttribute("aria-valuenow"), "0", "A new visit starts fresh");
   await timelinePosition.press("ArrowRight");
   await page.waitForFunction(() => {
@@ -414,6 +429,23 @@ try {
   await other.getByText("Couldn’t check for changes").waitFor({ state: "hidden" });
   assert(await other.locator("video").first().evaluate((video) => video.currentTime >= 0.5));
   await other.close();
+  // Privacy settings can disable even the indexedDB getter. Catalogs
+  // and server previews must work independently of this optimization.
+  const blocked = await browser.newPage();
+  try {
+    blocked.on("pageerror", error => errors.push(error.message));
+    await blocked.addInitScript(() => {
+      Object.defineProperty(window, "indexedDB", { get() { throw new DOMException("Blocked", "SecurityError"); } });
+    });
+    let previews = 0;
+    blocked.on("request", request => { if (request.url() === origin + "/api/archive") previews++; });
+    await blocked.route(dateLists, () => {});
+    await blocked.goto(origin);
+    await blocked.getByRole("button", { name: /^Open Saved recording/ }).first().waitFor();
+    assert.equal(previews, 1, "Preview should work with IndexedDB disabled");
+  } finally {
+    await blocked.close();
+  }
   await checkViewerUpdate(browser, origin);
   assert.deepEqual(errors, []);
   console.log(`Passed ${engine} playback, date navigation, focus restoration, responsive layout and accessibility checks.`);
