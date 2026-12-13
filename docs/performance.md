@@ -213,6 +213,13 @@ network, device, cache ages and recording mix.
    ceiling. The extra capacity is available only if the node can supply
    it. Evaluate the cost using `sustained` rows with fresh conversions.
    A sample mostly served from preview cache can hide encoder saturation.
+   A six-camera grid at 2× can start about twelve FFmpeg processes
+   per second. The Docker build compiles the needed formats and filters
+   into the tools to reduce startup cost. To check a media upgrade, run
+   the packaged playback test with audio and repeat the sustained Grid
+   test. Compare fresh conversions separately from cache hits. When
+   updating `deploy/build-ffmpeg.sh`, verify the archive digest against
+   the upstream release and the Alpine package for the same version.
    At most three encodes run at once with 15 queued. Viewers share work
    on a fragment, and leaving cancels unneeded work. A 64 MiB memory
    cache serves short rewinds. HLS.js buffers up to about four seconds

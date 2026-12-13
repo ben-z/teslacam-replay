@@ -33,15 +33,26 @@ jobs:
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
           CHROME_PATH="$(command -v google-chrome)" npm run test:browser
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build production container
-        run: docker build --build-arg SOURCE_SHA=image-smoke -t teslacam-replay:smoke .
-      - name: Boot packaged application
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: SOURCE_SHA=image-smoke
+          tags: teslacam-replay:smoke
+          load: true
+          cache-from: type=gha,scope=teslacam-replay-amd64
+          cache-to: type=gha,scope=teslacam-replay-amd64,mode=max,ignore-error=true
+      - name: Check packaged stream copy and bitrate conversion
         timeout-minutes: 1
         run: |
-          docker run --rm -i --read-only --user=65532:65532 --cap-drop=ALL \
-            --tmpfs /cache:uid=65532,gid=65532 --tmpfs /tmp:uid=65532,gid=65532 \
-            -e CACHE_DIR=/cache --entrypoint node teslacam-replay:smoke \
-            --import tsx/esm --input-type=module < deploy/container-smoke.mjs
+          for bitrate in '' 2M; do
+            docker run --rm -i --network=none --read-only --user=65532:65532 --cap-drop=ALL \
+              --tmpfs /cache:uid=65532,gid=65532 --tmpfs /tmp:uid=65532,gid=65532 \
+              -e HLS_BITRATE="$bitrate" -e HLS_WIDTH="${bitrate:+576}" \
+              -e CACHE_DIR=/cache --entrypoint node teslacam-replay:smoke \
+              --import tsx/esm --input-type=module < deploy/container-smoke.mjs
+          done
       - run: bash -n deploy/deploy.sh && bash -n deploy/bootstrap/bootstrap.sh
       - run: bash deploy/test-private-probe.sh
       - run: python3 -m unittest discover -s deploy/bootstrap -p 'test_*.py'
