@@ -2,12 +2,18 @@ import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore
 import type { ReactNode } from "react";
 import { fetchEvent } from "./api";
 import { archiveEvents, RecordingArchive } from "./recordingArchive";
-import type { ArchiveDayKey } from "./archive";
+import { archiveDayKey, type ArchiveDayKey, type RecordingType } from "./archive";
 import { EventBrowser } from "./components/EventBrowser";
 import type { DashcamEvent, ViewMode } from "./types";
 import { compareRecordingOrder } from "./events";
 
 const loadPlayer = () => import("./components/Player");
+function preloadPlayer() {
+  // Fetch the player chunk on deliberate interaction, never the video itself.
+  if (!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) {
+    void loadPlayer().catch(() => { /* Opening the recording will surface an error. */ });
+  }
+}
 const Player = lazy(async () => ({ default: (await loadPlayer()).Player }));
 
 class ErrorBoundary extends Component<
@@ -49,9 +55,10 @@ class ErrorBoundary extends Component<
 }
 
 // Parse hash: "#/event/SavedClips/2025-..." -> { type, id }
-function parseHash(): { type: string; id: string } | null {
-  const m = location.hash.match(/^#\/event\/(SavedClips|SentryClips|RecentClips)\/(.+)$/);
-  return m ? { type: m[1], id: m[2] } : null;
+type RecordingRoute = { type: RecordingType; id: string };
+function parseHash(): RecordingRoute | null {
+  const m = location.hash.match(/^#\/event\/(SavedClips|SentryClips|RecentClips)\/(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})$/);
+  return m ? { type: m[1] as RecordingType, id: m[2] } : null;
 }
 
 export function App() {
@@ -91,7 +98,7 @@ export function App() {
     setView("player");
   }, []);
 
-  const loadRoute = useCallback(async (route: { type: string; id: string }, refresh: boolean) => {
+  const loadRoute = useCallback(async (route: RecordingRoute, refresh: boolean) => {
     const request = ++routeRequest.current;
     const pending = pendingStartTime.current;
     const requestedCaptureTime = pending?.type === route.type && pending.id === route.id ? pending.captureTimeMs : undefined;
@@ -100,11 +107,16 @@ export function App() {
     setSelectedEvent(null);
     setEventError(null);
     try {
-      const [found] = await Promise.all([fetchEvent(route.type, route.id, refresh), loadPlayer()]);
+      // Complete day snapshots have the same playback information as the
+      // detail endpoint. A direct bookmark or an explicit refresh still checks
+      // Drive and can resolve a link into the middle of a Recent recording.
+      const snapshot = recordings.getSnapshot();
+      const day = snapshot.days[archiveDayKey({ type: route.type, date: route.id.slice(0, 10) })];
+      const known = !refresh && day && archiveEvents(snapshot).find((event) =>
+        event.type === route.type && event.id === route.id);
+      const [canonical] = await Promise.all([known || fetchEvent(route.type, route.id, refresh), loadPlayer()]);
       if (request !== routeRequest.current) return;
-      recordings.rememberRecording(found);
-      const canonical = archiveEvents(recordings.getSnapshot()).find((event) => event.type === found.type && event.id === found.id);
-      if (!canonical) throw new Error("Loaded recording is missing from the event list");
+      if (!known) recordings.rememberRecording(canonical);
       history.replaceState(null, "", `#/event/${canonical.type}/${canonical.id}`);
       setInitialTime(requestedCaptureTime === undefined ? 0 : Math.max(0,
         (requestedCaptureTime - canonical.clips[0].captureTimeMs) / 1000));
@@ -129,6 +141,8 @@ export function App() {
       } else {
         routeRequest.current++;
         pendingStartTime.current = null;
+        pushedHashRef.current = false;
+        setBrowseList([]);
         setSelectedEvent(null);
         setView("browse");
       }
@@ -145,7 +159,7 @@ export function App() {
     for (const day of days) void recordings.loadDay(day, refresh);
   }, [recordings]);
 
-  const handleSelectEvent = (event: DashcamEvent, filteredList?: DashcamEvent[], startTime?: number) => {
+  const handleSelectEvent = useCallback((event: DashcamEvent, filteredList?: DashcamEvent[], startTime?: number) => {
     pendingStartTime.current = startTime === undefined ? null : {
       type: event.type,
       id: event.id,
@@ -162,7 +176,7 @@ export function App() {
       pushedHashRef.current = true;
       location.hash = hash;
     }
-  };
+  }, [view, loadRoute]);
 
   const handleBack = () => {
     pendingStartTime.current = null;
@@ -181,15 +195,20 @@ export function App() {
 
   // Navigation uses the filtered list the user was browsing
   const navList = useMemo(() => {
-    const visible = browseList.length === 0 ? events : events.filter((current) =>
-      browseList.some((event) => current.type === event.type && (
-        current.id === event.id || (current.type === "RecentClips" && event.clips.some((clip) =>
-          current.clips.some((candidate) => candidate.timestamp === clip.timestamp)
-        ))
-      ))
-    );
-    return [...visible].sort(compareRecordingOrder);
-  }, [browseList, events]);
+    if (view !== "player") return [];
+    if (browseList.length === 0) return [...events].sort(compareRecordingOrder);
+    const keys = new Set<string>();
+    const recent = new Set<string>();
+    for (const event of browseList) {
+      keys.add(`${event.type}/${event.id}`);
+      if (event.type === "RecentClips") {
+        for (const clip of event.clips) recent.add(clip.timestamp);
+      }
+    }
+    return events.filter((event) => keys.has(`${event.type}/${event.id}`)
+      || (event.type === "RecentClips" && event.clips.some((clip) => recent.has(clip.timestamp))))
+      .sort(compareRecordingOrder);
+  }, [view, browseList, events]);
 
   const selectedIdx = useMemo(() => {
     if (!selectedEvent) return -1;
@@ -201,7 +220,7 @@ export function App() {
   const handleNavigate = useCallback(
     (direction: -1 | 1) => {
       const nextIdx = selectedIdx + direction;
-      if (nextIdx >= 0 && nextIdx < navList.length) {
+      if (selectedIdx >= 0 && nextIdx >= 0 && nextIdx < navList.length) {
         const next = navList[nextIdx];
         pendingStartTime.current = null;
         history.replaceState(null, "", `#/event/${next.type}/${next.id}`);
@@ -220,6 +239,7 @@ export function App() {
             events={events}
             archive={archive}
             onSelectEvent={handleSelectEvent}
+            onPreparePlayer={preloadPlayer}
             onRefresh={recordings.refresh}
             onLoadCatalog={recordings.loadCatalog}
             onLoadDays={handleLoadDays}
@@ -235,7 +255,7 @@ export function App() {
                 onRefresh={() => { void loadRoute(selectedEvent, true); }}
                 onNavigate={handleNavigate}
                 hasPrev={selectedIdx > 0}
-                hasNext={selectedIdx < navList.length - 1}
+                hasNext={selectedIdx >= 0 && selectedIdx < navList.length - 1}
               />
             </Suspense>
           </div>

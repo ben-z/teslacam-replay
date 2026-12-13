@@ -1,4 +1,4 @@
-import { IDBDatabase, IDBFactory, IDBObjectStore } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertArchiveCatalog, assertArchiveDate, assertArchiveDay, type ArchiveCatalog, type ArchiveDay, type RecordingType } from "./archive";
 import { readRecordingCache, writeArchiveCatalog, writeArchiveDay } from "./recordingCache";
@@ -61,7 +61,10 @@ async function storedDayCount(): Promise<number> {
   }
 }
 
-beforeEach(() => vi.stubGlobal("indexedDB", new IDBFactory()));
+beforeEach(() => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+});
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -86,11 +89,27 @@ describe("persistent archive day cache", () => {
     expect((await readRecordingCache()).days[0]).not.toBe(saved[0]);
   });
 
+  it("makes the newest saved day of each source usable before decoding a long history", async () => {
+    const dates = Array.from({ length: 12 }, (_, index) => "2026-11-" + String(13 - index).padStart(2, "0"));
+    const recent = dates.slice(1).map((date) => day("RecentClips", date));
+    const sentry = day("SentryClips", dates[1]);
+    const catalogs = [{ type: "RecentClips", dates }, { type: "SentryClips", dates }] as ArchiveCatalog[];
+    await Promise.all(catalogs.map(writeArchiveCatalog));
+    await Promise.all([...recent, sentry].map(writeArchiveDay));
+    const reads = vi.spyOn(IDBObjectStore.prototype, "get");
+    const first = vi.fn(() => { expect(reads).toHaveBeenCalledTimes(2); });
+    const all = await readRecordingCache(first);
+    expect(first).toHaveBeenCalledExactlyOnceWith({ catalogs, days: [recent[0], sentry] });
+    expect(all.days).toHaveLength(12);
+    expect(all.days).toEqual(expect.arrayContaining([...recent, sentry]));
+    expect(reads).toHaveBeenCalledTimes(12);
+  });
+
   it("replaces a complete day including deleted recordings, clips and cameras", async () => {
     await writeArchiveCatalog(catalog("RecentClips"));
     const saved = day("RecentClips", "2026-11-01");
     saved.events.push({ ...saved.events[0], id: "2026-11-01_02-20-00" });
-    saved.events[0].clips.push({ ...saved.events[0].clips[0], timestamp: "2026-11-01_01-21-00" });
+    saved.events[0].clips.push({ ...saved.events[0].clips[0], timestamp: "2026-11-01_01-21-00", captureTimeMs: Date.parse("2026-11-01T09:21:00Z") });
     await writeArchiveDay(saved);
     const updated = day("RecentClips", "2026-11-01");
     updated.events[0].clips[0].cameras = ["front"];
@@ -98,6 +117,19 @@ describe("persistent archive day cache", () => {
     expect((await readRecordingCache()).days).toEqual([updated]);
     await writeArchiveDay({ ...updated, events: [] });
     expect((await readRecordingCache()).days).toEqual([{ ...updated, events: [] }]);
+  });
+
+  it("prunes using only the target source's keys without decoding any day values", async () => {
+    const keys = vi.spyOn(IDBObjectStore.prototype, "getAllKeys");
+    const cursor = vi.spyOn(IDBObjectStore.prototype, "openCursor");
+    const values = vi.spyOn(IDBObjectStore.prototype, "getAll");
+    await writeArchiveCatalog(catalog("SavedClips"));
+    expect(keys).toHaveBeenCalledOnce();
+    const range = keys.mock.calls[0][0] as IDBKeyRange;
+    expect(range.includes(["SavedClips", "2026-10-21"])).toBe(true);
+    expect(range.includes(["SentryClips", "2026-10-21"])).toBe(false);
+    expect(values).not.toHaveBeenCalled();
+    expect(cursor).not.toHaveBeenCalled();
   });
 
   it("prunes removed days atomically without affecting another source", async () => {
@@ -239,10 +271,24 @@ describe("archive contracts", () => {
     expect(() => assertArchiveDay({ ...day("SavedClips", "2026-11-01"), ...invalid })).toThrow();
   });
 
+  it("catches inconsistent clocks and out-of-order segments before rendering", () => {
+    const saved = day("SavedClips", "2026-11-01");
+    const [clip] = saved.events[0].clips;
+    clip.captureTimeMs += 120_000;
+    expect(() => assertArchiveDay(saved)).toThrow("disagree");
+    clip.captureTimeMs -= 120_000;
+    saved.events[0].clips.push({ ...clip });
+    expect(() => assertArchiveDay(saved)).toThrow("increasing");
+    saved.events[0].clips.pop();
+    saved.events[0].timestamp = "2026-11-01T01:20:00+99:99";
+    expect(() => assertArchiveDay(saved)).toThrow("offset");
+  });
+
   it("identifies a saved archive day by its folder even when video crosses midnight", () => {
     const saved = day("SavedClips", "2026-11-01");
     saved.events[0].timestamp = "2026-11-02T00:00:01";
     saved.events[0].clips[0].timestamp = "2026-10-31_23-59-30";
+    saved.events[0].clips[0].captureTimeMs = Date.parse("2026-11-01T06:59:30Z");
     expect(() => assertArchiveDay(saved)).not.toThrow();
   });
 });

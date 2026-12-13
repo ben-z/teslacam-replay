@@ -318,4 +318,5 @@ jobs:
           TESLACAM_KEY_VAULT_NAME: ${{ vars.TESLACAM_KEY_VAULT_NAME }}
           TESLACAM_SECRET_IDENTITY_CLIENT_ID: ${{ vars.TESLACAM_SECRET_IDENTITY_CLIENT_ID }}
           TESLACAM_URL: ${{ vars.TESLACAM_URL }}
+          VERIFY_ARCHIVE: ${{ needs.prepare.outputs.rollback == 'false' }}
         run: ./deploy/deploy.sh

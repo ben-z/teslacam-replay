@@ -1,43 +1,70 @@
-import { assertArchiveCatalog, assertArchiveDay, type ArchiveCatalog, type ArchiveDay, type ArchiveDayKey, type RecordingType } from "./archive";
+import { assertArchiveCatalog, assertArchiveDay, isDayETag, type ArchiveCatalog, type ArchiveDay, type ArchiveDayKey, type RecordingType } from "./archive";
 import type { DashcamEvent, TelemetryData } from "./types";
 import { HLS_CACHE_VERSION } from "./types";
 
 const API_BASE = "/api";
+const catalogTokens = new Map<RecordingType, string>();
 
 export async function fetchArchiveCatalog(type: RecordingType): Promise<ArchiveCatalog> {
+  // A refresh also starts day checks in parallel. Don't send the previous
+  // catalog's hint for those reads or persist a server-local token on disk.
+  catalogTokens.delete(type);
   const res = await fetch(`${API_BASE}/archive/${type}`, { cache: "no-store" });
   if (!res.ok) throw new Error(`Recording dates could not be checked (HTTP ${res.status}).`);
   const catalog: unknown = await res.json();
   assertArchiveCatalog(catalog);
   if (catalog.type !== type) throw new Error(`Expected ${type} recording dates, received ${catalog.type}.`);
+  const token = res.headers.get("X-Archive-Catalog");
+  if (token) catalogTokens.set(type, token);
   return catalog;
 }
 
-export async function fetchArchiveDay({ type, date }: ArchiveDayKey): Promise<ArchiveDay> {
-  const res = await fetch(`${API_BASE}/archive/${type}/${date}`, { cache: "no-store" });
+export async function fetchArchiveDay({ type, date }: ArchiveDayKey, previous?: ArchiveDay): Promise<ArchiveDay> {
+  const token = catalogTokens.get(type);
+  const query = token ? `?catalog=${encodeURIComponent(token)}` : "";
+  const validator = previous?.type === type && previous.date === date && isDayETag(previous.etag) ? previous.etag : undefined;
+  const res = await fetch(`${API_BASE}/archive/${type}/${date}${query}`, {
+    cache: "no-store",
+    ...(validator && { headers: { "If-None-Match": validator } }),
+  });
+  const etag = res.headers.get("ETag");
+  if (res.status === 304 && previous && validator && validator === etag) return previous;
   if (!res.ok) throw new Error(`Recordings for ${date} could not be loaded (HTTP ${res.status}).`);
   const day: unknown = await res.json();
   assertArchiveDay(day);
   if (day.type !== type || day.date !== date) throw new Error(`Expected ${type}/${date} recordings, received ${day.type}/${day.date}.`);
-  return day;
+  return isDayETag(etag) ? { ...day, etag } : day;
 }
 
-export async function fetchEvent(type: string, id: string, refresh: boolean): Promise<DashcamEvent> {
+export async function fetchEvent(type: RecordingType, id: string, refresh: boolean): Promise<DashcamEvent> {
   const res = await fetch(`${API_BASE}/events/${type}/${id}${refresh ? "?refresh=1" : ""}`, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Failed to fetch event: ${res.status}`);
-  return res.json();
+  if (res.status === 404) throw new Error("This recording is no longer available. Refresh the library to check for changes.");
+  if (!res.ok) throw new Error(`Recording could not be loaded (HTTP ${res.status}).`);
+  const day: unknown = { type, date: id.slice(0, 10), events: [await res.json()] };
+  assertArchiveDay(day);
+  const event = day.events[0];
+  if (event.id !== id && (type !== "RecentClips" || !event.clips.some((clip) => clip.timestamp === id))) {
+    throw new Error("The server returned a different recording.");
+  }
+  return event;
 }
 
-export function thumbnailUrl(type: string, id: string, version: string | undefined): string {
-  return `${API_BASE}/events/${type}/${id}/thumbnail${version ? `?v=${version}` : ""}`;
+export function thumbnailUrl(type: string, id: string, version?: string, segment?: string): string {
+  const query = new URLSearchParams();
+  if (version) query.set("v", version);
+  if (segment) query.set("segment", segment);
+  return `${API_BASE}/events/${type}/${id}/thumbnail${query.size ? `?${query}` : ""}`;
 }
 
 export async function fetchTelemetry(
   type: string,
   eventId: string,
-  segment: string
+  segment: string,
+  signal?: AbortSignal,
+  camera?: string,
 ): Promise<TelemetryData | null> {
-  const res = await fetch(`${API_BASE}/video/${type}/${eventId}/${segment}/telemetry`);
+  const query = camera ? `?camera=${encodeURIComponent(camera)}` : "";
+  const res = await fetch(`${API_BASE}/video/${type}/${eventId}/${segment}/telemetry${query}`, { signal });
   if (!res.ok) throw new Error(`Vehicle data could not be loaded (HTTP ${res.status}).`);
   const data = await res.json();
   return data.hasSei ? data : null;
@@ -47,7 +74,9 @@ export function hlsManifestUrl(
   type: string,
   eventId: string,
   segment: string,
-  camera: string
+  camera: string,
+  startPosition = 0,
 ): string {
-  return `${API_BASE}/hls/${type}/${eventId}/${segment}/${camera}/stream.m3u8?v=${HLS_CACHE_VERSION}`;
+  const start = startPosition > 0 ? `&start=${Math.ceil(startPosition)}` : "";
+  return `${API_BASE}/hls/${type}/${eventId}/${segment}/${camera}/stream.m3u8?v=${HLS_CACHE_VERSION}${start}`;
 }

@@ -1,0 +1,72 @@
+# Playback and archive performance
+
+## Reproduce the measurements
+
+Use Node 22 or newer, FFmpeg with libx264 and a Chromium browser with H.264
+support. Run `npm ci`, `npm run build`, then `npm run benchmark`. Set
+`CHROME_PATH` to select a browser. Run without other builds or tests competing
+for CPU. Repeat on the same machine and compare medians.
+
+The benchmark binds the app and a temporary Drive fixture to loopback. It
+generates one H.264/AAC movie, varies the MP4 creation times, and simulates
+40 ms latency per Drive request. It checks the following workloads.
+
+- **Cold day.** Read a fresh catalog and one Recent day with 1,241 timestamps,
+  six angles each and eight listing pages. Check all 1,241 capture times.
+- **Repeat day.** Repeat the request with a warm server cache. This represents
+  a viewer without a copy of the day in IndexedDB.
+- **Validated day.** Send the prior revision. Expect HTTP 304, an empty day
+  body and no MP4 reads. The server still checks the Drive listings.
+- **Returning viewer.** Populate IndexedDB with 120 days, 4,800 recordings
+  and 144,000 clips. Hold network catalogs to isolate local restore. Measure
+  the first actionable card in the DOM, all loaded recordings and two
+  animation frames after switching to Timeline in a 390 × 844 viewport.
+
+The checks fail on missing clips, changed capture times, complete movie
+requests while browsing, repeated folder listings or header rereads on a
+warm day. Elapsed times are reported separately because they depend on
+the machine and browser.
+
+## Audit results
+
+Local comparisons used the same machine for each pair. The reference for
+the server and player bundle was `10e5ba0`. The browser comparisons isolate
+the change to IndexedDB restore and timeline rendering, respectively.
+
+| Synthetic workload | Before | After |
+| --- | ---: | ---: |
+| Cold day including its catalog, median of three runs | 2.13 s | 1.42 s |
+| MP4 range requests for the cold day | 2,482 | 1,257 |
+| Header bytes requested | 10,166,272 | 5,148,672 |
+| First actionable card on local restore, median of three runs | 943 ms | 130 ms |
+| Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
+| Lazy player JavaScript, gzip | 174.5 kB | 120.7 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 78.6 kB |
+
+The original server comparison used six synthetic cameras with the same
+duration and header layout across the day. Different MP4 layouts may require
+more range reads. The benchmark fixture can vary slightly by FFmpeg version.
+These are local measurements. Live latency depends on the Drive proxy,
+network, device, cache ages and recording mix.
+
+## What to check on a regression
+
+1. Check the catalog and day endpoints separately. A catalog hint is
+   short-lived and scoped to a single source. A revision validator covers
+   file identities and changes to the entire listing. It does not replace
+   the need to list the day. Bump the revision format when scan semantics
+   or the public day representation change.
+2. Check the first frame and a seek near the end of a cold clip. A growing
+   HLS playlist can publish the first frame long before it contains the
+   requested position. The server waits for coverage of the requested
+   position or the final playlist.
+3. Check focus and grid playback with `npm run test:browser`. The player
+   follows decoded video time and adjusts small drift gradually. Camera
+   errors should stay local to the affected angle. The test also exercises
+   keyboard navigation, accessibility and retry behavior.
+4. Monitor writable cache space. At most eight FFmpeg conversions and two
+   driving data reads run concurrently. Completed HLS outputs use a
+   least-recently-used budget. In-progress files, other encoding profiles
+   and capture-time metadata require additional space. A production pod
+   replacement starts with an empty server cache. Browser snapshots can
+   still be revalidated without rereading video headers.

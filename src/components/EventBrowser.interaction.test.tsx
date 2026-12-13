@@ -64,6 +64,32 @@ function earlier() {
 }
 
 describe("timeline requests remain independent", () => {
+  it("mounts a dense day's keyboard links on expansion and leaves them usable after paging", async () => {
+    const latest = day("2026-11-05", "Dense");
+    const first = latest.events[0];
+    latest.events = Array.from({ length: 16 }, (_, i) => {
+      const id = latest.date + "_12-" + String(i).padStart(2, "0") + "-00";
+      return {
+        ...first, id,
+        clips: [{ ...first.clips[0], timestamp: id, captureTimeMs: first.clips[0].captureTimeMs + i * 60_000 }],
+      };
+    });
+    vi.mocked(fetchArchiveDay).mockImplementation(async ({ date }) => date === latest.date ? latest : day(date, "Other"));
+    await openTimeline();
+    const details = container.querySelector<HTMLDetailsElement>(".timeline-recordings")!;
+    expect(details.querySelector("summary")?.textContent).toContain("16 recordings");
+    expect(details.querySelectorAll(".timeline-session-button")).toHaveLength(0);
+    await act(async () => {
+      details.open = true;
+      details.dispatchEvent(new Event("toggle"));
+    });
+    expect(details.querySelectorAll(".timeline-session-button")).toHaveLength(16);
+    await click("Earlier 7 days");
+    expect(details.isConnected).toBe(true);
+    expect(details.open).toBe(true);
+    expect(details.querySelectorAll(".timeline-session-button")).toHaveLength(16);
+  });
+
   it("opens the preceding week while the newest day and IndexedDB writes are held", async () => {
     const head = deferred<ArchiveDay>();
     const write = deferred<void>();
@@ -159,5 +185,76 @@ describe("timeline requests remain independent", () => {
     expect(vi.mocked(fetchArchiveDay).mock.calls.map(([key]) => key.date).sort()).toEqual(["2026-10-29", "2026-11-04", "2026-11-05"]);
     await click("Recordings (4)");
     expect(container.textContent).toContain("Older saved history");
+  });
+});
+
+async function chooseDay(label: string) {
+  const controls = container.querySelector<HTMLButtonElement>(".archive-picker-trigger")!;
+  await act(async () => controls.click());
+  const day = container.querySelector<HTMLButtonElement>(`.archive-picker-month button[aria-label="${label}"]`);
+  expect(day, label).not.toBeNull();
+  await act(async () => day!.click());
+}
+
+describe("jump to an archive date", () => {
+  it("opens only the selected older folder, independently of a pending latest day", async () => {
+    const head = deferred<ArchiveDay>();
+    vi.mocked(fetchArchiveDay).mockImplementation(async ({ date }) =>
+      date === "2026-11-05" ? head.promise : day(date, "Selected recording"));
+    await act(async () => root.render(<App />));
+    await click("All dates");
+    expect(container.querySelector(".archive-picker-month [aria-label='Tuesday, November 3, 2026']")!.hasAttribute("disabled")).toBe(true);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Previous available month"]')!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Thursday, October 22, 2026"]')!.click());
+    expect(document.activeElement).toBe(container.querySelector(".archive-picker-trigger"));
+    expect(container.querySelectorAll(".browse-card")).toHaveLength(1);
+    expect(container.textContent).toContain("Selected recording");
+    expect(container.textContent).not.toContain("Load more recordings");
+    expect(vi.mocked(fetchArchiveDay).mock.calls.map(([key]) => key.date)).toEqual(["2026-11-05", "2026-10-22"]);
+    await act(async () => head.resolve(day("2026-11-05", "Fresh head")));
+    expect(container.textContent).not.toContain("Fresh head");
+    await act(async () => container.querySelector<HTMLButtonElement>(".browse-reset-day")!.click());
+    expect(container.textContent).toContain("Fresh head");
+    expect(container.querySelectorAll(".browse-card")).toHaveLength(4);
+  });
+
+  it("navigates only available dates by keyboard, restores focus and refreshes a cached selection", async () => {
+    await act(async () => root.render(<App />));
+    await click("All dates");
+    function key(key: string) {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    }
+    await act(async () => key("ArrowLeft"));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Wednesday, November 4, 2026");
+    await act(async () => key("ArrowLeft"));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Thursday, October 29, 2026");
+    await act(async () => key("Escape"));
+    expect(document.activeElement).toBe(container.querySelector(".archive-picker-trigger"));
+    vi.mocked(fetchArchiveDay).mockClear();
+    await chooseDay("Wednesday, November 4, 2026");
+    expect(fetchArchiveDay).not.toHaveBeenCalled();
+    expect(container.querySelectorAll(".browse-card")).toHaveLength(1);
+    await click("Refresh");
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith({ type: "RecentClips", date: "2026-11-04" });
+  });
+
+  it("opens the selected week without scanning newer history", async () => {
+    await act(async () => root.render(<App />));
+    await chooseDay("Wednesday, November 4, 2026");
+    vi.mocked(fetchArchiveDay).mockClear();
+    await click("Timeline");
+    expect(container.querySelector(".recent-scan-status")!.textContent).toContain("2026-10-29–2026-11-04");
+    expect(container.querySelector(".timeline-day-label-date")!.textContent).toBe("Nov 4");
+    expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith({ type: "RecentClips", date: "2026-10-28" });
+  });
+
+  it("returns to the latest week after clearing the selected library date", async () => {
+    await act(async () => root.render(<App />));
+    await chooseDay("Wednesday, November 4, 2026");
+    await click("Timeline");
+    await act(async () => container.querySelector<HTMLButtonElement>(".browse-view-btn")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".browse-reset-day")!.click());
+    await click("Timeline");
+    expect(container.querySelector(".recent-scan-status")!.textContent).toContain("2026-10-30–2026-11-05");
   });
 });

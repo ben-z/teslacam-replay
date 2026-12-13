@@ -35,13 +35,46 @@ const SCAN_CONFIG = { sessionGapThresholdSec: 120, clipDurationEstimateSec: 60 }
 export async function scanEventFolder(
   drive: TeslacamDrive,
   type: "SavedClips" | "SentryClips",
-  folder: DriveEntry
+  folder: DriveEntry,
+  listedFiles?: DriveEntry[],
 ): Promise<DashcamEvent | null> {
-  const files = (await drive.listFolder(drive.folderRef(folder))).files;
+  const files = listedFiles ?? (await drive.listFolder(drive.folderRef(folder))).files;
 
-  // Parse event.json if present
-  let eventMeta: Record<string, string> = {};
   const eventJson = files.find((file) => file.name === "event.json");
+  const segmentMap = groupClips(files);
+
+  const thumbnail = files.find((file) => file.name === "thumb.png");
+
+  if (segmentMap.size === 0 && !eventJson && !thumbnail) return null;
+
+  const [eventMeta, clips] = await Promise.all([
+    readEventMetadata(drive, type, folder, eventJson),
+    readSegments(drive, segmentMap),
+  ]);
+
+  return {
+    id: folder.name,
+    type,
+    timestamp: eventMeta.timestamp || folderNameToISO(folder.name),
+    city: eventMeta.city || undefined,
+    lat: eventMeta.est_lat ? Number(eventMeta.est_lat) : undefined,
+    lon: eventMeta.est_lon ? Number(eventMeta.est_lon) : undefined,
+    reason: eventMeta.reason || undefined,
+    camera: eventMeta.camera || undefined,
+    thumbnailSource: thumbnail ? drive.fileSource(thumbnail) : undefined,
+    clips,
+    totalDurationSec: clips.reduce((sum, c) => sum + c.durationSec, 0),
+    cameraCount: countUniqueCameras(clips),
+  };
+}
+
+async function readEventMetadata(
+  drive: TeslacamDrive,
+  type: "SavedClips" | "SentryClips",
+  folder: DriveEntry,
+  eventJson: DriveEntry | undefined,
+): Promise<Record<string, string>> {
+  let eventMeta: Record<string, string> = {};
   if (eventJson) {
     try {
       const raw = await drive.readText(eventJson);
@@ -62,29 +95,7 @@ export async function scanEventFolder(
       throw new Error(`Cannot read metadata for ${type}/${folder.name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   }
-
-  const segmentMap = groupClips(files);
-
-  const thumbnail = files.find((file) => file.name === "thumb.png");
-
-  if (segmentMap.size === 0 && !eventJson && !thumbnail) return null;
-
-  const clips = await readSegments(drive, segmentMap);
-
-  return {
-    id: folder.name,
-    type,
-    timestamp: eventMeta.timestamp || folderNameToISO(folder.name),
-    city: eventMeta.city || undefined,
-    lat: eventMeta.est_lat ? Number(eventMeta.est_lat) : undefined,
-    lon: eventMeta.est_lon ? Number(eventMeta.est_lon) : undefined,
-    reason: eventMeta.reason || undefined,
-    camera: eventMeta.camera || undefined,
-    thumbnailSource: thumbnail ? drive.fileSource(thumbnail) : undefined,
-    clips,
-    totalDurationSec: clips.reduce((sum, c) => sum + c.durationSec, 0),
-    cameraCount: countUniqueCameras(clips),
-  };
+  return eventMeta;
 }
 
 function folderNameToISO(name: string): string {
@@ -184,6 +195,9 @@ function groupClips(entries: DriveEntry[]): Map<string, Map<string, DriveEntry>>
     const match = file.name.match(CLIP_REGEX);
     if (!match) continue;
     const [, timestamp, camera] = match;
+    // Saved and Sentry folders can contain exports beside the camera files.
+    // The browser rejects unknown angles and cannot replay those exports.
+    if (!ALL_CAMERAS.some((known) => known === camera)) continue;
     let cameras = segments.get(timestamp);
     if (!cameras) {
       cameras = new Map();

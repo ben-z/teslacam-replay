@@ -18,6 +18,7 @@ export interface DashcamEvent {
   camera?: string;
   hasThumbnail: boolean;
   thumbnailVersion?: string;
+  thumbnailSegment?: string;
   clips: EventClip[];
   totalDurationSec: number;
   cameraCount?: number;

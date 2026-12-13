@@ -59,7 +59,11 @@ and deploys through GitHub OIDC. Verification waits for rollout, checks that
 DNS resolves only to the advertised Tailscale IP, verifies trusted HTTPS and
 the exact source SHA through that IP, and confirms the frontend and API are
 accessible without a password. It also checks the same-origin resource policy
-and rejects API access from another browser origin.
+and rejects API access from another browser origin. For new builds, the workflow
+sets `VERIFY_ARCHIVE=true` to read the three date catalogs over private HTTPS.
+It validates their structure and reverse chronological order and logs elapsed
+time for each source. No days, clips or thumbnails are downloaded by that check.
+Rollbacks skip catalog verification for compatibility with older images.
 
 For rollback, dispatch the current `main` workflow with the previously deployed
 immutable images and application SHA. This uses the current routing and

@@ -58,6 +58,22 @@ afterEach(() => vi.unstubAllGlobals());
 afterAll(async () => { await rm(testCache, { recursive: true, force: true }); });
 
 describe("Recent recording bookmarks", () => {
+  it("shares one complete scan for a day and a concurrent bookmark, then refetches the listing", async () => {
+    const folder = "RecentClips/2026-10-21";
+    const id = "2026-10-21_12-00-00";
+    const names = ["back", "front", "left_repeater"].map((camera) => `${folder}/${id}-${camera}.mp4`);
+    const { archive, requests } = setup({ [folder]: true, ...Object.fromEntries(names.map((name) => [name, false])) }, { [folder]: names }, {});
+    const [day, bookmark] = await Promise.all([archive.day("2026-10-21"), archive.findEvent(id)]);
+    expect(day[0]).toEqual(bookmark);
+    expect(requests.filter((url) => url.pathname === "/api/list")).toHaveLength(1);
+    const headers = requests.filter((url) => url.pathname.startsWith("/file/"));
+    expect(headers).toHaveLength(2);
+    expect(headers.every((url) => url.pathname.endsWith("-front.mp4"))).toBe(true);
+    await archive.day("2026-10-21");
+    expect(requests.filter((url) => url.pathname === "/api/list")).toHaveLength(2);
+    expect(requests.filter((url) => url.pathname.startsWith("/file/"))).toHaveLength(2);
+  });
+
   it("restores the complete dated session from a middle-segment bookmark", async () => {
     const date = "RecentClips/2026-10-21";
     const timestamps = ["2026-10-21_20-34-58", "2026-10-21_20-35-58", "2026-10-21_20-36-58"];

@@ -8,7 +8,7 @@ TeslaCam Replay is a full-stack TypeScript application for browsing and replayin
 
 - **Frontend**: React 19, TypeScript, Vite 7, HLS.js
 - **Backend**: Node.js, Hono, tsx (TypeScript runtime)
-- **Testing**: Vitest
+- **Testing**: Vitest, Playwright Core, axe-core and generated FFmpeg fixtures
 - **Video**: ffmpeg (HLS segmentation), protobufjs (telemetry parsing)
 - **Storage access**: `gdrive-serve-lite` HTTP API
 - **Deployment**: Docker (Node 22 Alpine + ffmpeg), app-owned AKS deployment
@@ -24,18 +24,25 @@ src/                    # Frontend (React + TypeScript)
   components/
     Player.tsx          # Multi-camera synchronized video player
     EventBrowser.tsx    # Event list with filtering, search, pagination
-    Timeline.tsx        # Zoomable/pannable timeline visualization
+    ArchiveDatePicker.tsx # Direct archive date and week selection
+    Timeline.tsx        # Wall-clock coverage by day and UTC offset
+    RecordingNavigation.tsx # Player time window, seek and local time picker
     TelemetryOverlay.tsx # Speed, GPS, steering overlay
 server/                 # Backend (Hono + Node.js)
   index.ts              # Main server, API routes, caching, middleware
   gdrive-lite.ts        # Thin HTTP client for gdrive-serve-lite
   scan.ts               # Drive listing scanner (SavedClips, SentryClips, RecentClips)
+  capture-time.ts       # Cached MP4 clock and bounded range reads
+  recording-index.ts    # Recording references and aliases by archive day
   hls.ts                # On-demand HLS segmentation via ffmpeg
+  movie-stream.ts       # Per-job loopback source with overlapped MP4 reads
+  hls-cache.ts          # Completed video output budget and eviction
   sei.ts                # Telemetry extraction from H.264 SEI metadata
   paths.ts              # Cache/config path constants
   dashcam.proto         # Protobuf schema for SEI telemetry
   *.test.ts             # Tests co-located with source
-docs/                   # Design documents and plans
+test/                   # Browser checks and a synthetic archive benchmark
+docs/                   # Performance notes and reproducible measurements
 ```
 
 ## Commands
@@ -53,8 +60,11 @@ npm run dev
 npm run build           # Builds frontend to dist/
 npm start               # Runs server + serves frontend
 
-# Run all tests
+# Verification
 npm test                # Runs vitest in non-watch mode
+npx tsc --noEmit
+npm run test:browser    # Requires production build, Chromium and ffmpeg
+npm run benchmark       # Synthetic archive requests and IndexedDB restore
 
 # Docker
 docker build -t teslacam-replay .
@@ -78,8 +88,8 @@ docker run -p 3001:3001 -e GDRIVE_BASE_URL=http://host.docker.internal:8765 tesl
 
 ### Multi-Camera Sync
 - 6 cameras: front, back, left_repeater, right_repeater, left_pillar, right_pillar
-- HLS.js per camera with 150ms sync threshold and 200ms drift check interval
-- Layout modes: grid (3x2) and focus (single camera)
+- HLS.js light per active camera or native HLS. Check drift every 200 ms, adjust follower rates for small differences, and seek for larger offsets.
+- Layout modes include a responsive grid and single-camera focus.
 
 ## Development Notes
 
@@ -99,7 +109,7 @@ Start `gdrive-serve-lite` separately, then copy `.env.example` to `.env` and con
 ### Testing Patterns
 - Tests use Vitest with `vi.fn()` for mocking
 - Mock Drive-lite listings for scanner tests
-- Tests are co-located with source in `server/` directory
+- Unit tests are co-located with source in `server/` and `src/`. Browser tests use `test/`.
 - Run with `npm test` (non-watch mode)
 
 ### Code Conventions
@@ -113,8 +123,8 @@ Start `gdrive-serve-lite` separately, then copy `.env.example` to `.env` and con
 - **docker.yml** builds and pushes the Docker image, then deploys the frontend and API together at the private HTTPS origin after checks pass
 
 ### Key Constants
-- HLS segment duration: 4 seconds
-- Camera sync threshold: 150ms
+- HLS target duration is 1 second. Actual boundaries follow keyframes.
+- Completed HLS budget defaults to 8192 MiB. Driving data reads default to 256 MiB per file.
 - Session gap threshold: 120 seconds
 - Events per page: 48
 - Page scan concurrency: 8 folders

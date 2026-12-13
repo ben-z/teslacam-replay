@@ -212,4 +212,26 @@ if [[ "$task_foreign_status" != "403" ]]; then
   exit 1
 fi
 
+# A successful sidecar health check alone does not verify access to the
+# archive. Check only catalogs over the same private HTTPS connection. Keep
+# dates out of the log and support rollback to images predating this API.
+if [[ "${VERIFY_ARCHIVE:-false}" == true ]]; then
+  for task_source in SavedClips SentryClips RecentClips; do
+    task_catalog_response="$("${task_curl[@]}" --fail --compressed --max-time 60 --retry 1 \
+      --output "$task_temp_dir/catalog.json" --write-out '%{remote_ip} %{time_total}' \
+      "$TESLACAM_URL/api/archive/$task_source")"
+    read -r task_catalog_ip task_elapsed <<<"$task_catalog_response"
+    require_private_peer "$task_catalog_ip"
+    if ! jq -e --arg source "$task_source" '
+      .type == $source and (.dates | type == "array") and
+      all(.dates[]; type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) and
+      .dates == (.dates | unique | reverse)
+    ' "$task_temp_dir/catalog.json" >/dev/null 2>&1; then
+      echo "Invalid $task_source archive catalog." >&2
+      exit 1
+    fi
+    echo "Verified $task_source catalog in ${task_elapsed}s."
+  done
+fi
+
 echo "Deployed and verified $APP_IMAGE with gdrive sidecar $GDRIVE_IMAGE over trusted HTTPS at $task_private_ip"

@@ -96,6 +96,8 @@ spec:
               value: /cache
             - name: GDRIVE_BASE_URL
               value: http://127.0.0.1:8765
+            - name: HLS_CACHE_MAX_MIB
+              value: "8192"
             - name: NODE_ENV
               value: production
             - name: PORT
@@ -132,9 +134,6 @@ spec:
               mountPath: /cache
             - name: tmp
               mountPath: /tmp
-            - name: secrets
-              mountPath: /mnt/secrets-store
-              readOnly: true
         - name: gdrive-serve-lite
           image: __GDRIVE_IMAGE__
           imagePullPolicy: Always

@@ -17,15 +17,22 @@ export function recordingWallTimeMs(timestamp: string): number {
   return ms;
 }
 
+// Clips are shared by the browser, timeline and player. Cache the validated
+// offset without extending the lifetime of a discarded archive day.
+const clockOffsets = new WeakMap<EventClip, { timestamp: string; captureTimeMs: number; offset: number }>();
+
 /** The offset recorded by the car, without assigning the viewer's timezone. */
 export function recordingOffsetMs(clip: EventClip): number {
   if (!Number.isSafeInteger(clip.captureTimeMs)) throw new Error(`Missing or invalid capture time: ${clip.timestamp}`);
+  const result = clockOffsets.get(clip);
+  if (result?.timestamp === clip.timestamp && result.captureTimeMs === clip.captureTimeMs) return result.offset;
   const difference = recordingWallTimeMs(clip.timestamp) - clip.captureTimeMs;
   const offset = Math.round(difference / CLOCK_CONFIG.offsetQuantumMs) * CLOCK_CONFIG.offsetQuantumMs;
   if (Math.abs(offset) > CLOCK_CONFIG.maximumUtcOffsetMs) throw new Error(`Invalid recording UTC offset: ${clip.timestamp}`);
   if (Math.abs(difference - offset) > CLOCK_CONFIG.maximumFilenameSkewMs) {
     throw new Error(`Filename and capture time disagree by more than one minute: ${clip.timestamp}`);
   }
+  clockOffsets.set(clip, { timestamp: clip.timestamp, captureTimeMs: clip.captureTimeMs, offset });
   return offset;
 }
 
@@ -42,12 +49,14 @@ export function recordingClockAt(clips: EventClip[], elapsedSec: number): { wall
   if (!clips.length) throw new Error("Cannot read the clock of a recording without clips");
   if (!Number.isFinite(elapsedSec) || elapsedSec < 0) throw new Error(`Invalid recording position: ${elapsedSec}`);
   const captureTimeMs = clips[0].captureTimeMs + elapsedSec * 1000;
-  let current = clips[0];
-  for (const clip of clips) {
-    if (clip.captureTimeMs > captureTimeMs) break;
-    current = clip;
+  let low = 0;
+  let high = clips.length;
+  while (low + 1 < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (clips[middle].captureTimeMs <= captureTimeMs) low = middle;
+    else high = middle;
   }
-  const utcOffsetMs = recordingOffsetMs(current);
+  const utcOffsetMs = recordingOffsetMs(clips[low]);
   return { wallTimeMs: captureTimeMs + utcOffsetMs, utcOffsetMs };
 }
 

@@ -100,7 +100,10 @@ describe("recording navigation interactions", () => {
     input.value = "2026-10-31T13:42:15";
     act(() => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     expect(props.onSeek).toHaveBeenCalledExactlyOnceWith(70_935);
-    input.value = "2026-11-03T13:42:15";
+    expect(container.querySelector("form")).toBeNull();
+    expect(document.activeElement).toBe(button("Jump to time"));
+    click("Jump to time");
+    container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!.value = "2026-11-03T13:42:15";
     act(() => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     expect(container.querySelector('[role="alert"]')!.textContent).toContain("within this recording");
     expect(props.onSeek).toHaveBeenCalledTimes(1);

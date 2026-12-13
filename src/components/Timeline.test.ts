@@ -117,7 +117,7 @@ describe("recording timeline", () => {
       return clip(timestamp, 1);
     });
     const html = render([event(clips)]);
-    expect(html.match(/<path /g)).toHaveLength(1);
+    expect(html.match(/<path class="timeline-segment /g)).toHaveLength(1);
     expect(html.match(/<button /g)).toHaveLength(1);
     expect(html.match(/class="timeline-session-button"/g)).toHaveLength(1);
     expect(html.match(/M[0-9.]+,0H/g)).toHaveLength(1000);

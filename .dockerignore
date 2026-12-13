@@ -1,6 +1,9 @@
 node_modules
 dist
 .env
+.env.*
+**/*.kubeconfig
+**/rclone*.conf
 .git
 .github
 .DS_Store
@@ -9,3 +12,8 @@ dist
 *.tsbuildinfo
 .playwright-mcp
 /cache/
+
+# Tests are run before packaging and do not ship in the runtime image.
+**/*.test.ts
+**/*.test.tsx
+server/test-mp4.ts

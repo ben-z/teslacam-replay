@@ -23,10 +23,22 @@ jobs:
       - run: npm test
       - run: npx tsc --noEmit
       - run: npm run build
+      - name: Check playback and accessibility in Chrome
+        timeout-minutes: 4
+        run: |
+          if ! command -v ffmpeg > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          CHROME_PATH="$(command -v google-chrome)" npm run test:browser
       - name: Build production container
         run: docker build --build-arg SOURCE_SHA=image-smoke -t teslacam-replay:smoke .
       - name: Boot packaged application
         timeout-minutes: 1
-        run: docker run --rm -i --entrypoint node teslacam-replay:smoke --import tsx/esm --input-type=module < deploy/container-smoke.mjs
-      - run: bash -n deploy/deploy.sh deploy/bootstrap/bootstrap.sh
+        run: |
+          docker run --rm -i --read-only --user=65532:65532 --cap-drop=ALL \
+            --tmpfs /cache:uid=65532,gid=65532 --tmpfs /tmp:uid=65532,gid=65532 \
+            -e CACHE_DIR=/cache --entrypoint node teslacam-replay:smoke \
+            --import tsx/esm --input-type=module < deploy/container-smoke.mjs
+      - run: bash -n deploy/deploy.sh && bash -n deploy/bootstrap/bootstrap.sh
       - run: python3 -m unittest discover -s deploy/bootstrap -p 'test_*.py'

@@ -315,6 +315,18 @@ describe("scanEventFolder", () => {
     expect(event?.cameraCount).toBe(0);
   });
 
+  it("ignores unrelated exports without breaking a Saved day or requesting their media", async () => {
+    const path = "SavedClips/2025-06-01_18-17-49";
+    const drive = createMockDrive({
+      [path + "/2025-06-01_18-07-09-front.mp4"]: "",
+      [path + "/2025-06-01_18-07-09-composite.mp4"]: "",
+      [path + "/2025-06-01_18-08-09-annotated.mp4"]: "",
+    });
+    const event = await scanEventFolder(drive, "SavedClips", drive.entry(path, true));
+    expect(event?.clips).toHaveLength(1);
+    expect(event?.clips[0].cameras).toEqual(["front"]);
+  });
+
   it("rejects duplicate camera files in Saved/Sentry event folders", async () => {
     const path = "SavedClips/2025-06-01_18-17-49";
     const filename = "2025-06-01_18-07-09-front.mp4";

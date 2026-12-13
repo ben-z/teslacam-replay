@@ -1,12 +1,34 @@
 import path from "node:path";
 import { CaptureTimeReader } from "./capture-time.js";
+import { InFlight } from "./in-flight.js";
 import { CACHE_DIR } from "./paths.js";
+import { sourceIdentity } from "./source-identity.js";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
 const PAGE_SIZE = 1000;
 const DEFAULT_LIST_TIMEOUT_MS = 120_000;
 const DEFAULT_METADATA_TIMEOUT_MS = 30_000;
 const DEFAULT_READ_TIMEOUT_MS = 300_000;
+const MAX_EVENT_BYTES = 1024 * 1024;
+
+// An event file is normally a few hundred bytes. Do not let an invalid
+// upload allocate movie-sized strings during parallel metadata reads.
+async function readEventText(response: Response): Promise<string> {
+  if (Number(response.headers.get("Content-Length")) > MAX_EVENT_BYTES) {
+    await response.body?.cancel();
+    throw new Error("event.json exceeds 1 MiB");
+  }
+  if (!response.body) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > MAX_EVENT_BYTES) throw new Error("event.json exceeds 1 MiB");
+    chunks.push(chunk);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, size));
+}
+
 // One pool bounds header requests across all recording folders being scanned.
 export const CAPTURE_CONFIG = { concurrency: 128 } as const;
 
@@ -22,6 +44,7 @@ export interface DriveEntry {
   mimeType: string;
   size?: string;
   modifiedTime?: string;
+  md5Checksum?: string;
   resourceKey?: string;
   shortcutDetails?: DriveShortcutDetails;
   url?: string;
@@ -49,6 +72,7 @@ export interface DriveFileSource {
   mimeType?: string;
   sizeBytes?: number;
   modifiedTime?: string;
+  md5Checksum?: string;
   resourceKey?: string;
 }
 
@@ -88,17 +112,28 @@ export function createGDriveLiteFromEnv(): GDriveLiteClient {
 
 export class GDriveLiteClient {
   readonly baseUrl: string;
+  private readonly origin: string;
   private readonly authHeader: string | null;
   private readonly listTimeoutMs: number;
   private readonly metadataTimeoutMs: number;
   private readonly readTimeoutMs: number;
-  private readonly pendingLists = new Map<string, Promise<DriveList>>();
+  private readonly pendingLists = new InFlight<DriveList>();
+  private readonly pendingPaths = new InFlight<DriveEntry>();
+  private readonly pendingTexts = new InFlight<string>();
+  private readonly eventTexts = new Map<string, string>();
   private readonly captureTimes: CaptureTimeReader;
   private activeCaptureReads = 0;
   private readonly waitingCaptureReads: (() => void)[] = [];
+  private readonly waitingBulkReads: (() => void)[] = [];
 
   constructor(opts: { baseUrl: string; username?: string; password?: string }) {
-    this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
+    const base = URL.canParse(opts.baseUrl) ? new URL(opts.baseUrl) : undefined;
+    if (!base || !["http:", "https:"].includes(base.protocol) || base.username || base.password
+      || opts.baseUrl.includes("?") || opts.baseUrl.includes("#")) {
+      throw new Error("GDRIVE_BASE_URL must be an HTTP(S) URL without credentials, query, or fragment.");
+    }
+    this.origin = base.origin;
+    this.baseUrl = base.href.replace(/\/+$/, "");
     this.listTimeoutMs = positiveInt(process.env.GDRIVE_LIST_TIMEOUT_MS, DEFAULT_LIST_TIMEOUT_MS);
     this.metadataTimeoutMs = positiveInt(process.env.GDRIVE_METADATA_TIMEOUT_MS, DEFAULT_METADATA_TIMEOUT_MS);
     this.readTimeoutMs = positiveInt(process.env.GDRIVE_READ_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS);
@@ -116,13 +151,13 @@ export class GDriveLiteClient {
 
   streamSource(source: DriveFileSource): { url: string; headers: Record<string, string>; identity: string } {
     const url = new URL(source.url);
-    if (url.origin !== new URL(this.baseUrl).origin || url.username || url.password) {
+    if (url.origin !== this.origin || !["http:", "https:"].includes(url.protocol) || url.username || url.password) {
       throw new Error("Drive file sources must use the configured proxy origin");
     }
     return {
       url: url.href,
       headers: this.authHeaders(),
-      identity: JSON.stringify([source.id, source.modifiedTime ?? null, source.sizeBytes ?? null]),
+      identity: sourceIdentity(source),
     };
   }
 
@@ -133,8 +168,10 @@ export class GDriveLiteClient {
   async healthCheck(): Promise<void> {
     const res = await fetch(this.url("/healthz"), {
       headers: this.authHeaders(),
+      redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });
+    await res.body?.cancel();
     if (!res.ok) {
       throw new Error(`gdrive-serve-lite health check failed: ${res.status}`);
     }
@@ -154,49 +191,68 @@ export class GDriveLiteClient {
 
   async resolvePath(path: string, type: "folder" | "file" | "any" = "folder"): Promise<DriveEntry> {
     const params = new URLSearchParams({ path, type, links: "1" });
-    return this.metadataRequest("resolve", this.url(`/api/resolve?${params.toString()}`), this.metadataTimeoutMs, async (res) => {
+    const url = this.url(`/api/resolve?${params}`);
+    return this.pendingPaths.run(url, () => this.metadataRequest("resolve", url, this.metadataTimeoutMs, async (res) => {
       if (!res.ok) {
         if (res.status === 404) throw new DriveNotFoundError(`Drive path not found: ${path}`);
         throw new Error(`Failed to resolve Drive path ${path}: ${res.status}`);
       }
       const data = await res.json() as ResolveResponse;
       return withAbsoluteUrl(data.file, this.baseUrl);
-    });
+    }));
   }
 
   async readText(file: DriveEntry): Promise<string> {
-    return this.metadataRequest("read-text", this.fileSource(file).url, this.metadataTimeoutMs, async (res) => {
+    const { url, identity } = this.streamSource(this.fileSource(file));
+    if (file.name === "event.json" && Number(file.size) > MAX_EVENT_BYTES) throw new Error("event.json exceeds 1 MiB");
+    const cached = this.eventTexts.get(identity);
+    if (cached !== undefined) return cached;
+    return this.pendingTexts.run(identity, () => this.metadataRequest("read-text", url, this.metadataTimeoutMs, async (res) => {
       if (!res.ok) {
         throw new Error(`Failed to read ${file.name}: ${res.status}`);
       }
-      return res.text();
-    });
+      const text = file.name === "event.json" ? await readEventText(res) : await res.text();
+      // Only reuse small metadata with a provider-confirmed content revision.
+      if (file.name === "event.json" && file.md5Checksum && text.length <= 16_384) {
+        if (this.eventTexts.size >= 2048) this.eventTexts.delete(this.eventTexts.keys().next().value!);
+        this.eventTexts.set(identity, text);
+      }
+      return text;
+    }));
   }
 
-  async fetchSource(source: DriveFileSource): Promise<Response> {
+  async fetchSource(source: DriveFileSource, signal?: AbortSignal): Promise<Response> {
     const stream = this.streamSource(source);
+    const timeout = AbortSignal.timeout(this.readTimeoutMs);
     return fetch(stream.url, {
       headers: stream.headers,
-      signal: AbortSignal.timeout(this.readTimeoutMs),
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   }
 
-  async captureTime(file: DriveEntry): Promise<number> {
-    const source = this.fileSource(file);
-    this.streamSource(source);
-    return this.captureTimes.read(source);
+  get learningCaptureLayout(): boolean {
+    return this.captureTimes.learning;
   }
 
-  private async readRange(source: DriveFileSource, start: number, end: number): Promise<Buffer> {
+  async captureTime(file: DriveEntry, bulk = false): Promise<number> {
+    const source = this.fileSource(file);
+    this.streamSource(source);
+    return this.captureTimes.read(source, bulk ? (file, start, end) => this.readRange(file, start, end, true) : undefined);
+  }
+
+  private async readRange(source: DriveFileSource, start: number, end: number, bulk = false): Promise<Buffer> {
     const stream = this.streamSource(source);
     if (this.activeCaptureReads >= CAPTURE_CONFIG.concurrency) {
-      await new Promise<void>((resolve) => this.waitingCaptureReads.push(resolve));
+      const queue = bulk ? this.waitingBulkReads : this.waitingCaptureReads;
+      await new Promise<void>((resolve) => queue.push(resolve));
     } else {
       this.activeCaptureReads++;
     }
     try {
       const response = await fetch(stream.url, {
         headers: { ...stream.headers, Range: `bytes=${start}-${end}` },
+        redirect: "error",
         signal: AbortSignal.timeout(this.metadataTimeoutMs),
       });
       if (response.status !== 206) {
@@ -232,7 +288,8 @@ export class GDriveLiteClient {
       }
       return Buffer.concat(chunks);
     } finally {
-      const next = this.waitingCaptureReads.shift();
+      // Let a short event open without queuing behind a week of Recent footage.
+      const next = this.waitingCaptureReads.shift() ?? this.waitingBulkReads.shift();
       if (next) next();
       else this.activeCaptureReads--;
     }
@@ -248,6 +305,7 @@ export class GDriveLiteClient {
       mimeType: effectiveMimeType(file),
       sizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : undefined,
       modifiedTime: file.modifiedTime,
+      md5Checksum: file.md5Checksum,
       resourceKey,
     };
   }
@@ -293,8 +351,10 @@ export class GDriveLiteClient {
       const response = await fetch(url, {
         headers: this.authHeaders(),
         signal: AbortSignal.timeout(timeoutMs),
+        redirect: "error",
       });
       status = response.status;
+      if (!response.ok) await response.body?.cancel();
       const result = await read(response);
       outcome = "success";
       return result;
@@ -312,38 +372,50 @@ export class GDriveLiteClient {
 
   private async listAll(folder: Partial<DriveFolderRef>): Promise<DriveList> {
     const cacheKey = `${folder.id ?? ""}\0${folder.resourceKey ?? ""}`;
-    const pending = this.pendingLists.get(cacheKey);
-    if (pending) return pending;
-
-    const promise = this.listAllUncached(folder).finally(() => {
-      this.pendingLists.delete(cacheKey);
-    });
-    this.pendingLists.set(cacheKey, promise);
-    return promise;
+    return this.pendingLists.run(cacheKey, () => this.listAllUncached(folder));
   }
 
   private async listAllUncached(folder: Partial<DriveFolderRef>): Promise<DriveList> {
     const files: DriveEntry[] = [];
     let folderId = folder.id || "";
     let resourceKey = folder.resourceKey || "";
-    let pageToken = "";
-    const seenTokens = new Set<string>();
-
-    do {
-      const page = await this.listPage(folder, {
-        pageSize: PAGE_SIZE,
-        limit: PAGE_SIZE,
-        pageToken,
-      });
+    await this.visitPages(folder, (page) => {
       folderId = page.folderId;
       resourceKey = page.resourceKey || resourceKey;
       files.push(...page.files);
-      pageToken = page.nextPageToken || "";
-      if (pageToken && seenTokens.has(pageToken)) throw new Error("Repeated Drive folder page token");
-      if (pageToken) seenTokens.add(pageToken);
-    } while (pageToken);
-
+    });
     return { folderId, resourceKey, files };
+  }
+
+  /** Keep listing while earlier pages finish their reads. Bound the work
+   * queued by a dense date and drain it before returning a result or error. */
+  async visitPages(
+    folder: Partial<DriveFolderRef>,
+    visit: (page: DriveList) => Promise<void> | void,
+  ): Promise<void> {
+    let pageToken = "";
+    const seenTokens = new Set<string>();
+    const pending = new Set<Promise<void>>();
+    let failure: { error: unknown } | undefined;
+    try {
+      do {
+        const page = await this.listPage(folder, { pageSize: PAGE_SIZE, limit: PAGE_SIZE, pageToken });
+        pageToken = page.nextPageToken || "";
+        if (pageToken && seenTokens.has(pageToken)) throw new Error("Repeated Drive folder page token");
+        if (pageToken) seenTokens.add(pageToken);
+        if (pending.size >= 2) await Promise.race(pending);
+        if (failure) break;
+        const processing = visit(page);
+        if (processing) {
+          const task = processing.catch((error: unknown) => { failure ??= { error }; })
+            .finally(() => pending.delete(task));
+          pending.add(task);
+        }
+      } while (pageToken);
+    } finally {
+      await Promise.all(pending);
+    }
+    if (failure) throw failure.error;
   }
 
   private async listPage(
@@ -415,7 +487,7 @@ function withAbsoluteUrl(file: DriveEntry, baseUrl: string): DriveEntry {
 
 function positiveInt(raw: string | undefined, fallback: number): number {
   const parsed = Number(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 function absoluteUrl(baseUrl: string, value: string): string {

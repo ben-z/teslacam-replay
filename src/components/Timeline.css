@@ -1,9 +1,10 @@
 .timeline-toolbar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 12px 0 16px;
+  padding: 8px 0 16px;
 }
 
 .timeline-day {
@@ -104,13 +105,14 @@
 .timeline-tooltip {
   position: fixed;
   padding: 4px 8px;
-  background: #222;
+  background: #243143;
+  max-width: min(290px, calc(100vw - 16px));
   color: var(--text);
   font-size: 11px;
   border-radius: 4px;
   pointer-events: none;
   z-index: 100;
-  white-space: nowrap;
+  white-space: normal;
   box-shadow: 0 2px 8px rgba(0,0,0,0.5);
   font-variant-numeric: tabular-nums;
 }
@@ -196,6 +198,9 @@
 }
 
 .timeline-recordings summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-height: 36px;
   padding: 8px 0;
   color: var(--text-muted);
@@ -209,7 +214,8 @@
   gap: 4px;
 }
 
-.timeline-session-button {
+.timeline-session {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -226,11 +232,14 @@
   cursor: pointer;
 }
 
-.timeline-session-button:hover {
-  border-color: var(--accent);
-}
+.timeline-session-button::after { content: ""; position: absolute; inset: 0; }
+.timeline .timeline-session-button { font-size: 13px; font-weight: 600; }
+.timeline-session:hover, .timeline-session:focus-within { border-color: var(--accent); background: var(--bg-card-hover); }
+.timeline-city { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.timeline-session > svg { color: var(--accent); }
 
 .timeline-session-type {
+  min-width: 4em;
   color: var(--seg-color);
   text-transform: capitalize;
 }
@@ -266,4 +275,28 @@
   .timeline-legend {
     flex-wrap: wrap;
   }
+}
+.timeline-recordings summary::-webkit-details-marker { display: none; }
+.timeline-recordings summary:hover { color: var(--accent); }
+.timeline-recordings[open] summary svg { transform: rotate(90deg); }
+.timeline-recordings[open] { margin-bottom: 14px; }
+.timeline-day-label-weekday, .timeline-day-label-date, .timeline-legend { font-size: 12px; }
+.timeline-day-label-date { color: var(--text-muted); }
+.timeline-summary, .timeline-recordings summary { font-size: 13px; }
+.timeline-summary strong { color: var(--text); }
+.timeline-coverage-note { font-size: 12px; margin-top: 2px; }
+.timeline-axis { position: sticky; top: 0; z-index: 2; background: var(--bg); height: 30px; }
+.timeline-axis-label { font-size: 12px; }
+@media (max-width: 600px) {
+  .timeline-day-label-weekday, .timeline-day-label-date, .timeline-axis-label { font-size: 11px; }
+  .timeline-recordings summary { padding-block: 8px; }
+  .timeline-session-list { margin-left: -64px; }
+  .timeline-session { display: grid; grid-template-columns: auto auto minmax(0,1fr) auto auto; }
+  .timeline-session-duration { grid-column: 4; }
+  .timeline-session > svg { grid-column: 5; }
+}
+@media (max-width: 370px) {
+  .timeline-session { gap: 6px; }
+  .timeline-session .timeline-city { display: none; }
+  .timeline-axis-label:nth-child(even) { display: none; }
 }

@@ -116,6 +116,30 @@ function playerStart() {
 }
 
 describe("calendar playback selection", () => {
+  it("opens a cached day immediately at the selected time, and rechecks it on refresh", async () => {
+    const date = selected.id.slice(0, 10);
+    vi.mocked(readRecordingCache).mockResolvedValue({
+      catalogs: [{ type: selected.type, dates: [date] }],
+      days: [{ type: selected.type, date, events: [selected] }],
+    });
+    vi.mocked(fetchArchiveCatalog).mockRejectedValue(new Error("Offline"));
+    vi.mocked(fetchArchiveDay).mockRejectedValue(new Error("Offline"));
+    vi.mocked(fetchEvent).mockResolvedValue(selected);
+    await open();
+    await select(selected, 7350);
+    expect(playerStart()).toBe(7350);
+    expect(fetchEvent).not.toHaveBeenCalled();
+    await click("Refresh recording");
+    expect(fetchEvent).toHaveBeenCalledExactlyOnceWith(selected.type, selected.id, true);
+  });
+
+  it("ignores malformed recording routes", async () => {
+    history.replaceState(null, "", "/#/event/RecentClips/bad/path");
+    await open();
+    expect(fetchEvent).not.toHaveBeenCalled();
+    expect(state.browser!.active).toBe(true);
+  });
+
   it("offers a full reload after a recording-load failure", async () => {
     vi.mocked(fetchEvent).mockRejectedValue(new Error("Recording could not be loaded"));
     await open();
@@ -200,5 +224,6 @@ it("navigates between repeated-hour recordings in the same order as the browser 
   });
   expect(container.querySelector('[data-testid="player"]')!.getAttribute("data-recording")).toBe(second.id);
   await click("Next recording");
+  expect(fetchEvent).not.toHaveBeenCalled();
   expect(container.querySelector('[data-testid="player"]')!.getAttribute("data-recording")).toBe(first.id);
 });

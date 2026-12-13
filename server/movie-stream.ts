@@ -1,0 +1,127 @@
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { pipeline } from "node:stream/promises";
+
+// Tesla MP4s normally end with a small 'moov' box. FFmpeg opens byte 0,
+// seeks to that box, then reopens near byte 0 for the video. Overlap the
+// first two reads and replay the probe bytes from RAM on the rewind.
+// Serve the original bytes, including for fast-start and unusual layouts.
+const TAIL = 64 * 1024;
+const REWIND = 1024 * 1024;
+
+interface Movie {
+  url: string;
+  headers: Record<string, string>;
+  sizeBytes: number;
+}
+
+export async function openMovieStream({ url, headers, sizeBytes: size }: Movie) {
+  if (!Number.isSafeInteger(size) || size <= 0) throw new Error("Invalid movie size");
+  const stop = new AbortController();
+  const key = `/${randomUUID()}.mp4`;
+  const tailStart = Math.max(0, size - TAIL);
+  async function range(start: number) {
+    const response = await fetch(url, {
+      headers: { ...headers, Range: `bytes=${start}-`, "Accept-Encoding": "identity" },
+      redirect: "error", signal: stop.signal,
+    });
+    if (response.status !== 206 || !response.body ||
+        response.headers.get("Content-Range") !== `bytes ${start}-${size - 1}/${size}` ||
+        (response.headers.has("content-length") && Number(response.headers.get("content-length")) !== size - start)) {
+      await response.body?.cancel();
+      throw new Error(`Invalid movie range response (HTTP ${response.status})`);
+    }
+    return response.body;
+  }
+
+  async function readTail() {
+    const stream = await range(tailStart);
+    const bytes = Buffer.alloc(size - tailStart);
+    let offset = 0;
+    for await (const chunk of stream) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    if (offset !== bytes.length) throw new Error("Truncated movie tail");
+    return bytes;
+  }
+
+  let tail: Promise<Buffer | null> | undefined;
+  let prefix: Buffer | undefined = Buffer.alloc(Math.min(REWIND, size));
+  let position = 0;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let pending: Promise<Uint8Array> | undefined;
+
+  async function readNext() {
+    reader ??= (await range(position)).getReader();
+    const { done, value } = await reader.read();
+    if (done || position + value.length > size) throw new Error("Unexpected movie length");
+    if (prefix && position + value.length <= prefix.length) prefix.set(value, position);
+    else prefix = undefined;
+    position += value.length;
+    return value;
+  }
+
+  async function* read(start: number, signal?: AbortSignal) {
+    // Speculation is optional. If it fails (or the tail is larger than our
+    // window), the actual seek still goes to Drive for the exact offset.
+    if (start === 0 && size > TAIL) tail ??= readTail().catch(() => null);
+    if (start >= tailStart && tail) {
+      const bytes = await tail;
+      if (bytes) { yield bytes.subarray(start - tailStart); return; }
+    }
+    while (start < size && !signal?.aborted) {
+      if (start < position && prefix) {
+        const replay = prefix.subarray(start, position);
+        start = position;
+        yield replay;
+      } else if (start === position) {
+        // The probe connection may close during a read. A new connection
+        // must see either the buffered bytes or the very same pending read.
+        const chunk = await (pending ??= readNext().catch((error) => {
+          // Allow a reconnect at the last good byte if the upstream closes.
+          void reader?.cancel().catch(() => {});
+          reader = undefined;
+          throw error;
+        }).finally(() => { pending = undefined; }));
+        start += chunk.length;
+        yield chunk;
+      } else {
+        yield* await range(start);
+        return;
+      }
+    }
+  }
+
+  // Only the child process needs this one file. No proxy credentials in the
+  // FFmpeg argument list, and no forwarding of caller-controlled URLs.
+  const server = createServer((req, res) => {
+    if (req.url !== key || req.method !== "GET") { res.writeHead(404).end(); return; }
+    const match = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+    const start = match ? Number(match[1]) : 0;
+    if ((!match && req.headers.range) || !Number.isSafeInteger(start) || start >= size) {
+      res.writeHead(416, { "Content-Range": `bytes */${size}` }).end();
+      return;
+    }
+    res.writeHead(match ? 206 : 200, {
+      "Accept-Ranges": "bytes",
+      "Content-Length": size - start,
+      "Content-Type": "video/mp4",
+      ...(match ? { "Content-Range": `bytes ${start}-${size - 1}/${size}` } : {}),
+    });
+    void pipeline((options) => read(start, options?.signal), res).catch(() => res.destroy());
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Could not open movie stream");
+  return {
+    url: `http://127.0.0.1:${address.port}${key}`,
+    close() {
+      stop.abort();
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { DriveFileSource } from "./gdrive-lite.js";
+import { sourceIdentity } from "./source-identity.js";
 
 // Small windows avoid downloading video data while following MP4 box headers.
 // The total budget bounds remote IO even for a malformed chain of boxes.
@@ -10,40 +11,78 @@ const MP4_EPOCH_MS = Date.UTC(1904, 0, 1);
 
 type ReadRange = (source: DriveFileSource, start: number, end: number) => Promise<Buffer>;
 
+// The same camera usually produces similarly sized, trailing movie boxes.
+// Learn where to look, never what time to return. Stop probing when the
+// layout changes or the extra request would cost more than it saves.
+class MovieLocations {
+  private readonly recent: number[] = [];
+
+  get learning(): boolean {
+    return this.recent.length < 4;
+  }
+
+  observe(bytesFromEnd: number): void {
+    const band = Math.ceil(bytesFromEnd / HEADER_CONFIG.windowBytes) * HEADER_CONFIG.windowBytes;
+    this.recent.push(band);
+    if (this.recent.length > 64) this.recent.shift();
+  }
+
+  predict(): number | undefined {
+    if (this.learning) return;
+    const counts = new Map<number, number>();
+    for (const band of this.recent) {
+      if (band === 0) continue;
+      const count = (counts.get(band) ?? 0) + 1;
+      if (count > this.recent.length / 2) return band;
+      counts.set(band, count);
+    }
+  }
+}
+
 export class CaptureTimeReader {
   private readonly pending = new Map<string, Promise<number>>();
+  private readonly locations = new MovieLocations();
 
   constructor(private readonly readRange: ReadRange, private readonly cacheDirectory: string) {}
 
-  async read(source: DriveFileSource): Promise<number> {
+  get learning(): boolean {
+    return this.locations.learning;
+  }
+
+  async read(source: DriveFileSource, readRange = this.readRange): Promise<number> {
     if (!source.id || !Number.isSafeInteger(source.sizeBytes) || source.sizeBytes! < 8) {
       throw new Error(`Cannot read capture time for ${source.name}: missing valid source ID or size`);
     }
     if (!source.modifiedTime || !Number.isFinite(Date.parse(source.modifiedTime))) {
       throw new Error(`Cannot read capture time for ${source.name}: missing valid source revision`);
     }
-    const key = createHash("sha256").update(JSON.stringify([source.id, source.modifiedTime, source.sizeBytes])).digest("hex");
+    const key = createHash("sha256").update(sourceIdentity(source)).digest("hex");
     const existing = this.pending.get(key);
     if (existing) return existing;
-    const promise = this.readCached(source, key).catch((cause: unknown) => {
+    const promise = this.readCached(source, key, readRange).catch((cause: unknown) => {
       throw new Error(`Cannot read capture time for ${source.name}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     }).finally(() => this.pending.delete(key));
     this.pending.set(key, promise);
     return promise;
   }
 
-  private async readCached(source: DriveFileSource, key: string): Promise<number> {
+  private async readCached(source: DriveFileSource, key: string, readRange: ReadRange): Promise<number> {
     const file = path.join(this.cacheDirectory, `${key}.json`);
     try {
-      const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+      let parsed: unknown;
+      const text = await readFile(file, "utf8");
+      try { parsed = JSON.parse(text); } catch { parsed = null; }
       if (typeof parsed !== "number" || !Number.isSafeInteger(parsed) || !Number.isFinite(new Date(parsed).getTime())) {
+        // Surface corruption on this check, then let Retry repair just this
+        // derived entry with a fresh header read.
+        await unlink(file);
         throw new Error("Invalid cached MP4 capture time");
       }
       return parsed;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const captureTimeMs = await readMovieCreationTime(source, this.readRange);
+    const captureTimeMs = await readMovieCreationTime(source, readRange, this.locations);
     await mkdir(this.cacheDirectory, { recursive: true });
     const temporary = `${file}.${randomUUID()}.tmp`;
     await writeFile(temporary, JSON.stringify(captureTimeMs));
@@ -52,7 +91,38 @@ export class CaptureTimeReader {
   }
 }
 
-async function readMovieCreationTime(source: DriveFileSource, readRange: ReadRange): Promise<number> {
+function creationTime(seconds: number): number {
+  const captureTimeMs = MP4_EPOCH_MS + seconds * 1000;
+  if (seconds === 0 || !Number.isSafeInteger(captureTimeMs) || !Number.isFinite(new Date(captureTimeMs).getTime())) {
+    throw new Error("MP4 has no valid creation time");
+  }
+  return captureTimeMs;
+}
+
+// Require a complete, standard mvhd as the first child of a moov ending
+// exactly at EOF and followed by a track within that movie. Anything else
+// goes through the full box walk, including fast-start and extended boxes.
+function trailingMovie(window: Buffer, fromEnd: number): number | undefined {
+  const marker = window.indexOf("moov", 4);
+  const start = marker - 4;
+  if (start < 0 || start + 8 + 108 + 8 > window.length) return;
+  const movieLength = window.readUInt32BE(start);
+  if (movieLength !== fromEnd - start || window.toString("latin1", start + 12, start + 16) !== "mvhd") return;
+  const version = window[start + 16];
+  if (version !== 0 && version !== 1) return;
+  const headerLength = version === 0 ? 108 : 120;
+  const track = start + 8 + headerLength;
+  if (track + 8 > window.length || window.readUInt32BE(start + 8) !== headerLength
+    || window.toString("latin1", track + 4, track + 8) !== "trak") return;
+  const trackLength = window.readUInt32BE(track);
+  if (trackLength < 8 || trackLength > movieLength - 8 - headerLength) return;
+  const seconds = version === 0 ? window.readUInt32BE(start + 20) : Number(window.readBigUInt64BE(start + 20));
+  // A plausible signature may also be payload bytes. Let the regular box
+  // walk handle an invalid timestamp before deciding the file is malformed.
+  try { return creationTime(seconds); } catch { return undefined; }
+}
+
+async function readMovieCreationTime(source: DriveFileSource, readRange: ReadRange, locations: MovieLocations): Promise<number> {
   const size = source.sizeBytes!;
   let windowStart = 0;
   let window: Buffer = Buffer.alloc(0);
@@ -87,6 +157,16 @@ async function readMovieCreationTime(source: DriveFileSource, readRange: ReadRan
     return { type, payload: offset + headerSize, end: offset + length };
   }
 
+  const predicted = locations.predict();
+  if (predicted && size > predicted + HEADER_CONFIG.windowBytes) {
+    const probe = await bytes(size - predicted, HEADER_CONFIG.windowBytes, size);
+    const found = trailingMovie(probe, predicted);
+    if (found !== undefined) {
+      locations.observe(predicted);
+      return found;
+    }
+  }
+
   for (let offset = 0; offset < size;) {
     const movie = await box(offset, size);
     if (movie.type === "moov") {
@@ -98,11 +178,13 @@ async function readMovieCreationTime(source: DriveFileSource, readRange: ReadRan
           if (child.end - child.payload < (version === 0 ? 100 : 112)) throw new Error("Truncated MP4 mvhd box");
           const creation = await bytes(child.payload + 4, version === 0 ? 4 : 8, child.end);
           const seconds = version === 0 ? creation.readUInt32BE(0) : Number(creation.readBigUInt64BE(0));
-          const captureTimeMs = MP4_EPOCH_MS + seconds * 1000;
-          if (seconds === 0 || !Number.isSafeInteger(captureTimeMs) || !Number.isFinite(new Date(captureTimeMs).getTime())) {
-            throw new Error("MP4 has no valid creation time");
+          const result = creationTime(seconds);
+          if (size > HEADER_CONFIG.windowBytes) {
+            const trailing = movie.end === size && offset >= HEADER_CONFIG.windowBytes && windowStart === offset
+              && trailingMovie(window, size - offset) === result;
+            locations.observe(trailing ? size - offset : 0);
           }
-          return captureTimeMs;
+          return result;
         }
         childOffset = child.end;
       }
