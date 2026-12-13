@@ -8,7 +8,7 @@ import {
   type GDriveLiteClient,
 } from "./gdrive-lite.js";
 import { matchingCopy, resolveRecording } from "./recording-copies.js";
-import { mapLimit } from "./map-limit.js";
+import { mapBatches } from "./map-limit.js";
 import { InFlight } from "./in-flight.js";
 import { RecordingIndex } from "./recording-index.js";
 import { archiveRevision, type DayRead } from "./archive-revision.js";
@@ -138,7 +138,7 @@ export class RecentArchive {
   }
 
   private async readListing(
-    date: DriveEntry, order: "default" | "recent", visit?: (files: DriveEntry[]) => Promise<void>, previousSize = 0,
+    date: DriveEntry, order: "default" | "recent", visit?: (files: DriveEntry[]) => void, previousSize = 0,
   ) {
     const byName = new Map<string, DriveEntry>();
     const joined = await this.drive.visitPages(this.drive.folderRef(date), ({ files }) => {
@@ -183,8 +183,7 @@ export class RecentArchive {
       return this.drive.captureTime(file, order);
     };
 
-    const times = new Map<string, number>();
-    const { entries, listings, etag } = await this.readListing(date, "recent", async (files) => {
+    const list = (submit: (files: DriveEntry[]) => void) => this.readListing(date, "recent", (files) => {
       // With the same snapshot, a new file already proves the day changed.
       // Start its read while more pages arrive. After a server restart the
       // client's validator can still match, so check all pages first.
@@ -199,12 +198,16 @@ export class RecentArchive {
         const known = clocks.get(file.name);
         return !known || known.source.id === file.id;
       });
-      const read = async (file: DriveEntry) => {
-        times.set(file.name, await captureTime(file));
-      };
-      await mapLimit(fronts, CAPTURE_CONFIG.concurrency, read);
+      submit(fronts);
     }, previousSize);
+    // Keep up to one pool of replacements ready as reads finish. A slow
+    // header on one page must not block the next page. The shared Drive
+    // pool still limits all outbound reads, including simultaneous dates.
+    const { source, results } = await mapBatches(list, 2 * CAPTURE_CONFIG.concurrency,
+      async (file: DriveEntry) => [file.name, await captureTime(file)] as const);
+    const { entries, listings, etag } = source;
     if (previous && previous === etag) return { events: null, etag, listings };
+    const times = new Map(results);
     const events = await scanRecentClips({
       captureTime: async (file) => times.get(file.name) ?? captureTime(file),
       fileSource: (file) => this.drive.fileSource(file),

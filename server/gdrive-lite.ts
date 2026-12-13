@@ -392,8 +392,7 @@ export class GDriveLiteClient {
     return { folderId, resourceKey, files };
   }
 
-  /** Keep listing while earlier pages finish their reads. Bound the work
-   * queued by a dense date and drain it before returning a result or error. */
+  /** Deliver validated pages in cursor order. The scanner owns camera concurrency. */
   async visitPages(
     folder: Partial<DriveFolderRef>,
     visit: (page: DriveList) => Promise<void> | void,
@@ -408,23 +407,7 @@ export class GDriveLiteClient {
     const pages = order === "recent"
       ? recentPages(read, PAGE_SIZE, (count) => { joined = count; }, previousSize)
       : folderPages(read);
-    const pending = new Set<Promise<void>>();
-    let failure: { error: unknown } | undefined;
-    try {
-      for await (const page of pages) {
-        if (pending.size >= 2) await Promise.race(pending);
-        if (failure) break;
-        const processing = visit(page);
-        if (processing) {
-          const task = processing.catch((error: unknown) => { failure ??= { error }; })
-            .finally(() => pending.delete(task));
-          pending.add(task);
-        }
-      }
-    } finally {
-      await Promise.all(pending);
-    }
-    if (failure) throw failure.error;
+    for await (const page of pages) await visit(page);
     return joined;
   }
 
