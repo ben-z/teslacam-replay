@@ -121,21 +121,37 @@ to reload the media. The player remains mounted during the check and
 after a failed request. If the viewer seeks while waiting, changed
 recordings reopen at the latest capture time.
 
-On the library page, a browser that can confirm this origin has no
-IndexedDB databases starts one in-memory preview request while the scripts
-download. The startup module takes that response once and validates it
-like any other preview. It also prevents a late storage check from starting
-another request. A direct recording link skips this step. If the browser
-blocks this check or has an existing database, the usual fallback applies.
-It requests a preview if local history is empty or takes longer than 100 ms
-to show a day. Live catalog checks always proceed independently.
+The library can request one in-memory preview while the scripts download.
+A one-bit hint in local storage skips this early request once a complete
+day has been saved to IndexedDB or read from an existing cache. It holds
+no dates or device identifiers. The startup module takes the response
+once and validates it like any other preview. A direct recording link
+skips this step. All live checks still run.
+
+An upgrade or clearing the hint alone can trigger an extra preview on
+the first visit. If local storage is blocked or the hint remains after
+clearing IndexedDB, the usual fallback applies. It requests a preview
+if local history is empty or takes longer than 100 ms to show a day.
+Older browsers that can read local storage but cannot write it may
+also request a preview on repeat visits.
 
 In seven alternating Chromium pairs per condition with a complete server
-preview, first usable card time fell from 500 to 448 ms at 6 Mbps with
-100 ms of latency and from 379 to 292 ms at 30 Mbps with 55 ms of latency.
-Adding a 250 ms stylesheet delay at 30 Mbps gave 566 and 460 ms. Each
-visit made one preview and three catalog requests. WebKit showed little
-change in the separate local test with delayed static assets.
+preview, overlapping a first preview with module downloads reduced time
+to the first usable card from 500 to 448 ms at 6 Mbps with 100 ms of
+latency and from 379 to 292 ms at 30 Mbps with 55 ms of latency. These
+tests used the original asynchronous database check in temporary browser
+contexts. WebKit showed little change with delayed static assets.
+
+A second comparison used a new persistent Chromium profile per trial.
+The asynchronous check sometimes finished too late. The preview started
+before live catalog checks in 21 of 42 trials with the old check and all
+42 with the hint. With 14 pairs per condition, median first card times
+changed from 263 to 216 ms on loopback, 268 to 256 ms at 100 Mbps with
+20 ms latency and 884 to 664 ms when also slowing the CPU by a factor
+of four. These tests used a generated preview and a 340 ms catalog delay.
+The two reloads after confirming three saved days showed little change.
+On the slower CPU, every reload still used the 100 ms fallback in both
+versions.
 
 A cold browser and server can otherwise spend seconds listing folders
 before checking a single recording.

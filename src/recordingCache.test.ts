@@ -75,6 +75,39 @@ describe("persistent archive day cache", () => {
     expect(await readRecordingCache()).toEqual({ catalogs: [], days: [] });
   });
 
+  it("only marks this device after a day is committed, once per page", async () => {
+    const setItem = vi.fn();
+    vi.stubGlobal("localStorage", { setItem });
+    vi.resetModules();
+    const cache = await import("./recordingCache");
+    await cache.writeArchiveCatalog(catalog("SavedClips"));
+    await cache.readRecordingCache();
+    const valid = day("SavedClips", "2026-11-02");
+    const failure = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    await expect(cache.writeArchiveDay(valid)).rejects.toThrow("Full");
+    failure.mockRestore();
+    expect(setItem).not.toHaveBeenCalled();
+    await cache.writeArchiveDay(valid);
+    expect(setItem).toHaveBeenCalledExactlyOnceWith("replay:cached-days", "1");
+    await cache.writeArchiveDay(day("SavedClips", "2026-11-01"));
+    await cache.readRecordingCache();
+    expect(setItem).toHaveBeenCalledOnce();
+  });
+
+  it("keeps reading existing days when local storage is unavailable", async () => {
+    const valid = day("SavedClips", "2026-11-02");
+    await writeArchiveCatalog(catalog("SavedClips"));
+    await writeArchiveDay(valid);
+    const setItem = vi.fn(() => { throw new DOMException("Blocked", "SecurityError"); });
+    vi.stubGlobal("localStorage", { setItem });
+    vi.resetModules();
+    const cache = await import("./recordingCache");
+    expect((await cache.readRecordingCache()).days).toEqual([valid]);
+    expect(setItem).toHaveBeenCalledExactlyOnceWith("replay:cached-days", "1");
+  });
+
   it("round-trips independent sources and days with previews and absolute capture times", async () => {
     const saved = [day("RecentClips", "2026-11-01"), day("SavedClips", "2026-11-02")];
     await Promise.all([
