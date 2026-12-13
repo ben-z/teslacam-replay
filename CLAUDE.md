@@ -33,7 +33,7 @@ server/                 # Backend (Hono + Node.js)
   gdrive-lite.ts        # Thin HTTP client for gdrive-serve-lite
   scan.ts               # Drive listing scanner (SavedClips, SentryClips, RecentClips)
   capture-time.ts       # Cached MP4 clock and bounded range reads
-  recording-index.ts    # Recording references and aliases by archive day
+  recording-library.ts  # One index and shared scans for catalogs, day queries, bookmarks and older clients\n  recording-index.ts    # Recording references and aliases by archive day
   hls.ts                # On-demand HLS segmentation via ffmpeg
   movie-stream.ts       # Per-job loopback source with overlapped MP4 reads
   hls-cache.ts          # Completed video output budget and eviction
@@ -84,7 +84,7 @@ docker run -p 3001:3001 -e GDRIVE_BASE_URL=http://host.docker.internal:8765 tesl
 - **Drive access**: `gdrive-lite.ts` talks to `gdrive-serve-lite`; file IDs and direct read URLs are retained while building pages so playback does not re-resolve paths
 - **Event index**: In-memory index of recordings touched by the current server process. A successful archive-day read replaces that folder-date partition, including removed recordings and bookmark aliases; gdrive-serve-lite owns remote metadata caching and pagination.
 - **HLS streaming**: On-demand ffmpeg transcoding/remuxing with segment caching below the configured `CACHE_DIR`
-- **Day browsing**: `/api/archive/:type` lists available archive dates from folder names; `/api/archive/:type/:date` returns one complete partition. Saved/Sentry use the event-folder date; Recent uses its native date folder. Clip dates can cross partition boundaries. Timeline requests the visible window plus each source’s nearest preceding archive day, draws loaded footage while missing days arrive, and never gates navigation on background checks or disk writes. `/api/events/page` remains available for already-open clients from the previous interface. Player routes use the in-memory event index or single-folder resolution.
+- **Day browsing**: `/api/archive` previews recently checked complete days for a browser without a saved snapshot. `/api/archive/:type` lists available archive dates from folder names; `/api/archive/:type/:date` returns one complete partition. Saved/Sentry use the event-folder date; Recent uses its native date folder. Clip dates can cross partition boundaries. Timeline requests the visible window plus each source’s nearest preceding archive day, draws loaded footage while missing days arrive, and never gates navigation on background checks or disk writes. `/api/events/page` remains available for already-open clients from the previous interface. Player routes use the in-memory event index or single-folder resolution.
 
 ### Multi-Camera Sync
 - 6 cameras: front, back, left_repeater, right_repeater, left_pillar, right_pillar

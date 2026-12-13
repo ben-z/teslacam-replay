@@ -32,6 +32,13 @@ export class RequestTiming {
   private readonly started = performance.now();
   private readonly drive = new Activity();
   private readonly operations = new Map<Operation, Activity>();
+  private clocks = 0;
+  private headerBytes = 0;
+
+  countHeaderRange(bytes: number, first: boolean) {
+    this.headerBytes += bytes;
+    if (first) this.clocks++;
+  }
 
   run<T>(work: () => T): T {
     return requests.run(this, work);
@@ -62,10 +69,15 @@ export class RequestTiming {
       const description = `count=${activity.calls} max=${activity.longest.toFixed(1)}ms`;
       entries.push(`${key};dur=${activity.duration(now).toFixed(1)};desc="${description}"`);
     }
+    if (this.headerBytes) entries.push(`ranges;desc="clocks=${this.clocks} bytes=${this.headerBytes}"`);
     return entries.join(", ");
   }
 }
 
 export function timeDrive(operation: Operation) {
   return requests.getStore()?.start(operation);
+}
+
+export function countHeaderRange(bytes: number, first: boolean) {
+  requests.getStore()?.countHeaderRange(bytes, first);
 }

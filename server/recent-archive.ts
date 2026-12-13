@@ -8,6 +8,7 @@ import {
 } from "./gdrive-lite.js";
 import { mapLimit } from "./map-limit.js";
 import { InFlight } from "./in-flight.js";
+import { RecordingIndex } from "./recording-index.js";
 import { archiveRevision, type DayRead, type DaySnapshot } from "./archive-revision.js";
 import { scanRecentClips, type DashcamEvent } from "./scan.js";
 import { recordingWallTimeMs } from "../src/playback.js";
@@ -21,7 +22,7 @@ const CLIP_FILE_PATTERN = /^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(.+)\.mp4$/;
 export class RecentArchive {
   private readonly pendingDays = new InFlight<DaySnapshot>();
 
-  constructor(private readonly drive: GDriveLiteClient) {}
+  constructor(private readonly drive: GDriveLiteClient, private readonly index = new RecordingIndex()) {}
 
   async day(date: string, knownFolder?: DriveEntry): Promise<DashcamEvent[]> {
     return (await this.snapshot(date, knownFolder)).events!;
@@ -29,6 +30,12 @@ export class RecentArchive {
 
   async snapshot(date: string, knownFolder?: DriveEntry, previous?: string): Promise<DayRead> {
     assertArchiveDate(date);
+    // Bookmarks, legacy pages and archive reads all scan a complete date.
+    // Publish it atomically so a split or deletion also removes old aliases.
+    return this.index.readDay("RecentClips", date, () => this.load(date, knownFolder, previous));
+  }
+
+  private async load(date: string, knownFolder?: DriveEntry, previous?: string): Promise<DayRead> {
     const folder = knownFolder ?? await this.findPath(`/RecentClips/${date}`, "folder");
     if (!folder) throw new HTTPException(404, { message: "RecentClips archive day not found" });
     if (previous) {
@@ -72,7 +79,7 @@ export class RecentArchive {
     if (!dates.length) return { events: [], nextPageDate: null };
     const date = dates[index];
     // A calendar day is the user-visible page; Drive pagination stays inside listFolder.
-    const { events } = await this.readDay(date);
+    const events = await this.day(date.name, date);
     const nextDate = dates[index + 1]?.name;
     return {
       events,
@@ -83,10 +90,13 @@ export class RecentArchive {
   }
 
   async findEvent(id: string): Promise<DashcamEvent | null> {
-    const date = await this.findPath(`/RecentClips/${id.slice(0, 10)}`, "folder");
-    if (!date) return null;
-    const { events } = await this.readDay(date);
-    return events.find((event) => event.clips.some((clip) => clip.timestamp === id)) ?? null;
+    try {
+      const events = await this.day(id.slice(0, 10));
+      return events.find((event) => event.clips.some((clip) => clip.timestamp === id)) ?? null;
+    } catch (error) {
+      if (error instanceof HTTPException && error.status === 404) return null;
+      throw error;
+    }
   }
 
   async findClipSource(segment: string, camera: string): Promise<DriveFileSource | null> {
@@ -128,16 +138,12 @@ export class RecentArchive {
       const read = async (file: DriveEntry) => {
         times.set(file.name, await this.drive.captureTime(file, true));
       };
-      // Avoid issuing a full pool of two-range walks before the first
-      // few files establish the typical location of the movie header.
-      const sample = this.drive.learningCaptureLayout && fronts.length > 32 ? 8 : 0;
-      if (sample) await mapLimit(fronts.slice(0, sample), sample, read);
-      await mapLimit(fronts.slice(sample), CAPTURE_CONFIG.concurrency, read);
+      await mapLimit(fronts, CAPTURE_CONFIG.concurrency, read);
     };
     if (listedFiles) await processFiles(listedFiles);
     else await this.drive.visitPages(this.drive.folderRef(date), ({ files }) => processFiles(files));
     const events = await scanRecentClips({
-      captureTime: async (file) => times.get(file.name) ?? this.drive.captureTime(file),
+      captureTime: async (file) => times.get(file.name) ?? this.drive.captureTime(file, true),
       fileSource: (file) => this.drive.fileSource(file),
       thumbnailSource: (file) => this.drive.thumbnailSource(file),
     }, entries);

@@ -17,7 +17,7 @@ generates one H.264/AAC movie, varies the MP4 creation times, and simulates
   a viewer without a copy of the day in IndexedDB.
 - **Validated day.** Send the prior revision. Expect HTTP 304, an empty day
   body and no MP4 reads. The server still checks the Drive listings.
-- **Returning viewer.** Populate IndexedDB with 120 days, 4,800 recordings
+- **New viewer, warm server.** Hold live catalogs and check that the first\n  card appears from the server index without a Drive read.\n- **Returning viewer.** Populate IndexedDB with 120 days, 4,800 recordings
   and 144,000 clips. Hold network catalogs to isolate local restore. Measure
   the first actionable card in the DOM, all loaded recordings and two
   animation frames after switching to Timeline in a 390 × 844 viewport.
@@ -48,7 +48,7 @@ duration and header layout across the day. Different MP4 layouts may require
 more range reads. Large Saved and Sentry clips can use a broader first
 read of up to 48 KiB at the end of the file. This trades some bandwidth
 for a shorter chain of requests. The aggregate header budget stays at
-64 KiB per clip. Bulk Recent scans retain the 4 KiB probe. The benchmark
+64 KiB per clip. Concurrent Recent scans share a small sample of actual cache\nmisses to learn the most common location. They then use a 4 KiB probe\ncentered on that cluster, falling back to a box walk as needed. The benchmark
 fixture can vary slightly by FFmpeg version.
 These are local measurements. Live latency depends on the Drive proxy,
 network, device, cache ages and recording mix.
@@ -104,6 +104,14 @@ Server and sidecar caches may already be warm.
   median and largest gaps in the last four seconds. A zero alignment time
   means the target was never reached. Waiting counts samples taken about
   every 100 ms while an angle was paused, seeking or short of playable data.
+  Compare synchronized samples with total samples, progress of the slowest
+  camera, and the number of seeks and waiting events across all angles.
+  Initial and median buffer give the least footage ahead of any camera in
+  milliseconds. Low counts samples below 250 ms. Total and dropped video
+  frames come from the browser's playback quality counters. Chunk counts,
+  transfer bytes and longest transfer cover completed media requests since
+  grid selection. A healthy buffer with a high drop rate points to local
+  playback pressure. An empty buffer calls for checking segment delivery.
 - **Network** rows describe the first resource of each kind and the count,
   failures and longest duration across the group. Times are in milliseconds.
   A cached hit can have a zero transfer size. A validated day has HTTP 304.
@@ -111,7 +119,7 @@ Server and sidecar caches may already be warm.
   active Drive proxy reads. It separates path resolution, listing pages,
   text metadata, MP4 header ranges, preview response headers, movie range
   response headers and streamed movie reads. Each operation reports calls
-  started and the longest completed call. The timers can overlap. A shared
+  started and the longest completed call. The range counters give the\n  number of uncached movie clocks probed and total range bytes requested.\n  Compare header calls with those clocks to measure extra round trips.\n  The timers can overlap. A shared
   request attributes the work to the initiating request. Background work
   after the response and HTTP cache hits require separate interpretation.
 

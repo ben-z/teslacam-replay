@@ -1,9 +1,28 @@
-import { assertArchiveCatalog, assertArchiveDay, isDayETag, type ArchiveCatalog, type ArchiveDay, type ArchiveDayKey, type RecordingType } from "./archive";
+import { assertArchiveCatalog, assertArchiveDay, isDayETag, type ArchiveCatalog, type ArchiveDay, type ArchiveDayKey, type RecordingType, type SavedArchive } from "./archive";
 import type { DashcamEvent, TelemetryData } from "./types";
 import { HLS_CACHE_VERSION } from "./types";
 
 const API_BASE = "/api";
 const catalogTokens = new Map<RecordingType, string>();
+
+export async function fetchArchivePreview(): Promise<SavedArchive> {
+  const res = await fetch(`${API_BASE}/archive`, { cache: "no-store" });
+  if (!res.ok) throw new Error("Archive preview is unavailable.");
+  const preview = await res.json();
+  if (!Array.isArray(preview?.catalogs) || !Array.isArray(preview.days)
+    || preview.catalogs.length !== preview.days.length) throw new Error("Invalid archive preview.");
+  const seen = new Set<RecordingType>();
+  for (const [i, day] of preview.days.entries()) {
+    const catalog = preview.catalogs[i];
+    assertArchiveCatalog(catalog);
+    assertArchiveDay(day);
+    if (!isDayETag(day.etag) || seen.has(day.type) || day.type !== catalog.type || day.date !== catalog.dates[0]) {
+      throw new Error("Invalid latest archive day.");
+    }
+    seen.add(day.type);
+  }
+  return preview;
+}
 
 export async function fetchArchiveCatalog(type: RecordingType): Promise<ArchiveCatalog> {
   // A refresh also starts day checks in parallel. Don't send the previous

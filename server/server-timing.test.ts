@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RequestTiming, timeDrive } from "./server-timing.js";
+import { countHeaderRange, RequestTiming, timeDrive } from "./server-timing.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -40,12 +40,17 @@ describe("performance headers", () => {
     await Promise.all([first.run(async () => {
       await Promise.resolve();
       timeDrive("preview")!();
+      countHeaderRange(4096, true);
+      countHeaderRange(1024, false);
+      countHeaderRange(4096, true);
     }), other.run(async () => {
       timeDrive("movie")!();
     })]);
     expect(first.header()).toContain("preview;dur=");
     expect(first.header()).not.toContain("movie");
     expect(other.header()).not.toContain("preview");
+    expect(first.header()).toContain('ranges;desc="clocks=2 bytes=9216"');
+    expect(other.header()).not.toContain("ranges");
     expect(other.header()).toContain("movie;dur=");
   });
 });

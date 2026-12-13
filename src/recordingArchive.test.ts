@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchArchiveCatalog, fetchArchiveDay } from "./api";
+import { fetchArchiveCatalog, fetchArchiveDay, fetchArchivePreview } from "./api";
 import { archiveDayKey, RECORDING_TYPES, type ArchiveCatalog, type ArchiveDay, type RecordingType, type SavedArchive } from "./archive";
 import { archiveEvents, catalogKey, RecordingArchive } from "./recordingArchive";
 import { readRecordingCache, writeArchiveCatalog, writeArchiveDay } from "./recordingCache";
 
-vi.mock("./api", () => ({ fetchArchiveCatalog: vi.fn(), fetchArchiveDay: vi.fn() }));
+vi.mock("./api", () => ({ fetchArchiveCatalog: vi.fn(), fetchArchivePreview: vi.fn().mockResolvedValue({ catalogs: [], days: [] }), fetchArchiveDay: vi.fn() }));
 vi.mock("./recordingCache", () => ({ readRecordingCache: vi.fn(), writeArchiveCatalog: vi.fn(), writeArchiveDay: vi.fn() }));
 
 const type = "RecentClips";
@@ -40,6 +40,7 @@ function useSavedArchive() {
 }
 
 beforeEach(() => {
+  vi.mocked(fetchArchivePreview).mockReset().mockResolvedValue({ catalogs: [], days: [] });
   vi.mocked(readRecordingCache).mockReset().mockResolvedValue({ catalogs: [], days: [] });
   vi.mocked(writeArchiveCatalog).mockReset().mockResolvedValue();
   vi.mocked(writeArchiveDay).mockReset().mockResolvedValue();
@@ -48,6 +49,42 @@ beforeEach(() => {
 });
 
 describe("independent archive resources", () => {
+  it("shows a server preview while catalogs load and only saves it after verification", async () => {
+    const preview = day(type, head.date, "Preview");
+    preview.etag = 'W/"archive-1-' + "a".repeat(43) + '"';
+    vi.mocked(fetchArchivePreview).mockResolvedValue({ catalogs: [{ type, dates }], days: [preview] });
+    const catalog = deferred<ArchiveCatalog>();
+    vi.mocked(fetchArchiveCatalog).mockImplementation(async (source) => source === type ? catalog.promise : { type: source, dates: [] });
+    vi.mocked(fetchArchiveDay).mockResolvedValue(preview);
+    const archive = new RecordingArchive();
+    const start = archive.start();
+    await vi.waitFor(() => expect(archiveEvents(archive.getSnapshot())[0]?.city).toBe("Preview"));
+    expect(writeArchiveDay).not.toHaveBeenCalled();
+    expect(fetchArchiveDay).not.toHaveBeenCalled();
+    catalog.resolve({ type, dates });
+    await start;
+    expect(fetchArchiveDay).toHaveBeenCalledWith(head, preview);
+    expect(writeArchiveDay).toHaveBeenCalledExactlyOnceWith(preview);
+    await archive.loadDay(head, true);
+    expect(writeArchiveDay).toHaveBeenCalledTimes(1);
+  });
+
+  it("never lets a late preview replace current data or restore a deleted day", async () => {
+    const preview = deferred<SavedArchive>();
+    const catalog = deferred<ArchiveCatalog>();
+    vi.mocked(fetchArchivePreview).mockReturnValue(preview.promise);
+    vi.mocked(fetchArchiveCatalog).mockImplementation(async (source) => source === type ? { type, dates: [head.date] } : catalog.promise);
+    const archive = new RecordingArchive();
+    const start = archive.start();
+    await vi.waitFor(() => expect(archiveEvents(archive.getSnapshot())[0]?.city).toBe("Live recording"));
+    expect(fetchArchivePreview).toHaveBeenCalledTimes(1);
+    preview.resolve(savedArchive());
+    await preview.promise;
+    expect(archiveEvents(archive.getSnapshot()).map((event) => event.city)).toEqual(["Live recording"]);
+    catalog.reject(new Error("Offline"));
+    await start;
+  });
+
   it("starts live reads during a slow restore without resurrecting removed days or overwriting fresh data", async () => {
     const cache = deferred<SavedArchive>();
     vi.mocked(readRecordingCache).mockReturnValue(cache.promise);
@@ -71,6 +108,7 @@ describe("independent archive resources", () => {
     const start = archive.start();
     await vi.waitFor(() => expect(archive.getSnapshot().restored).toBe(true));
     expect(archiveEvents(archive.getSnapshot()).map((event) => event.city)).toEqual(["Saved head", "Saved history"]);
+    expect(fetchArchivePreview).not.toHaveBeenCalled();
     expect(archive.getSnapshot().pending.has(catalogKey(type))).toBe(true);
     expect(fetchArchiveDay).not.toHaveBeenCalled();
     catalog.resolve({ type, dates });

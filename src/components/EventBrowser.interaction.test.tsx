@@ -7,7 +7,7 @@ import { fetchArchiveCatalog, fetchArchiveDay } from "../api";
 import { readRecordingCache, writeArchiveCatalog, writeArchiveDay } from "../recordingCache";
 import { RECORDING_TYPES, type ArchiveDay, type SavedArchive } from "../archive";
 
-vi.mock("../api", () => ({ fetchArchiveCatalog: vi.fn(), fetchArchiveDay: vi.fn(), fetchEvent: vi.fn(), thumbnailUrl: () => "unused" }));
+vi.mock("../api", () => ({ fetchArchiveCatalog: vi.fn(), fetchArchivePreview: vi.fn().mockResolvedValue({ catalogs: [], days: [] }), fetchArchiveDay: vi.fn(), fetchEvent: vi.fn(), thumbnailUrl: () => "unused" }));
 vi.mock("../recordingCache", () => ({ readRecordingCache: vi.fn(), writeArchiveCatalog: vi.fn(), writeArchiveDay: vi.fn() }));
 
 function day(date: string, city: string): ArchiveDay {

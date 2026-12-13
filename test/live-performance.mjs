@@ -61,7 +61,7 @@ function resources(mediaOnly) {
     const path = new URL(entry.name).pathname;
     const archive = path.match(/^\/api\/archive\/(Saved|Recent|Sentry)Clips(\/|$)/);
     const key = archive ? archive[1] + (archive[2] ? "Day" : "Catalog")
-      : path.endsWith("/thumbnail") ? "Preview"
+      : path === "/api/archive" ? "Startup" : path.endsWith("/thumbnail") ? "Preview"
       : path.endsWith("/stream.m3u8") ? "Manifest" : path.endsWith(".ts") ? "Chunk" : null;
     if (!key || (key === "Manifest" || key === "Chunk") !== mediaOnly) continue;
     if (mediaOnly && entry.startTime < window.bench.click) continue;
@@ -71,6 +71,14 @@ function resources(mediaOnly) {
     };
     // A cached response can replay Server-Timing from an earlier request.
     for (const metric of entry.transferSize ? entry.serverTiming : []) {
+      if (metric.name === "ranges") {
+        const range = /^clocks=(\d+) bytes=(\d+)$/.exec(metric.description);
+        if (range) {
+          values.clocks = Number(range[1]);
+          values.headerBytes = Number(range[2]);
+        }
+        continue;
+      }
       if (!["app", "drive", "resolve", "list-page", "read-text", "header", "movie", "movie-read", "preview"].includes(metric.name)) continue;
       const name = metric.name.replace("-", "");
       values[name] = metric.duration;
@@ -95,6 +103,68 @@ async function summarize(page, prefix, mediaOnly) {
     });
   }
 }
+
+// Distinguish data starvation from an overloaded decoder or repeated
+// synchronization seeks. Record only aggregates across the grid, including
+// time spent out of sync after the first alignment.
+async function measureGrid(gridAt) {
+  const start = performance.now();
+  const angles = [...document.querySelectorAll("video")].filter((v) => v.currentSrc);
+  if (!angles.length) throw new Error();
+  const position = () => Math.min(...angles.map((v) => v.currentTime));
+  const buffer = (video) => {
+    for (let i = 0; i < video.buffered.length; i++) {
+      if (video.buffered.start(i) <= video.currentTime && video.currentTime < video.buffered.end(i)) {
+        return (video.buffered.end(i) - video.currentTime) * 1000;
+      }
+    }
+    return 0;
+  };
+  const frames = (field) => angles.reduce((sum, video) => sum + video.getVideoPlaybackQuality()[field], 0);
+  const initial = position();
+  const initialBuffer = Math.min(...angles.map(buffer));
+  const initialFrames = frames("totalVideoFrames");
+  const initialDropped = frames("droppedVideoFrames");
+  const samples = [], buffers = [];
+  let aligned = 0, waiting = 0, seeking = 0, low = 0, synchronized = 0, seeks = 0, stalls = 0;
+  const listeners = new AbortController();
+  for (const angle of angles) {
+    angle.addEventListener("seeking", () => seeks++, { signal: listeners.signal });
+    angle.addEventListener("waiting", () => stalls++, { signal: listeners.signal });
+  }
+  while (performance.now() - start < 5000) {
+    const elapsed = performance.now() - start;
+    const times = angles.map((v) => v.currentTime);
+    const spread = Math.max(...times) - Math.min(...times);
+    const ahead = Math.min(...angles.map(buffer));
+    buffers.push(ahead);
+    if (ahead < 250) low++;
+    if (angles.some((v) => v.seeking)) seeking++;
+    if (angles.some((v) => v.paused || v.seeking || v.readyState < 3)) waiting++;
+    else if (Math.min(...times) > initial + 1 && spread < 0.15) {
+      aligned ||= elapsed;
+      synchronized++;
+    }
+    if (elapsed > 1000) samples.push(spread * 1000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  listeners.abort();
+  if (!samples.length) throw new Error();
+  const requests = performance.getEntriesByType("resource").filter((entry) =>
+    entry.startTime >= gridAt && new URL(entry.name).pathname.endsWith(".ts"));
+  const median = (items) => items.sort((a, b) => a - b)[Math.floor(items.length / 2)];
+  return {
+    aligned, waiting, driftMedian: median(samples), driftMax: samples.at(-1),
+    failed: document.querySelectorAll(".player-video-error").length,
+    cameras: angles.length, samples: buffers.length, synchronized, seeking, seeks, stalls,
+    initialBuffer, bufferMedian: median(buffers), low, progress: (position() - initial) * 1000,
+    frames: frames("totalVideoFrames") - initialFrames, dropped: frames("droppedVideoFrames") - initialDropped,
+    chunks: requests.length, bytes: requests.reduce((sum, entry) => sum + entry.transferSize, 0),
+    slowest: Math.max(0, ...requests.map((entry) => entry.duration)),
+    failures: requests.filter((entry) => entry.responseStatus >= 400).length,
+  };
+}
+
 async function play(page, prefix, grid) {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const now = () => page.evaluate(() => performance.now());
@@ -130,29 +200,9 @@ async function play(page, prefix, grid) {
     const ready = await now();
     await page.getByLabel("Playback speed").selectOption("2");
     await button("Play").click();
-    const result = await page.evaluate(async () => {
-      const start = performance.now();
-      const angles = [...document.querySelectorAll("video")].filter((v) => v.currentSrc);
-      const initial = Math.min(...angles.map((v) => v.currentTime));
-      const samples = [];
-      let aligned = 0, waiting = 0;
-      while (performance.now() - start < 5000) {
-        const elapsed = performance.now() - start;
-        const times = angles.map((v) => v.currentTime);
-        const spread = Math.max(...times) - Math.min(...times);
-        if (angles.some((v) => v.paused || v.seeking || v.readyState < 3)) waiting++;
-        else if (Math.min(...times) > initial + 1 && spread < 0.15) aligned ||= elapsed;
-        if (elapsed > 1000) samples.push(spread * 1000);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      samples.sort((a, b) => a - b);
-      return {
-        aligned, waiting, driftMedian: samples[Math.floor(samples.length / 2)],
-        driftMax: samples.at(-1), failed: document.querySelectorAll(".player-video-error").length,
-      };
-    });
+    const result = await page.evaluate(measureGrid, gridAt);
     report(stage, { ready: ready - gridAt, ...result });
-    if (!result.aligned || result.failed) failed = true;
+    if (!result.aligned || result.failed || result.failures) failed = true;
     await button("Pause").click();
   }
   stage = prefix + "-return";

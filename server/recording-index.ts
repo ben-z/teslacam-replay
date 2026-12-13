@@ -1,9 +1,10 @@
 import { HTTPException } from "hono/http-exception";
 import type { DashcamEvent, EventType } from "./scan.js";
-import type { DayRead } from "./archive-revision.js";
+import type { DayRead, DaySnapshot } from "./archive-revision.js";
 
 class Recordings extends Map<string, DashcamEvent> {
-  etag?: string;
+  complete?: DaySnapshot;
+  checkedAt = 0;
 }
 const dayKey = (type: string, date: string) => type + "/" + date.slice(0, 10);
 
@@ -22,12 +23,14 @@ export class RecordingIndex {
     if (this.days.size > this.capacity) this.days.delete(this.days.keys().next().value!);
   }
 
-  partition(type: string, id: string): Recordings {
-    const key = dayKey(type, id);
+  /** Only event folders can be read independently of the full day. */
+  remember(event: DashcamEvent): void {
+    if (event.type === "RecentClips") throw new Error("Recent recordings require a complete archive day");
+    const key = dayKey(event.type, event.id);
     const day = this.days.get(key) ?? new Recordings();
-    day.etag = undefined;
+    day.complete = undefined;
+    day.set(event.id, event);
     this.save(key, day);
-    return day;
   }
 
   get(type: string, id: string): DashcamEvent | undefined {
@@ -38,10 +41,16 @@ export class RecordingIndex {
     return event;
   }
 
+  /** A startup preview must be recent, complete and revalidatable. */
+  preview(type: EventType, date: string, since: number): DaySnapshot | undefined {
+    const day = this.days.get(dayKey(type, date));
+    if (day && day.checkedAt >= since && day.complete?.etag) return day.complete;
+  }
+
   remove(type: string, id: string) {
     const day = this.days.get(dayKey(type, id));
     if (!day) return;
-    day.etag = undefined;
+    day.complete = undefined;
     const previous = day.get(id);
     for (const [alias, candidate] of day) {
       if (alias === id || previous?.id === candidate.id) day.delete(alias);
@@ -69,12 +78,15 @@ export class RecordingIndex {
         if (result.events === null) {
           // The browser can have a newer snapshot than this server.
           const indexed = this.days.get(key);
-          if (indexed?.etag === result.etag) this.save(key, indexed);
-          else this.days.delete(key);
+          if (indexed?.complete?.etag === result.etag) {
+            indexed.checkedAt = Date.now();
+            this.save(key, indexed);
+          } else this.days.delete(key);
           return result;
         }
         const day = new Recordings();
-        day.etag = result.etag;
+        day.complete = result;
+        day.checkedAt = Date.now();
         for (const event of result.events) {
           day.set(event.id, event);
           if (type === "RecentClips") {
