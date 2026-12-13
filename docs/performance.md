@@ -343,6 +343,23 @@ header-read counters across all dates. Divide the time totals by
 `outbound` for the mean per exchange. Elapsed wall time is shorter
 because these requests run concurrently.
 
+A failed week stays in the results. The measurement waits for the
+remaining dates, even after one fails. Use elapsed time as a completion
+time only for a successful week. `responses` and `httpErrors` include
+responses discarded by the browser before Resource Timing could record
+them. `transport` counts network failures separately. Chrome also reports
+a cancelled body after some 304 and error responses, which is expected.
+`resourceErrors` counts the visible retry actions for specific sources.
+
+For the first HTTP error, `status` is the API response and
+`upstreamStatus` is the Drive gateway status when known. `issue` is 0
+when unavailable, 1 for Drive metadata, 2 for a range read, 3 for a
+timeout, 4 for a full queue, 5 for a missing camera clock, 6 for a clock
+collision, 7 for a disagreement with the filename, 8 for a duplicate
+camera, 9 for an unsupported layout and 10 for a missing or invalid
+size. The browser shows a fixed description. No paths, identifiers or
+exception messages are included in the measurements.
+
 In the app, the progress line counts distinct dates in the selected range.
 It distinguishes missing dates, checks of previously loaded dates and
 the neighboring folders used to find recordings crossing midnight.

@@ -1,3 +1,4 @@
+import { ArchiveIssue } from "../src/archiveIssue.js";
 import { HTTPException } from "hono/http-exception";
 import {
   CAPTURE_CONFIG,
@@ -180,7 +181,7 @@ export class RecentArchive {
       // preferred source before we have all cameras for the entire day.
       const fronts = files.filter((file) => file.name.endsWith("-front.mp4"));
       for (const file of fronts) {
-        if (times.has(file.name)) throw new Error(`Duplicate recording file: ${file.name}`);
+        if (times.has(file.name)) throw new ArchiveIssue("duplicate", `Duplicate recording file: ${file.name}`);
         times.set(file.name, undefined);
       }
       const read = async (file: DriveEntry) => {
@@ -203,17 +204,17 @@ export class RecentArchive {
   private validateFile(file: DriveEntry, date: string): void {
     const match = file.name.match(CLIP_FILE_PATTERN);
     if (this.drive.isFolder(file) || !match) {
-      throw new Error(`Unsupported RecentClips file: ${date}/${file.name}`);
+      throw new ArchiveIssue("layout", `Unsupported RecentClips file: ${date}/${file.name}`);
     }
     recordingWallTimeMs(match[1]);
     if (match[1].slice(0, 10) !== date) {
-      throw new Error(`RecentClips file is in the wrong date folder: ${date}/${file.name}`);
+      throw new ArchiveIssue("layout", `RecentClips file is in the wrong date folder: ${date}/${file.name}`);
     }
     if (!ALL_CAMERAS.some((camera) => camera === match[2])) {
-      throw new Error(`Unsupported RecentClips camera: ${date}/${file.name}`);
+      throw new ArchiveIssue("layout", `Unsupported RecentClips camera: ${date}/${file.name}`);
     }
     if (!file.size || !/^[1-9]\d*$/.test(file.size)) {
-      throw new Error(`RecentClips recording has no valid video size: ${date}/${file.name}`);
+      throw new ArchiveIssue("empty", `RecentClips recording has no valid video size: ${date}/${file.name}`);
     }
   }
 

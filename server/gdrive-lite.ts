@@ -1,3 +1,4 @@
+import { ArchiveIssue } from "../src/archiveIssue.js";
 import path from "node:path";
 import { LruCache } from "./lru-cache.js";
 import { folderPages, recentPages, RejectedListOrder } from "./folder-pages.js";
@@ -200,7 +201,7 @@ export class GDriveLiteClient {
     return this.pendingPaths.run(url, () => this.metadataRequest("resolve", url, this.metadataTimeoutMs, async (res) => {
       if (!res.ok) {
         if (res.status === 404) throw new DriveNotFoundError(`Drive path not found: ${path}`);
-        throw new Error(`Failed to resolve Drive path ${path}: ${res.status}`);
+        throw new ArchiveIssue("drive", `Failed to resolve Drive path ${path}: ${res.status}`, res.status);
       }
       const data = await res.json() as ResolveResponse;
       return withAbsoluteUrl(data.file, this.baseUrl);
@@ -249,7 +250,7 @@ export class GDriveLiteClient {
     const stream = this.streamSource(source);
     // Short event folders take priority over a week of Recent footage.
     const release = await this.captureReads.acquire({ priority });
-    if (!release) throw new Error("Too many pending camera reads");
+    if (!release) throw new ArchiveIssue("busy", "Too many pending camera reads");
     const endRead = timeDrive("header");
     try {
       const endWait = timeDrive("header-wait");
@@ -261,7 +262,7 @@ export class GDriveLiteClient {
       recordGateway("header", response);
       if (response.status !== 206) {
         await response.body?.cancel();
-        throw new Error(`Cannot read recording header for ${source.name}: expected HTTP 206, received ${response.status}`);
+        throw new ArchiveIssue("header", `Cannot read recording header for ${source.name}: expected HTTP 206, received ${response.status}`, response.status);
       }
       if (response.headers.get("Content-Range") !== `bytes ${start}-${end}/${source.sizeBytes}`) {
         await response.body?.cancel();
@@ -291,6 +292,9 @@ export class GDriveLiteClient {
         throw new Error(`Truncated recording header range for ${source.name}`);
       }
       return Buffer.concat(chunks);
+    } catch (cause) {
+      if (cause instanceof ArchiveIssue || !(cause instanceof Error)) throw cause;
+      throw new ArchiveIssue(cause.name === "TimeoutError" ? "timeout" : "header", cause.message, undefined, { cause });
     } finally {
       endRead?.();
       release();
@@ -449,7 +453,7 @@ export class GDriveLiteClient {
       if (!res.ok) {
         const message = `Failed to list Drive folder ${folder.id || "root"}: ${res.status}`;
         if (opts.orderBy && (res.status === 400 || res.status === 422)) throw new RejectedListOrder(message);
-        throw new Error(message);
+        throw new ArchiveIssue("drive", message, res.status);
       }
       const data = await res.json() as ListResponse;
       if (data.incompleteSearch === true) throw new Error("Drive returned an incomplete folder listing");

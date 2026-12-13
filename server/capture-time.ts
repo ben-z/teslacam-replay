@@ -1,3 +1,4 @@
+import { ArchiveIssue } from "../src/archiveIssue.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -64,10 +65,10 @@ export class CaptureTimeReader {
 
   async read(source: DriveFileSource, options: ReadOptions = {}): Promise<number> {
     if (!source.id || !Number.isSafeInteger(source.sizeBytes) || source.sizeBytes! < 8) {
-      throw new Error(`Cannot read capture time for ${source.name}: missing valid source ID or size`);
+      throw new ArchiveIssue("empty", `Cannot read capture time for ${source.name}: missing valid source ID or size`);
     }
     if (!source.modifiedTime || !Number.isFinite(Date.parse(source.modifiedTime))) {
-      throw new Error(`Cannot read capture time for ${source.name}: missing valid source revision`);
+      throw new ArchiveIssue("movie", `Cannot read capture time for ${source.name}: missing valid source revision`);
     }
     const revision = createHash("sha256").update(sourceIdentity(source)).digest();
     // Deployment previews may only use verified, in-memory clocks. Do not
@@ -86,7 +87,9 @@ export class CaptureTimeReader {
       this.cache.set(revision, time);
       return time;
     }).catch((cause: unknown) => {
-      throw new Error(`Cannot read capture time for ${source.name}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+      const kind = cause instanceof ArchiveIssue ? cause.kind : "movie";
+      const detail = `Cannot read capture time for ${source.name}: ${cause instanceof Error ? cause.message : String(cause)}`;
+      throw new ArchiveIssue(kind, detail, cause instanceof ArchiveIssue ? cause.upstream : undefined, { cause });
     });
   }
 

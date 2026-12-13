@@ -1,6 +1,7 @@
 import { assertArchiveCatalog, assertArchiveDay, isDayETag, type ArchiveCatalog, type ArchiveDay, type ArchiveDayKey, type RecordingType, type SavedArchive } from "./archive";
 import type { DashcamEvent, TelemetryData } from "./types";
 import { GRID_PREVIEW_PATH, HLS_CACHE_VERSION } from "./types";
+import { archiveMessage } from "./archiveIssue";
 import { WorkPool } from "./workPool";
 
 const API_BASE = "/api";
@@ -96,7 +97,11 @@ export async function fetchArchiveDay(
   });
   const etag = res.headers.get("ETag");
   if (res.status === 304 && previous && validator && validator === etag) return previous;
-  if (!res.ok) throw new Error(`Recordings for ${date} could not be loaded (HTTP ${res.status}).`);
+  if (!res.ok) {
+    const message = archiveMessage(res.headers.get("X-Archive-Issue"));
+    void res.body?.cancel().catch(() => {});
+    throw new Error(message ?? `Recordings for ${date} could not be loaded (HTTP ${res.status}).`);
+  }
   const day: unknown = await res.json();
   assertArchiveDay(day);
   if (day.type !== type || day.date !== date) throw new Error(`Expected ${type}/${date} recordings, received ${day.type}/${day.date}.`);

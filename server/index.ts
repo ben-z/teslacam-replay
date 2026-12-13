@@ -1,3 +1,4 @@
+import { ArchiveIssue } from "../src/archiveIssue.js";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
@@ -130,7 +131,7 @@ if (appOrigin !== undefined) {
   app.use("/api/*", cors({
     origin: "*",
     allowHeaders: ["Content-Type", "If-None-Match"],
-    exposeHeaders: ["ETag", "X-Archive-Catalog", "X-Archive-Preview"],
+    exposeHeaders: ["ETag", "X-Archive-Catalog", "X-Archive-Preview", "X-Archive-Issue"],
   }));
 }
 app.use("/api/*", async (c, next) => {
@@ -283,12 +284,20 @@ app.get("/api/archive/:type/:date", async (c) => {
   const preview = !previous && c.req.query("preview") === "1" ? library.previewDay(type, date) : undefined;
   c.header("Cache-Control", preview ? "private, no-store" : "no-cache");
   if (preview) c.header("X-Archive-Preview", "1");
-  const { events, etag } = preview ?? await library.archiveDay(type, date, {
-    token: c.req.query("catalog"), previous, background: c.req.query("batch") === "1",
-  });
-  if (etag) c.header("ETag", etag);
-  if (events === null) return c.body(null, 304);
-  return c.json({ type, date, events: publicEvents(events) });
+  try {
+    const { events, etag } = preview ?? await library.archiveDay(type, date, {
+      token: c.req.query("catalog"), previous, background: c.req.query("batch") === "1",
+    });
+    if (etag) c.header("ETag", etag);
+    if (events === null) return c.body(null, 304);
+    return c.json({ type, date, events: publicEvents(events) });
+  } catch (error) {
+    if (!(error instanceof ArchiveIssue)) throw error;
+    c.header("Cache-Control", "private, no-store");
+    c.header("X-Archive-Issue", error.kind);
+    if (error.upstream) c.header("X-Archive-Upstream", String(error.upstream));
+    return c.json({ error: "Archive day unavailable" }, 500);
+  }
 });
 
 // A cold viewer asks for one event folder while large catalogs are loading.

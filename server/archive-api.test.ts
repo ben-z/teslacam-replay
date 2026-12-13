@@ -1886,6 +1886,32 @@ describe("date-partitioned recording archive", () => {
     expect((await request(`/api/events/RecentClips/${timestamp}`)).status).toBe(404);
   });
 
+  it.each(["conflict", "offset", "empty", "layout", "duplicate", "drive", "header"] as const)(
+    "reports %s with a fixed issue code and no source details", async (kind) => {
+      const date = "2026-10-22";
+      const dir = `RecentClips/${date}`;
+      const filename = `${date}_12-00-00-front.mp4`;
+      provider.add(dir, true);
+      const first = provider.add(`${dir}/${filename}`);
+      const second = provider.add(`${dir}/${date}_12-00-30-front.mp4`);
+      if (kind === "conflict") provider.captureTimes.set(second.id, provider.captureTimes.get(first.id)!);
+      if (kind === "offset") provider.captureTimes.set(second.id, Date.UTC(2026, 9, 20));
+      if (kind === "empty") second.size = "0";
+      if (kind === "layout") second.name = "private.txt";
+      if (kind === "duplicate") second.name = first.name;
+      if (kind === "drive") provider.resolveFailures.set(dir, 503);
+      if (kind === "header") provider.captureTimes.delete(second.id);
+      await start();
+      const response = await request(`/api/archive/RecentClips/${date}`);
+      expect(response.status).toBe(500);
+      expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(response.headers.get("X-Archive-Issue")).toBe(kind);
+      expect(response.headers.get("X-Archive-Upstream")).toBe(kind === "drive" ? "503" : null);
+      expect(await response.json()).toEqual({ error: "Archive day unavailable" });
+      expect(provider.videoReads).toHaveLength(0);
+    }
+  );
+
   it("retains the last indexed day after a failed refresh", async () => {
     const date = "2026-10-22";
     const directory = `RecentClips/${date}`;

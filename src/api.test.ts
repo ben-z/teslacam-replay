@@ -10,6 +10,20 @@ function reply(data: unknown, status: number) {
 }
 
 describe("archive resource API", () => {
+  it.each([
+    ["header", "Drive couldn’t return the requested video data"],
+    ["conflict", "Two recordings have the same capture time"],
+    ["constructor", "HTTP 500"],
+    ["private-source.mp4", "HTTP 500"],
+  ])("uses only known archive issue codes (%s) and releases the body", async (issue, message) => {
+    const cancelled = vi.fn();
+    const body = new ReadableStream({ cancel: cancelled });
+    const response = new Response(body, { status: 500, headers: { "X-Archive-Issue": issue } });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    await expect(fetchArchiveDay(key)).rejects.toThrow(message);
+    expect(cancelled).toHaveBeenCalledOnce();
+  });
+
   it("requests at most one folder and validates its identity and clips", async () => {
     const type = "SavedClips";
     const id = "2026-11-01_12-00-00";
