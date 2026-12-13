@@ -81,8 +81,16 @@ accessible without a password. It also checks the same-origin resource policy
 and rejects API access from another browser origin. For new builds, the workflow
 sets `VERIFY_ARCHIVE=true` to read the three date catalogs over private HTTPS.
 It validates their structure and reverse chronological order and logs elapsed
-time for each source. No days, clips or thumbnails are downloaded by that check.
-Rollbacks skip catalog verification for compatibility with older images.
+time for each source. The runner receives only the catalogs. Rollbacks skip
+catalog verification for compatibility with older images.
+
+When a replacement pod inherits capture times, the catalog check also asks
+it to prepare the newest Saved and Sentry days in the background. The app
+tries once per source, with at most three folders per day and one listing
+page of up to 128 entries per folder. Each eligible folder can read one
+`event.json`. This step never reads thumbnails or camera bytes. A missing
+clock, full page, continuation token or failed request skips the preview.
+It leaves readiness and normal browsing independent of the warmup.
 
 A rolling update keeps the serving pod available while a second pod
 starts, checks the Drive root and passes readiness. Allow enough capacity

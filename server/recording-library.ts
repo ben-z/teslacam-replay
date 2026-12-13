@@ -23,6 +23,8 @@ interface FolderCatalog {
 
 const CATALOG_REUSE_MS = 30_000;
 const PREVIEW_MAX_AGE_MS = 5 * 60_000;
+const PREVIEW_MAX_FOLDERS = 3;
+const PREVIEW_PAGE_SIZE = 128;
 
 type EventFolderType = Exclude<EventType, "RecentClips">;
 
@@ -99,16 +101,39 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
     return pendingDays.run(`${type}/${date}/${known?.token ?? ""}/${validator ?? ""}`,
       () => type === "RecentClips"
         ? recentArchive.snapshot(date, known?.byDay.get(date)?.[0], validator)
-        : eventIndex.readDay(type, date, () => readDay(type, date, known, validator)));
+        : eventIndex.readDay(type, date, () => readDay(type, date, known, { previous: validator })));
   }
 
-  async function readDay(type: EventFolderType, date: string, catalog?: FolderCatalog, previous?: string): Promise<DayRead> {
+  // Reuse the deployment check's catalog and the previous pod's clocks.
+  // The index prevents a late warmup superseding a newer interactive scan.
+  async function preparePreview(type: EventFolderType, catalog: FolderCatalog) {
+    const date = catalog.dates[0];
+    const folders = catalog.byDay.get(date);
+    if (!folders || folders.length > PREVIEW_MAX_FOLDERS || folderCatalogs.get(type) !== catalog) return;
+    try {
+      await eventIndex.readDay(type, date, () => readDay(type, date, catalog, { preview: true }));
+    } catch {
+      // A missing clock, incomplete listing or upstream error is a miss.
+      // The viewer will do its normal live check, including error handling.
+    }
+  }
+
+  async function readDay(type: EventFolderType, date: string, catalog: FolderCatalog | undefined,
+    { previous, preview }: { previous?: string; preview?: boolean }): Promise<DayRead> {
     const folders = (catalog ?? await archiveCatalog(type)).byDay.get(date) ?? [];
     if (folders.length === 0) throw new HTTPException(404, { message: `${type} archive day not found` });
     // On cold loads, continue scanning each folder as soon as its list arrives.
     // A return visit can validate the entire day without reading a single MP4.
     const groups = await mapLimit(folders, scanConcurrency, async (folder) => {
-      const { files } = await drive.listFolder(drive.folderRef(folder));
+      const ref = drive.folderRef(folder);
+      if (preview) {
+        const { files, nextPageToken } = await drive.listFolderPage(ref, { pageSize: PREVIEW_PAGE_SIZE });
+        if (nextPageToken || files.length >= PREVIEW_PAGE_SIZE) throw new Error("Folder exceeds preview budget");
+        // A live scan must never share this cache-only operation.
+        const event = await scanEventFolder(drive, type, folder, files, "cached");
+        return { folder, files, event };
+      }
+      const { files } = await drive.listFolder(ref);
       const event = previous ? null : await scanFolder(type, folder, files);
       return { folder, files, event };
     });
@@ -218,7 +243,7 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
   }
 
   return {
-    preview, archiveCatalog, archiveDay, getEventPage, findEvent, findClipSource, findThumbnail, telemetryCamera,
+    preview, preparePreview, archiveCatalog, archiveDay, getEventPage, findEvent, findClipSource, findThumbnail, telemetryCamera,
     recentListing: (date: string, order: "default" | "recent") => recentArchive.listingRevision(date, order),
   };
 }

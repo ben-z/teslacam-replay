@@ -95,6 +95,12 @@ The server can use a finished first folder's camera references while its
 day is still loading. Publishing a newer day invalidates any older preview
 that could otherwise put a removed recording back in the index.
 The Recent archive always requires a complete day to group recordings.
+The deployment's `?prepare=1` catalog check can prepare a small Saved
+or Sentry day before a viewer arrives. This uses the same complete-day
+index and five-minute age limit. It works only after a successful clock
+handoff. Each source gets one attempt with up to three folder listings
+and three metadata files. Any incomplete listing or clock miss leaves
+the live reader in charge. No MP4 ranges are requested during this step.
 The browser test holds all date lists through playback of the first folder
 and checks that reading its full day reuses the camera clocks.
 

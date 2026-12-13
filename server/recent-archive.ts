@@ -164,7 +164,7 @@ export class RecentArchive {
         const known = clocks.get(identity);
         if (known !== undefined) return known;
       }
-      return this.drive.captureTime(file, true);
+      return this.drive.captureTime(file, "bulk");
     };
 
     const times = new Map<string, number | undefined>();

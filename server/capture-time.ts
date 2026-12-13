@@ -13,7 +13,7 @@ const HEADER_CONFIG = { windowBytes: 4096, tailBytes: 48 * 1024, maximumReadByte
 const MP4_EPOCH_MS = Date.UTC(1904, 0, 1);
 
 type ReadRange = (source: DriveFileSource, start: number, end: number) => Promise<Buffer>;
-type ReadOptions = { readRange?: ReadRange; preferTail?: boolean; bulk?: boolean };
+type ReadOptions = { readRange?: ReadRange; preferTail?: boolean; bulk?: boolean; cachedOnly?: boolean };
 
 // The same camera usually produces similarly sized, trailing movie boxes.
 // Learn where to look, never what time to return. Stop probing when the
@@ -70,6 +70,13 @@ export class CaptureTimeReader {
       throw new Error(`Cannot read capture time for ${source.name}: missing valid source revision`);
     }
     const revision = createHash("sha256").update(sourceIdentity(source)).digest();
+    // Deployment previews may only use verified, in-memory clocks. Do not
+    // join a live range request or publish this miss to other readers.
+    if (options.cachedOnly) {
+      const hit = typeof this.cache === "string" ? undefined : this.cache.get(revision);
+      if (hit === undefined) throw new Error("Capture time unavailable for preview");
+      return hit;
+    }
     const key = revision.toString("hex");
     return this.pending.run(key, async () => {
       if (typeof this.cache === "string") return this.readCached(source, path.join(this.cache, `${key}.json`), options);

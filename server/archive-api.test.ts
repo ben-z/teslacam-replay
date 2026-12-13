@@ -259,6 +259,81 @@ describe("conditional archive days", () => {
     expect(provider.headerReads.length).toBeGreaterThan(0);
     expect(provider.headerReads.every((read) => read.url.pathname.includes(`/${second.id}/`))).toBe(true);
   });
+  it.each(["unchanged", "changed", "another page", "many events", "newer scan"])(
+    "prepares at most one small, complete event day per source from inherited clocks (%s)", async (scenario) => {
+      const peer = "http://teslacam-replay";
+      vi.stubEnv("CLOCK_HANDOFF_ORIGIN", peer);
+      const type = "SavedClips";
+      const folder = type + "/" + id;
+      const catalog = "/api/archive/" + type;
+      const day = catalog + "/" + date;
+      const prepare = catalog + "?prepare=1";
+      provider.add(type, true);
+      provider.add(folder, true);
+      const video = provider.add(`${folder}/${id}-front.mp4`);
+      const json = provider.add(folder + "/event.json");
+      provider.reads.set(json.id, { status: 200, body: "{}" });
+      await start();
+      await request(prepare);
+      expect(provider.listsFor(folder)).toHaveLength(0); // No handoff yet.
+      const original = await request(day);
+      expect(original.status).toBe(200);
+      const snapshot = await request("/api/clock-cache/v1");
+      if (scenario === "changed") video.md5Checksum = "replaced";
+      if (scenario === "another page") provider.add(folder + "/notes.txt");
+      if (scenario === "many events") {
+        for (let i = 1; i <= 3; i++) provider.add(`${type}/${date}_12-0${i}-00`, true);
+      }
+      provider.headerReads.length = provider.requests.length = 0;
+      vi.resetModules();
+      serve.mockClear();
+      vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) =>
+        String(input) === peer + "/api/clock-cache/v1" ? snapshot : provider.fetch(input, init));
+      await start();
+      await request(catalog);
+      expect(provider.listsFor(folder)).toHaveLength(0);
+      if (scenario === "newer scan") {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+          const response = await provider.fetch(input, init);
+          if (new URL(input instanceof Request ? input.url : input).searchParams.get("pageSize") === "128") await held;
+          return response;
+        });
+        await request(prepare);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(provider.listsFor(folder)).toHaveLength(1);
+        video.md5Checksum = "replaced";
+        provider.captureTimes.set(video.id, provider.captureTimes.get(video.id)! + 10_000);
+        const live = await request(day);
+        release();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(live.status).toBe(200);
+        expect(live.headers.get("ETag")).not.toBe(original.headers.get("ETag"));
+        expect((await (await request("/api/archive")).json()).days)
+          .toEqual([{ ...await live.json(), etag: live.headers.get("ETag") }]);
+        return;
+      }
+      for (const url of [prepare, prepare]) {
+        expect(await (await request(url)).json()).toEqual({ type, dates: [date] });
+      }
+      // The mock gateway answers within the current turn. Let the optional
+      // background task settle before checking negative cases.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const preview = await (await request("/api/archive")).json();
+      expect(provider.listsFor(folder)).toHaveLength(scenario === "many events" ? 0 : 1);
+      expect(provider.headerReads).toHaveLength(0);
+      expect(provider.videoReads).toHaveLength(0);
+      if (scenario === "unchanged") {
+        expect(preview.days).toEqual([{ ...await original.json(), etag: original.headers.get("ETag") }]);
+      } else {
+        expect(preview.days).toHaveLength(0);
+      }
+      expect((await request(day)).status).toBe(200);
+      expect(provider.headerReads.length > 0).toBe(scenario === "changed");
+    },
+  );
+
   it("offers only recent, complete days from the existing index with public fields and no upstream work", async () => {
     const type = "SavedClips";
     provider.add(type, true);
