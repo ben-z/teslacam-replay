@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { rm } from "node:fs/promises";
 import { CAPTURE_CONFIG, DriveNotFoundError, GDriveLiteClient } from "./gdrive-lite";
 import { timingMp4, timingRangeResponse } from "./test-mp4";
+import { RequestTiming } from "./server-timing.js";
 
 const { testCache } = vi.hoisted(() => ({ testCache: `/tmp/teslacam-drive-time-test-${process.pid}-${Math.random().toString(16).slice(2)}` }));
 vi.mock("./paths.js", () => ({ CACHE_DIR: testCache }));
@@ -49,7 +50,9 @@ describe("recording capture metadata transport", () => {
     }));
     const drive = new GDriveLiteClient({ baseUrl: "http://drive.test/prefix", username: "user", password: "pass" });
     const source = video();
-    expect(await drive.captureTime(source)).toBe(capturedAt);
+    const timing = new RequestTiming();
+    expect(await timing.run(() => drive.captureTime(source))).toBe(capturedAt);
+    expect(timing.header()).toContain("header-wait;dur=");
     expect(requests.length).toBeGreaterThan(0);
     expect(requests.every(({ url, headers }) => url.origin === "http://drive.test"
       && url.pathname.startsWith("/prefix/file/") && url.searchParams.get("resourceKey") === "private-key"
@@ -61,6 +64,35 @@ describe("recording capture metadata transport", () => {
     const reads = requests.length;
     expect(await drive.captureTime(source)).toBe(capturedAt);
     expect(requests).toHaveLength(reads);
+  });
+
+  it.each([
+    ["ETag", '"v1"', '"v1"'],
+    ["ETag", 'W/"v1"', undefined],
+    ["Last-Modified", "Mon, 02 Nov 2026 05:00:00 GMT", undefined],
+    ["X-Goog-Hash", "crc32c=D8Oc4w==, md5=OWExYzg4N2IwNzVjZDI1Yg==", "OWExYzg4N2IwNzVjZDI1Yg=="],
+  ])("keeps complete interactive trailers only for the same URL and revision (%s %s)", async (key, value, expected) => {
+    const offset = bytes.readUInt32BE(0);
+    const extra = Buffer.alloc(1024 * 1024);
+    const larger = Buffer.concat([bytes.subarray(0, offset + 8), extra, bytes.subarray(offset + 8)]);
+    larger.writeUInt32BE(bytes.readUInt32BE(offset) + extra.length, offset);
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const response = timingRangeResponse(larger, input, init);
+      response.headers.set(key!, value!);
+      return response;
+    }));
+    const drive = new GDriveLiteClient({ baseUrl: "https://drive.test" });
+    const entry = { ...video(), size: String(larger.length), md5Checksum: "original" };
+    expect(await drive.captureTime(entry)).toBe(capturedAt);
+    const file = drive.fileSource(entry);
+    const { trailer } = drive.streamSource(file);
+    expect(trailer?.revision).toBe(expected);
+    if (expected) expect(trailer!.bytes.equals(larger.subarray(-49152))).toBe(true);
+    expect(drive.streamSource({ ...file, md5Checksum: "new" }).trailer).toBeUndefined();
+    expect(drive.streamSource({ ...file, url: file.url + "&other=1" }).trailer).toBeUndefined();
+    const bulk = { ...entry, id: crypto.randomUUID() };
+    await drive.captureTime(bulk, true);
+    expect(drive.streamSource(drive.fileSource(bulk)).trailer).toBeUndefined();
   });
 
   it("bounds header work across recording folders and releases failed reads", async () => {
@@ -273,14 +305,17 @@ describe("safe metadata operation timing", () => {
     } else {
       vi.spyOn(response, "json").mockImplementation(async () => { enteredBody(); return body; });
     }
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    vi.stubGlobal("fetch", vi.fn(async () => { now = 200; return response; }));
     const drive = new GDriveLiteClient({ baseUrl: "http://drive.test", username: "USERNAME_PRIVATE", password: "PASSWORD_PRIVATE" });
-    const result = runMetadata(operation, drive);
+    const timing = new RequestTiming();
+    const result = timing.run(() => runMetadata(operation, drive));
     await entered;
     expect(console.info).not.toHaveBeenCalled();
     now = 350;
     releaseBody(operation === "resolve" ? { file: privateFile } : operation === "list-page" ? { folderId: "FOLDER_PRIVATE", files: [privateFile] } : "BODY_PRIVATE GPS_PRIVATE");
     await result;
+    if (operation === "list-page") expect(timing.header()).toContain("list-wait;dur=100.0;");
+    expect(timing.header()).toContain("drive;dur=250.0,");
     expect(loggedRecords()).toEqual([{
       event: "drive_metadata",
       operation,

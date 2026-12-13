@@ -1,4 +1,5 @@
 export const HLS_CACHE_VERSION = "2";
+export const HLS_CHUNK_NAME = /^chunk_[0-9a-f]{16}_\d{3,}\.ts$/;
 
 export interface EventClip {
   timestamp: string;

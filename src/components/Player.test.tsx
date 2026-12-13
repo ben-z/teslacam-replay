@@ -10,6 +10,7 @@ interface HlsDouble {
   url: string;
   destroyed: boolean;
   video: HTMLVideoElement | null;
+  buffered: () => void;
   complete: (duration: number) => void;
 }
 
@@ -36,6 +37,9 @@ vi.mock("hls.js/light", () => ({
     }
     off(event: string, callback: (event: string, data: unknown) => void) { this.handlers.get(event)?.delete(callback); }
     destroy() { this.destroyed = true; this.handlers.clear(); }
+    buffered() {
+      for (const callback of this.handlers.get("fragBuffered") ?? []) callback("fragBuffered", { frag: { baseurl: this.url } });
+    }
     complete(duration: number) {
       this.latestLevelDetails = { url: this.url, live: false, totalduration: duration };
       for (const callback of this.handlers.get("levelLoaded") ?? []) callback("levelLoaded", { details: this.latestLevelDetails });
@@ -175,6 +179,36 @@ describe("seeking across recording gaps and missing cameras", () => {
 
 
 describe("media clock synchronization", () => {
+  it.each([false, true])("advances on the last active camera's ended event without waiting for a timer (grid=%s)", async (grid) => {
+    vi.useFakeTimers();
+    const event = recording(["2026-10-21_20-00-00", "2026-10-21_20-01-00"], ["front", "back"]);
+    await open(event, 0);
+    if (grid) await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    const playing = instances.filter((hls) => !hls.destroyed);
+    expect(playing).toHaveLength(grid ? 2 : 1);
+    await act(async () => playing[0].buffered());
+    for (const { video } of playing) {
+      Object.defineProperties(video!, {
+        readyState: { configurable: true, value: 4 },
+        duration: { configurable: true, value: 60 },
+      });
+      await act(async () => { video!.dispatchEvent(new Event("canplay")); });
+    }
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!.click());
+    // A stale notification without an ended media element cannot advance.
+    await act(async () => { playing[0].video!.dispatchEvent(new Event("ended")); });
+    expect(position()).toBe(0);
+    for (const { video } of playing) {
+      expect(position()).toBe(0);
+      video!.currentTime = 60;
+      Object.defineProperty(video!, "ended", { configurable: true, value: true });
+      await act(async () => { video!.dispatchEvent(new Event("ended")); });
+    }
+    expect(position()).toBe(60);
+    expect(instances.at(-1)!.url).toContain("/2026-10-21_20-01-00/");
+    expect(container.querySelector('[aria-label="Pause"]')).not.toBeNull();
+  });
+
   it("shows a bounded grid recovery, respects Pause and lets the user retry the selected speed", async () => {
     vi.useFakeTimers();
     runtime.native = true;

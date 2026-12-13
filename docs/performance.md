@@ -94,6 +94,11 @@ network, device, cache ages and recording mix.
    25 ms extra for a burst of new chunks to cover three seconds of playback.
    This reduces stalls at 2× before the next playlist reload. Initial opens
    at zero and already covered positions skip the extra wait.
+   FFmpeg usually needs the beginning and end of the same movie. The
+   server can reuse a trailer read for capture time if the file identity,
+   URL and a strong HTTP validator match. It keeps at most 128 of these
+   interactive trailers in memory. With no validator it overlaps two reads.
+   A bounded rewind buffer covers FFmpeg reopening the start of the file.
 3. Check focus and grid playback with `npm run test:browser`. The player
    follows decoded video time and adjusts small drift gradually. Camera
    errors should stay local to the affected angle. The test also exercises
@@ -105,6 +110,11 @@ network, device, cache ages and recording mix.
    at high speed, Grid can hold for up to 1.5 seconds to refill buffers. It
    reports the temporary 1× rate and retries after eight seconds without
    further pressure. Pause, Focus and speed changes cancel recovery.
+   Near the end of a clip, the browser can prepare the following clip's
+   playlist and first immutable chunk at low priority. It only prepares
+   selected cameras, skips Data Saver and 2G connections and cancels
+   outstanding requests on pause or navigation. A chunk must declare a
+   length of at most 4 MiB before the browser buffers it for reuse.
 4. Monitor writable cache space. At most eight FFmpeg conversions and two
    driving data reads run concurrently. Completed HLS outputs use a
    least-recently-used budget. In-progress files, other encoding profiles
@@ -133,7 +143,9 @@ Server and sidecar caches may already be warm.
 Select **journey** to extend the third visit. It jumps to ten seconds before
 the first file change in Saved and plays through it. The boundary gap is
 the time between two video frame presentations, including one normal frame
-interval. It then checks the position after Refresh, picks an earlier date
+interval. The chunk counters measure requests, total transfer size and
+cache hits for first fragments during this crossing. The test then checks
+the position after Refresh, picks an earlier date
 by keyboard at 390 × 844, opens a recording and reloads its direct link at
 844 × 390. The direct link should make zero archive requests. Stages can
 be skipped if there is no suitable second clip or earlier day. To repeat
@@ -174,6 +186,10 @@ this against a local fixture set `REPLAY_JOURNEY=true` and
   started and the longest completed call. The range counters give the
   number of uncached movie clocks probed and total range bytes requested.
   Compare header calls with those clocks to measure extra round trips.
+  Within `list-page` and `header`, the `list-wait` and `header-wait`
+  intervals end when the proxy supplies HTTP response headers. The list
+  proxy fetches and decodes its upstream page before sending those headers.
+  Time waiting for one request can overlap reading the body of another.
   The timers can overlap. A shared
   request attributes the work to the initiating request. Background work
   after the response and HTTP cache hits require separate interpretation.
