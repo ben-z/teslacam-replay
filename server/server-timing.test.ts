@@ -1,9 +1,35 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { countHeaderRange, RequestTiming, timeDrive } from "./server-timing.js";
+import { countHeaderRange, recordGateway, RequestTiming, timeDrive } from "./server-timing.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("performance headers", () => {
+  it("separates upstream transport sums from elapsed time, local hits and unrelated requests", async () => {
+    const request = new RequestTiming();
+    const reply = (value: string) => new Response(null, { headers: { "X-Replay-Drive-Timing": value } });
+    await request.run(async () => {
+      recordGateway("list", reply("2 1 12500 300000 332000"));
+      recordGateway("list", reply("0 0 0 0 1000"));
+      await Promise.resolve();
+      recordGateway("header", reply("1 0 25 99000 99300"));
+      recordGateway("header", reply("1 0 175 101000 102000"));
+    });
+    recordGateway("list", reply("1 1 30000 100000 140000"));
+    expect(request.header()).toContain('up-list;dur=150.0;desc="responses=2 local=1 calls=2 fresh=1 connect=12.5 first=300.0 total=333.0"');
+    expect(request.header()).toContain('up-header;dur=100.0;desc="responses=2 local=0 calls=2 fresh=0 connect=0.2 first=200.0 total=201.3"');
+  });
+
+  it("drops missing, inconsistent and non-numeric gateway fields", () => {
+    const request = new RequestTiming();
+    request.run(() => {
+      recordGateway("media", new Response(null));
+      for (const value of ["0 0 3 5 9", "2 3 0 10 10", "1 0 10 29 35", "1 0 0 1 2 private", "1 0 0 0 99999999999"]) {
+        recordGateway("media", new Response(null, { headers: { "X-Replay-Drive-Timing": value } }));
+      }
+    });
+    expect(request.header()).not.toContain("up-");
+  });
+
   it("counts overlapping Drive reads once and measures active work at header publication", async () => {
     let now = 0;
     vi.spyOn(performance, "now").mockImplementation(() => now);

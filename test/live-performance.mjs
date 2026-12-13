@@ -81,6 +81,15 @@ function resources(mediaOnly) {
     };
     // A cached response can replay Server-Timing from an earlier request.
     for (const metric of entry.transferSize ? entry.serverTiming : []) {
+      if (["up-list", "up-header", "up-media", "up-metadata"].includes(metric.name)) {
+        const valuesOnly = /^responses=(\d+) local=(\d+) calls=(\d+) fresh=(\d+) connect=([\d.]+) first=([\d.]+) total=([\d.]+)$/.exec(metric.description);
+        if (valuesOnly) {
+          const key = metric.name.replace("-", "");
+          const labels = ["Responses", "Local", "Calls", "Fresh", "Connect", "First", "Total"];
+          labels.forEach((label, i) => { values[key + label] = Number(valuesOnly[i + 1]); });
+        }
+        continue;
+      }
       if (metric.name === "ranges") {
         const range = /^clocks=(\d+) bytes=(\d+)$/.exec(metric.description);
         if (range) {

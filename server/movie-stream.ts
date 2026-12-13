@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
-import { timeDrive } from "./server-timing.js";
+import { recordGateway, timeDrive } from "./server-timing.js";
 
 // Tesla MP4s normally end with a small 'moov' box. FFmpeg opens byte 0,
 // seeks to that box, then reopens near byte 0 for the video. Overlap the
@@ -32,6 +32,7 @@ export async function openMovieStream({ url, headers, sizeBytes: size, observe }
       headers: { ...headers, Range: `bytes=${start}-`, "Accept-Encoding": "identity" },
       redirect: "error", signal: stop.signal,
     }).finally(endOpen);
+    recordGateway("media", response);
     if (response.status !== 206 || !response.body ||
         response.headers.get("Content-Range") !== `bytes ${start}-${size - 1}/${size}` ||
         (response.headers.has("content-length") && Number(response.headers.get("content-length")) !== size - start)) {

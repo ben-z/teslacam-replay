@@ -42,6 +42,28 @@ describe("recording capture metadata transport", () => {
     expect(new Set(request.mock.calls.map(([, init]) => init!.redirect))).toEqual(new Set(["error"]));
   });
 
+  it("attributes gateway transport timings to the matching operation", async () => {
+    const drive = new GDriveLiteClient({ baseUrl: "https://drive.test" });
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const range = new Headers(init?.headers).has("Range");
+      const response = range ? timingRangeResponse(bytes, input, init) : Response.json({ files: [file] });
+      response.headers.set("X-Replay-Drive-Timing", range ? "1 0 0 789100 802000" : "1 1 12340 100500 118300");
+      return response;
+    });
+    const timing = new RequestTiming();
+    await timing.run(async () => {
+      const camera = video();
+      await drive.listFolder({ id: "archive" });
+      await drive.readText({ ...file, name: "event.json" });
+      await (await drive.fetchSource(drive.fileSource(camera))).arrayBuffer();
+      await drive.captureTime(camera);
+    });
+    for (const kind of ["list", "metadata", "media"]) {
+      expect(timing.header()).toContain(`up-${kind};dur=100.5;desc="responses=1 local=0 calls=1 fresh=1`);
+    }
+    expect(timing.header()).toContain("up-header;dur=789.1");
+  });
+
   it("authenticates bounded range reads and reuses the successful source revision", async () => {
     const requests: { url: URL; headers: Headers }[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {

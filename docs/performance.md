@@ -342,11 +342,32 @@ of the preceding Data saver conversions.
   intervals end when the proxy supplies HTTP response headers. The list
   proxy fetches and decodes its upstream page before sending those headers.
   Time waiting for one request can overlap reading the body of another.
-  The timers can overlap. A shared
-  request attributes the work to the initiating request. Background work
+  Shared requests attribute the work to the initiating request. Background work
   after the response and HTTP cache hits require separate interpretation.
+- **Gateway timing** breaks down completed response headers from the
+  instrumented loopback sidecar. The browser receives separate totals
+  for `up-list` (pages), `up-header` (capture times), `up-media` (movie
+  and image reads) and `up-metadata` (path and text lookups). The manual
+  test removes the hyphen from the prefix. An older gateway omits the
+  metrics entirely.
 
-The proxy interval includes its cache, network, Google and response handling.
-It cannot isolate Google's own execution time. Compare a fresh day with a
+| Measurement suffix | Meaning |
+| --- | --- |
+| `Responses` | Gateway responses observed before the app sent headers |
+| `Local` | Responses requiring no outbound HTTP connection, including cache hits |
+| `Calls` | Outbound exchanges, including redirects or token refresh |
+| `Fresh` | Exchanges on a new connection |
+| `Connect` | Total milliseconds obtaining connections, including pool waits and handshakes |
+| `First` | Total milliseconds from connection acquisition to the first upstream response byte |
+| `Total` | Total milliseconds in the gateway up to response headers, including all of the above |
+
+The gateway values sum concurrent exchanges. Divide `First` by `Calls` for
+the mean upstream wait shown as the metric duration in browser tools.
+Use the app's union timers for elapsed time. On sequential pages,
+`Total - Connect - First` includes downloading and decoding the page,
+cache lookups and other gateway work. For streamed media these metrics
+stop before the body finishes. `First` includes network latency and Google
+processing. It cannot isolate Google's own execution time.
+Compare a fresh day with a
 validated one and compare player shell, manifest, first chunk and first
 presented frame before changing concurrency or encoding settings.
