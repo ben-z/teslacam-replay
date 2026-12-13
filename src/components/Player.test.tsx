@@ -175,6 +175,50 @@ describe("seeking across recording gaps and missing cameras", () => {
 
 
 describe("media clock synchronization", () => {
+  it("holds a single rate correction through a small drift and seeks only for a large gap", async () => {
+    vi.useFakeTimers();
+    runtime.native = true;
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
+    await open(recording(["2026-10-21_20-00-00"], ["front", "back"]), 0);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    const [front, rear] = container.querySelectorAll("video");
+    for (const video of [front, rear]) {
+      Object.defineProperties(video, {
+        readyState: { configurable: true, value: 4 },
+        paused: { configurable: true, value: false },
+        currentSrc: { configurable: true, get: () => video.src },
+      });
+      await act(async () => { video.dispatchEvent(new Event("canplay")); });
+    }
+    const speed = container.querySelector<HTMLSelectElement>('[aria-label="Playback speed"]')!;
+    await act(async () => { speed.value = "2"; speed.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!.click());
+    const rates = vi.spyOn(rear, "playbackRate", "set");
+    function tick(leader: number, follower: number) {
+      front.currentTime = leader;
+      rear.currentTime = follower;
+      act(() => vi.advanceTimersByTime(200));
+      expect(front.playbackRate).toBe(2);
+      expect(front.currentTime).toBe(leader);
+    }
+    tick(17, 16.71);
+    expect(rear.playbackRate).toBeCloseTo(2.3);
+    expect(rear.currentTime).toBe(16.71);
+    tick(17.4, 17.22);
+    tick(17.8, 17.75);
+    expect(rates).toHaveBeenCalledTimes(1);
+    tick(18.2, 18.24);
+    tick(18.6, 18.55);
+    expect(rear.playbackRate).toBe(2);
+    expect(rates).toHaveBeenCalledTimes(2);
+    tick(19, 19.22);
+    expect(rear.playbackRate).toBeCloseTo(1.7);
+    expect(rear.currentTime).toBe(19.22);
+    tick(19.4, 18.6);
+    expect(rear.currentTime).toBe(19.4);
+    expect(rear.playbackRate).toBe(2);
+  });
+
   it("uses the media position through delayed ticks, stalls and a pause between ticks", async () => {
     vi.useFakeTimers();
     runtime.native = true;

@@ -56,6 +56,17 @@ class ErrorBoundary extends Component<
 
 // Parse hash: "#/event/SavedClips/2025-..." -> { type, id }
 type RecordingRoute = { type: RecordingType; id: string };
+
+// A fresh Drive listing can join Recent fragments into an earlier recording.
+// Anchor calendar selections and refreshes to the actual capture time.
+function recordingPosition(event: DashcamEvent, elapsedSec: number) {
+  return {
+    type: event.type,
+    id: event.id,
+    captureTimeMs: event.clips[0].captureTimeMs + elapsedSec * 1000,
+  };
+}
+
 function parseHash(): RecordingRoute | null {
   const m = location.hash.match(/^#\/event\/(SavedClips|SentryClips|RecentClips)\/(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})$/);
   return m ? { type: m[1] as RecordingType, id: m[2] } : null;
@@ -72,7 +83,7 @@ export function App() {
   );
   const [selectedEvent, setSelectedEvent] = useState<DashcamEvent | null>(null);
   const [initialTime, setInitialTime] = useState(0);
-  const pendingStartTime = useRef<{ type: string; id: string; captureTimeMs: number } | null>(null);
+  const pendingStartTime = useRef<ReturnType<typeof recordingPosition> | null>(null);
   // The filtered list of events the user was browsing when they selected an event
   const [browseList, setBrowseList] = useState<DashcamEvent[]>([]);
   const pushedHashRef = useRef(false);
@@ -160,11 +171,7 @@ export function App() {
   }, [recordings]);
 
   const handleSelectEvent = useCallback((event: DashcamEvent, filteredList?: DashcamEvent[], startTime?: number) => {
-    pendingStartTime.current = startTime === undefined ? null : {
-      type: event.type,
-      id: event.id,
-      captureTimeMs: event.clips[0].captureTimeMs + startTime * 1000,
-    };
+    pendingStartTime.current = startTime === undefined ? null : recordingPosition(event, startTime);
     if (view === "browse" && document.activeElement instanceof HTMLElement) {
       browseFocusRef.current = document.activeElement;
     }
@@ -252,7 +259,10 @@ export function App() {
                 event={selectedEvent}
                 initialTime={initialTime}
                 onBack={handleBack}
-                onRefresh={() => { void loadRoute(selectedEvent, true); }}
+                onRefresh={(position) => {
+                  pendingStartTime.current = recordingPosition(selectedEvent, position);
+                  void loadRoute(selectedEvent, true);
+                }}
                 onNavigate={handleNavigate}
                 hasPrev={selectedIdx > 0}
                 hasNext={selectedIdx >= 0 && selectedIdx < navList.length - 1}

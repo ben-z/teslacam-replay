@@ -13,6 +13,8 @@ import { HLS_CACHE_VERSION } from "../src/types.js";
 const execFileAsync = promisify(execFile);
 const HLS_CONFIG = {
   segmentDurationSeconds: 1,
+  seekBufferSeconds: 3,
+  seekBufferWaitMs: 25,
   processTimeoutMs: 120_000,
   encoderDetectionTimeoutMs: 5_000,
 };
@@ -88,19 +90,19 @@ export interface HlsSource {
 // Share progress across ordinary playback, prefetch, and independent seeks.
 class HlsJob {
   private published = 0;
-  private waiting = new Map<number, { ready: Promise<boolean>; resolve: (ok: boolean) => void }>();
+  private waiting = new Map<number, { ready: Promise<boolean>; resolve: (ok: boolean) => void; timer?: NodeJS.Timeout }>();
   private failed = false;
 
   constructor(readonly sourceHash: string) {}
 
   waitFor(position: number): Promise<boolean> {
     if (this.failed) return Promise.resolve(false);
-    if (this.published > position) return Promise.resolve(true);
     // Round up to share promises between nearby requests. Positions well
     // beyond a minute clip (e.g. a recording gap) need its final duration.
     const target = position > 600 ? Number.MAX_VALUE : Math.ceil(position);
     let entry = this.waiting.get(target);
     if (!entry) {
+      if (this.published > position) return Promise.resolve(true);
       let resolve!: (ok: boolean) => void;
       const ready = new Promise<boolean>((done) => { resolve = done; });
       entry = { ready, resolve };
@@ -114,6 +116,18 @@ class HlsJob {
     this.published = seconds;
     for (const [target, entry] of this.waiting) {
       if (target >= seconds) continue;
+      // A cold seek landing on the last published chunk can run out of
+      // frames at 2x before the browser polls the EVENT playlist again.
+      // Include the next two seconds if FFmpeg is writing a burst of chunks.
+      // Limit the extra wait on slow sources and skip it on ordinary opens.
+      if (target > 0 && seconds < target + HLS_CONFIG.seekBufferSeconds) {
+        entry.timer ??= setTimeout(() => {
+          entry.resolve(true);
+          this.waiting.delete(target);
+        }, HLS_CONFIG.seekBufferWaitMs);
+        continue;
+      }
+      clearTimeout(entry.timer);
       entry.resolve(true);
       this.waiting.delete(target);
     }
@@ -121,7 +135,10 @@ class HlsJob {
 
   fail() {
     this.failed = true;
-    for (const entry of this.waiting.values()) entry.resolve(false);
+    for (const entry of this.waiting.values()) {
+      clearTimeout(entry.timer);
+      entry.resolve(false);
+    }
     this.waiting.clear();
   }
 }
@@ -315,7 +332,7 @@ async function runSegmentation(
   }
 }
 
-/** Wait only until the requested recording position is playable or the source ends. */
+/** Wait for coverage of the requested position or the end of the source. */
 export function ensureHlsSegments(
   source: HlsSource,
   type: string,

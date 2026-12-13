@@ -256,6 +256,26 @@ describe("HLS conversion integrity", () => {
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
+  it("shares a short buffer window for a cold seek without delaying the first frame", async () => {
+    const seek = hls.ensureHlsSegments(source, ...stream, 3);
+    const ready = vi.fn();
+    void seek.then(ready);
+    const child = await started(0);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await child.writeManifest(false);
+      expect(await hls.ensureHlsSegments(source, ...stream)).toBe(true);
+      expect(hls.ensureHlsSegments(source, ...stream, 3)).toBe(seek);
+      await vi.advanceTimersByTimeAsync(24);
+      expect(ready).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ready).toHaveBeenCalledWith(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    await completed(child);
+  });
+
   it("unblocks a pending seek when conversion fails partway through", async () => {
     const seek = hls.ensureHlsSegments(source, ...stream, 30);
     const child = await started(0);

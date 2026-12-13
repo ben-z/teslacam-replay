@@ -8,6 +8,7 @@ Web app for browsing and replaying Tesla dashcam footage with synchronized multi
 - **Browse the timeline.** Choose a week ending on any archive date. Expand a day for a keyboard-accessible list, or click the coverage bar to start at a specific time. **Earlier 7 days** extends the range.
 - **Watch up to six cameras.** Each recording opens in Focus. Switch cameras or select Grid to compare angles at the same playback position and speed. FFmpeg prepares HLS segments on demand.
 - **Go to an exact time.** Choose a window or the whole recording, drag the seek bar or use **Jump to time**. Times follow the car’s clock. If a local time repeats, choose the occurrence by UTC offset.
+- **Refresh a recording.** The player rechecks Drive and pauses at your current moment, even if earlier clips have been added to a Recent recording.
 - **Inspect driving data.** Press `T` to show speed, GPS and other information when the clip contains H.264 SEI metadata.
 - **Use the keyboard.** Press `?` for help, Space to play or pause, the arrow keys to seek, Shift with an arrow to change clips, `F` to switch layouts, `1`–`6` to select an angle, and `[` or `]` to change recordings. Browser history and recording links work across views.
 
@@ -160,6 +161,15 @@ that plays H.264. Set `CHROME_PATH` if the executable is outside the standard
 Linux paths. These checks use a temporary cache and generated footage on
 loopback. They require no production credentials. See the
 [performance notes](docs/performance.md) for workloads and interpretation.
+
+To run the same playback and accessibility checks in Firefox and WebKit,
+install the Playwright builds and their media dependencies on a test machine.
+
+```bash
+npx playwright-core install --with-deps firefox webkit
+REPLAY_BROWSER=firefox npm run test:browser
+REPLAY_BROWSER=webkit npm run test:browser
+```
 
 ## Related
 

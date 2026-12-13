@@ -385,7 +385,6 @@
   .player-video-buffering { padding: 6px; gap: 5px; font-size: 12px; }
   .player-cam-label, .player-video-ended { font-size: 11px; top: 6px; left: 6px; padding: 3px 6px; }
   .player-video-ended { inset: auto 6px 6px auto; }
-  .player-camera-select { max-width: 105px; }
   .player-controls .player-trigger-btn { font-size: 12px; padding-inline: 8px; }
   .player-speed-group, .player-segment-group { gap: 6px; }
   .player-speed-group span { display: block; }
@@ -409,7 +408,7 @@
   .player-layout-btn svg { display: none; }
   .player-header { column-gap: 3px; }
   .player-header .player-layout-btn { padding-inline: 7px; }
-  .player-camera-select { max-width: 90px; }
+  .player-camera-select { padding-inline: 3px; font-size: 12px; }
   .player-controls { gap: 4px; }
   .player-controls .player-time { font-size: 12px; }
   .player-wall-clock { font-size: 10px; }
