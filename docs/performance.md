@@ -333,6 +333,14 @@ Compare the longest wait before sending a day request (`beforeRequestMax`)
 with `beforeRequest` on the playlist. These include connection setup.
 `multiplexed` reports whether Chrome used HTTP/2 or HTTP/3.
 
+When a date range needs more requests than a single day, the client
+marks those scans low priority, including follow-up validation of previews.
+Browsers negotiating HTTP/1.x for the page use up to five outstanding bulk
+requests through response headers, leaving a connection for the playlist
+and first segment in a six-connection browser. Individual date and player
+requests bypass this queue. HTTP/2, HTTP/3 and unknown transports keep
+their native concurrency.
+
 Select **journey** to extend the third visit. It jumps to ten seconds before
 the first file change in Saved and plays through it. The boundary gap is
 the time between two video frame presentations, including one normal frame

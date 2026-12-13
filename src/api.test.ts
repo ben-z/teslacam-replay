@@ -52,6 +52,33 @@ describe("archive resource API", () => {
     expect(fetch).toHaveBeenLastCalledWith("/api/archive/RecentClips/2026-11-01", { cache: "no-store" });
   });
 
+  it.each([["http/1.1", 5], ["h2", 8], ["h3", 8], ["", 8]] as const)(
+    "leaves room for a foreground request during a bulk scan over %s", async (nextHopProtocol, count) => {
+      vi.stubGlobal("performance", { getEntriesByType: () => [{ nextHopProtocol }] });
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => { finish = resolve; });
+      const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+        if (init.priority === "low") await gate;
+        return Response.json({ ...key, events: [] });
+      });
+      vi.stubGlobal("fetch", fetch);
+      const batch = Array.from({ length: 8 }, () => fetchArchiveDay(key, { priority: "low" }));
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(count));
+      await expect(fetchArchiveDay(key)).resolves.toMatchObject(key);
+      expect(fetch).toHaveBeenCalledTimes(count + 1);
+      finish();
+      await Promise.all(batch);
+      expect(fetch).toHaveBeenCalledTimes(9);
+    },
+  );
+
+  it("releases every queued slot on network errors", async () => {
+    vi.stubGlobal("performance", { getEntriesByType: () => [{ nextHopProtocol: "http/1.1" }] });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    const result = await Promise.allSettled(Array.from({ length: 10 }, () => fetchArchiveDay(key, { priority: "low" })));
+    expect(result.every((entry) => entry.status === "rejected" && entry.reason.message === "offline")).toBe(true);
+  });
+
   it("reuses only a matching, validated day on a 304 response", async () => {
     const tag = 'W/"archive-1-' + "a".repeat(43) + '"';
     const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ...key, events: [] }, { headers: { ETag: tag } }));
@@ -59,16 +86,16 @@ describe("archive resource API", () => {
     const saved = await fetchArchiveDay(key);
     expect(saved.etag).toBe(tag);
     fetch.mockResolvedValue(new Response(null, { status: 304, headers: { ETag: tag } }));
-    expect(await fetchArchiveDay(key, saved)).toBe(saved);
+    expect(await fetchArchiveDay(key, { previous: saved })).toBe(saved);
     expect(fetch).toHaveBeenLastCalledWith("/api/archive/RecentClips/2026-11-01", {
       cache: "no-store", headers: { "If-None-Match": tag },
     });
-    await expect(fetchArchiveDay(key, { ...saved, date: "2026-11-02" })).rejects.toThrow("HTTP 304");
+    await expect(fetchArchiveDay(key, { previous: { ...saved, date: "2026-11-02" } })).rejects.toThrow("HTTP 304");
     expect(fetch.mock.calls.at(-1)![1]).toEqual({ cache: "no-store" });
-    await expect(fetchArchiveDay(key, { ...saved, etag: "corrupt" })).rejects.toThrow("HTTP 304");
+    await expect(fetchArchiveDay(key, { previous: { ...saved, etag: "corrupt" } })).rejects.toThrow("HTTP 304");
     expect(fetch.mock.calls.at(-1)![1]).toEqual({ cache: "no-store" });
     fetch.mockResolvedValue(new Response(null, { status: 304, headers: { ETag: tag.replace("1-", "2-") } }));
-    await expect(fetchArchiveDay(key, saved)).rejects.toThrow("HTTP 304");
+    await expect(fetchArchiveDay(key, { previous: saved })).rejects.toThrow("HTTP 304");
   });
 
   it("immediately checks a requested preview against Drive and keeps its identity on a match", async () => {
@@ -80,12 +107,12 @@ describe("archive resource API", () => {
     vi.stubGlobal("fetch", fetch);
     await fetchArchiveCatalog(key.type);
     const show = vi.fn((_day: unknown) => { expect(fetch).toHaveBeenCalledTimes(2); });
-    const day = await fetchArchiveDay(key, undefined, show);
+    const day = await fetchArchiveDay(key, { showPreview: show, priority: "low" });
     expect(show).toHaveBeenCalledOnce();
     expect(show.mock.calls[0][0]).toBe(day);
     expect(fetch.mock.calls.slice(1)).toEqual([
-      ["/api/archive/RecentClips/2026-11-01?catalog=latest&preview=1", { cache: "no-store" }],
-      ["/api/archive/RecentClips/2026-11-01?catalog=latest", { cache: "no-store", headers: { "If-None-Match": tag } }],
+      ["/api/archive/RecentClips/2026-11-01?catalog=latest&preview=1", { cache: "no-store", priority: "low" }],
+      ["/api/archive/RecentClips/2026-11-01?catalog=latest", { cache: "no-store", priority: "low", headers: { "If-None-Match": tag } }],
     ]);
     fetch.mockResolvedValueOnce(Response.json({ type: key.type, dates: [key.date] }));
     await fetchArchiveCatalog(key.type);
@@ -94,7 +121,7 @@ describe("archive resource API", () => {
   it("accepts a live day in one request on a preview miss", async () => {
     const fetch = reply({ ...key, events: [] }, 200);
     const show = vi.fn();
-    expect(await fetchArchiveDay(key, undefined, show)).toEqual({ ...key, events: [] });
+    expect(await fetchArchiveDay(key, { showPreview: show })).toEqual({ ...key, events: [] });
     expect(show).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledWith("/api/archive/RecentClips/2026-11-01?preview=1", { cache: "no-store" });
@@ -109,9 +136,9 @@ describe("archive resource API", () => {
     vi.stubGlobal("fetch", fetch);
     const show = vi.fn();
     await expect(fetchArchiveDay(key)).rejects.toThrow("Invalid archive preview");
-    await expect(fetchArchiveDay(key, undefined, show)).rejects.toThrow("Invalid archive preview");
+    await expect(fetchArchiveDay(key, { showPreview: show })).rejects.toThrow("Invalid archive preview");
     expect(show).not.toHaveBeenCalled();
-    await expect(fetchArchiveDay(key, undefined, show)).rejects.toThrow("Invalid archive preview");
+    await expect(fetchArchiveDay(key, { showPreview: show })).rejects.toThrow("Invalid archive preview");
     expect(show).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledTimes(4);
   });

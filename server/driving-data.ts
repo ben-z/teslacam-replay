@@ -8,7 +8,7 @@ import { extractTelemetryFromBuffer, type TelemetryData, type TelemetryPackets }
 import { hasSourceRevision } from "./source-identity.js";
 import { timeDrive } from "./server-timing.js";
 import { readVideo, MAX_TELEMETRY_BYTES } from "./video-read.js";
-import { WorkPool } from "./work-pool.js";
+import { WorkPool } from "../src/workPool.js";
 
 type Result = (TelemetryData & { hasSei: true }) | { hasSei: false };
 type Entry = { packets: TelemetryPackets } | Result;

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { fetchEvent } from "./api";
 import { canPrefetch } from "./connection";
 import { archiveEvents, RecordingArchive } from "./recordingArchive";
-import { archiveDayKey, type ArchiveDay, type ArchiveDayKey } from "./archive";
+import { archiveDayKey, type ArchiveDay } from "./archive";
 import { captureAt, createPositionSaver, currentEntry, parseHash, writeEntry, type RecordingRoute } from "./recordingRoute";
 import { EventBrowser } from "./components/EventBrowser";
 import type { DashcamEvent, ViewMode } from "./types";
@@ -166,10 +166,6 @@ export function App({ library }: { library?: RecordingArchive }) {
     };
   }, [loadRoute]);
 
-  const handleLoadDays = useCallback((days: ArchiveDayKey[], refresh: boolean) => {
-    for (const day of days) void recordings.loadDay(day, refresh);
-  }, [recordings]);
-
   const handleSelectEvent = useCallback((event: DashcamEvent, filteredList?: DashcamEvent[], startTime?: number) => {
     if (view === "browse" && document.activeElement instanceof HTMLElement) {
       browseFocusRef.current = document.activeElement;
@@ -239,7 +235,7 @@ export function App({ library }: { library?: RecordingArchive }) {
             onPreparePlayer={preloadPlayer}
             onRefresh={recordings.refresh}
             onLoadCatalog={recordings.loadCatalog}
-            onLoadDays={handleLoadDays}
+            onLoadDays={recordings.loadDays}
           />
         </div>
         {view === "player" && (opened ? (

@@ -217,7 +217,14 @@ export class RecordingArchive {
     this.persist(writeArchiveCatalog(catalog));
   });
 
-  loadDay = (key: ArchiveDayKey, refresh: boolean): Promise<void> => {
+  loadDays = (days: ArchiveDayKey[], refresh: boolean) => {
+    // A single date can have one request per source. Larger ranges can
+    // fill the browser's entire connection pool ahead of a playlist.
+    const priority = days.length > RECORDING_TYPES.length ? "low" : undefined;
+    return Promise.all(days.map((day) => this.loadDay(day, refresh, priority)));
+  };
+
+  loadDay = (key: ArchiveDayKey, refresh: boolean, priority?: RequestPriority): Promise<void> => {
     const id = archiveDayKey(key);
     if (!this.state.catalogs[key.type]?.dates.includes(key.date)) return Promise.resolve();
     if (!refresh && this.state.days[id]) return Promise.resolve();
@@ -229,9 +236,11 @@ export class RecordingArchive {
         this.previews.add(day);
         this.mergeSaved({ catalogs: [], days: [day] });
       };
-      const day = !existing && !refresh
-        ? await fetchArchiveDay(key, undefined, showPreview)
-        : existing?.etag ? await fetchArchiveDay(key, existing) : await fetchArchiveDay(key);
+      const day = await fetchArchiveDay(key, {
+        previous: existing?.etag ? existing : undefined,
+        showPreview: !existing && !refresh ? showPreview : undefined,
+        priority,
+      });
       // A catalog refresh can remove this day while its scan is running.
       if (!this.state.catalogs[key.type]?.dates.includes(key.date)) return;
       const details = this.state.details.filter((event) => event.type !== key.type || event.id.slice(0, 10) !== key.date
@@ -254,7 +263,7 @@ export class RecordingArchive {
   refresh = async (days: ArchiveDayKey[]): Promise<void> => {
     await Promise.all([
       ...RECORDING_TYPES.map((type) => this.loadCatalog(type)),
-      ...days.map((day) => this.loadDay(day, true)),
+      this.loadDays(days, true),
     ]);
   };
 }
