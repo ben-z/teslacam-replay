@@ -30,13 +30,13 @@ const PREVIEW_PAGE_SIZE = 128;
 type EventFolderType = Exclude<EventType, "RecentClips">;
 
 /** All archive readers for one Drive share one private source index. */
-export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency: number) {
+export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency: number, mediaProfile = "") {
   const eventIndex = new RecordingIndex();
   const pendingEventScans = new InFlight<DashcamEvent | null>();
   const pendingCatalogs = new InFlight<FolderCatalog>();
   const pendingDays = new InFlight<DayRead>();
 
-  const recentArchive = new RecentArchive(drive, eventIndex);
+  const recentArchive = new RecentArchive(drive, eventIndex, mediaProfile);
 
   // Retain only the latest listing per source. A browser can explicitly reuse
   // it for the following day reads within Drive-lite's default listing TTL.
@@ -146,7 +146,7 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
       const event = previous ? null : await scanFolder(type, folder, files);
       return { folder, files, event };
     });
-    const etag = archiveRevision(type, date, groups);
+    const etag = archiveRevision(type, date, groups, mediaProfile);
     if (etag && previous === etag) return { events: null, etag, listings: groups };
     const scanned = previous
       ? await mapLimit(groups, scanConcurrency, ({ folder, files }) => scanFolder(type, folder, files))

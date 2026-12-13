@@ -17,7 +17,7 @@ import { getEventThumbnail, type DashcamEvent, type EventType } from "./scan.js"
 import { createRecordingLibrary, EVENT_FOLDER_PATTERN } from "./recording-library.js";
 import { DrivingData } from "./driving-data.js";
 import { CLOCK_LIMIT_HEADER, CLOCK_PATH, ClockHandoff } from "./clock-handoff.js";
-import { ensureHlsSegments, hlsManifestPath, hlsCacheDir, touchHlsCache } from "./hls.js";
+import { ensureHlsSegments, hlsManifestPath, hlsCacheDir, hlsProfile, openingChunk, touchHlsCache } from "./hls.js";
 import { createGDriveLiteFromEnv, type DriveThumbnailSource } from "./gdrive-lite.js";
 import { basicAuthConfigFromEnv, isBasicAuthAuthorized } from "./basic-auth.js";
 import { GridPreviews } from "./grid-preview.js";
@@ -136,7 +136,10 @@ if (appOrigin !== undefined) {
 }
 app.use("/api/*", async (c, next) => {
   const path = c.req.path;
-  if (path !== "/api/archive" && !path.startsWith("/api/archive/") && !path.startsWith("/api/events/") &&
+  // A direct opening fragment can own segmentation before the manifest.
+  // Grid previews provide their own queue and encoder timings.
+  const opening = path.endsWith("_000.ts") && !path.includes(`/${GRID_PREVIEW_PATH}/`);
+  if (!opening && path !== "/api/archive" && !path.startsWith("/api/archive/") && !path.startsWith("/api/events/") &&
       !path.endsWith("/stream.m3u8") && !path.endsWith("/telemetry")) {
     return next();
   }
@@ -157,7 +160,7 @@ const EVENT_FOLDER_ORDER_BY = process.env.GDRIVE_EVENT_ORDER_BY ?? "name desc";
 if (EVENT_FOLDER_ORDER_BY !== "name desc") {
   throw new Error("GDRIVE_EVENT_ORDER_BY must be 'name desc' for chronological archive paging");
 }
-const library = createRecordingLibrary(drive, EVENT_PAGE_SCAN_CONCURRENCY);
+const library = createRecordingLibrary(drive, EVENT_PAGE_SCAN_CONCURRENCY, hlsProfile);
 
 function positiveInt(raw: string | undefined, fallback: number): number {
   const parsed = Number(raw);
@@ -192,6 +195,10 @@ function publicEvent(event: DashcamEvent): PublicDashcamEvent {
     })),
   };
   view.revision = recordingRevision(event, view);
+  // The hint is optional and depends on the current encoder. Only the
+  // playlist determines which fragment the player actually presents.
+  const front = event.clips[0]?.sourceByCamera?.front;
+  if (front && view.revision) view.openingChunk = openingChunk(drive.streamSource(front).identity);
   return view;
 }
 

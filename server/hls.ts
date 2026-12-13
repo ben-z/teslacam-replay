@@ -343,6 +343,21 @@ async function runSegmentation(
   }
 }
 
+function sourceHashFor(identity: string) {
+  // Chunk URLs are immutable across builds. Keep existing stream-copy
+  // URLs when re-encoding is disabled.
+  const variant = [HLS_CACHE_VERSION, HLS_ENCODING_LABEL, hlsEncoder, HLS_CONFIG.segmentDurationSeconds, identity];
+  if (hlsEncoder) variant.push(...codecArgs());
+  return createHash("sha256").update(JSON.stringify(variant)).digest("hex").slice(0, 16);
+}
+
+// Bind conditional day responses to the same profile as their hints.
+export const hlsProfile = sourceHashFor("");
+
+export function openingChunk(identity: string) {
+  return `chunk_${sourceHashFor(identity)}_000.ts`;
+}
+
 /** Wait for a position or immutable fragment, or the end of the source. */
 export function ensureHlsSegments(
   source: HlsSource,
@@ -353,13 +368,7 @@ export function ensureHlsSegments(
   target: Target = 0,
 ): Promise<boolean> {
   const cacheKey = `${type}/${eventId}/${segment}/${camera}`;
-  // Chunk URLs are immutable. A different encoder, bitrate, scale or
-  // segmentation policy must never reuse cached bytes from a previous build.
-  const variant = [HLS_CACHE_VERSION, HLS_ENCODING_LABEL, hlsEncoder, HLS_CONFIG.segmentDurationSeconds, source.identity];
-  // A changed encoder profile needs new immutable chunk URLs. Preserve
-  // existing stream-copy URLs when re-encoding is disabled.
-  if (hlsEncoder) variant.push(...codecArgs());
-  const sourceHash = createHash("sha256").update(JSON.stringify(variant)).digest("hex").slice(0, 16);
+  const sourceHash = sourceHashFor(source.identity);
   // A stale URL must never regenerate new bytes under an old revision.
   if (typeof target === "string" && (!HLS_CHUNK_NAME.test(target) || !target.startsWith(`chunk_${sourceHash}_`))) {
     return Promise.resolve(false);

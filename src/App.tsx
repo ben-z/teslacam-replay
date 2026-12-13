@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore, Component } from "react";
 import type { ReactNode } from "react";
 import { canPrefetch } from "./connection";
+import { prepareOpeningChunk } from "./openingChunk";
 import { archiveEvents, RecordingArchive } from "./recordingArchive";
 import { archiveDayKey, type ArchiveDay } from "./archive";
 import { captureAt, createPositionSaver, currentEntry, loadPlayer, parseHash, writeEntry, type RecordingRoute } from "./recordingRoute";
@@ -110,10 +111,14 @@ export function App({ library }: { library?: RecordingArchive }) {
     try {
       // Resolve the code and recording together. A direct link may
       // already have started both before the library mounted.
-      const [result, { Player }] = await Promise.all([
-        recordings.openRecording(route, !!check, () => request === routeRequest.current),
-        active?.current ?? loadPlayer(),
-      ]);
+      const current = () => request === routeRequest.current;
+      const recording = recordings.openRecording(route, !!check, current);
+      if (!check && entry.captureTimeMs === undefined) {
+        void recording.then((result) => {
+          if (current() && result) prepareOpeningChunk(result.event);
+        }).catch(() => { /* Playback can always start from the playlist. */ });
+      }
+      const [result, { Player }] = await Promise.all([recording, active?.current ?? loadPlayer()]);
       if (!result || request !== routeRequest.current) return;
       const { event: canonical, fetched, sourceDay } = result;
       // Keep the decoded frame, camera selections and buffers when Drive

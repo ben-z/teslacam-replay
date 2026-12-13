@@ -204,6 +204,15 @@ network, device, cache ages and recording mix.
    conversion. It waits for the exact fragment to appear in the playlist,
    then reopens it once. A stale revision stays unavailable. The player
    can refresh to load the new recording.
+   After selection, a verified recording can name the first Front
+   fragment before the playlist arrives. A visible page with MediaSource,
+   a reported 4G connection and data saving off can preload it while the
+   player starts. Resuming a position skips this step. The playlist still
+   decides what plays. The hint and the first HLS request must share the
+   same browser transfer, including after a camera change. In the private
+   benchmark, check `hint`, `openingLead` (ms before playlist completion)
+   and `openingTransfers` (successful network responses, at most one).
+   A change to the server encoding profile invalidates day validators.
    When Focus starts at zero, HLS.js can append part of the first fragment
    while it is still downloading. It returns to whole fragments after
    that first load. Streaming every fragment slowed down seeks in tests

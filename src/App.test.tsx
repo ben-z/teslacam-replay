@@ -10,6 +10,7 @@ import type { ArchiveState } from "./recordingArchive";
 import { createPositionSaver, writeEntry } from "./recordingRoute";
 import type { ArchiveDayKey, RecordingType } from "./archive";
 import { App } from "./App";
+import { prepareOpeningChunk } from "./openingChunk";
 
 interface BrowserProps {
   active: boolean;
@@ -33,6 +34,7 @@ interface PlayerProps {
 }
 const state = vi.hoisted(() => ({ browser: null as BrowserProps | null, position: 0 }));
 
+vi.mock("./openingChunk", () => ({ prepareOpeningChunk: vi.fn() }));
 vi.mock("./recordingCache", () => ({
   readRecordingCache: vi.fn(),
   writeArchiveCatalog: vi.fn(),
@@ -87,6 +89,7 @@ beforeEach(() => {
   vi.mocked(writeArchiveCatalog).mockReset().mockResolvedValue();
   vi.mocked(writeArchiveDay).mockReset().mockResolvedValue();
   vi.mocked(fetchEvent).mockReset();
+  vi.mocked(prepareOpeningChunk).mockReset();
   vi.mocked(fetchArchiveCatalog).mockReset().mockImplementation(async (type) => ({ type, dates: [] }));
   vi.mocked(fetchArchiveDay).mockReset().mockImplementation(async (day) => ({ ...day, events: [] }));
   // Browser history traversal itself is outside this component's responsibility.
@@ -164,7 +167,9 @@ describe("calendar playback selection", () => {
     expect(location.hash).toBe(`#/event/${joined.type}/${joined.id}`);
     await click("Player back");
     expect(history.back).toHaveBeenCalledOnce();
+    expect(prepareOpeningChunk).not.toHaveBeenCalled();
     await select(joined, undefined);
+    expect(prepareOpeningChunk).toHaveBeenCalledExactlyOnceWith(joined);
     expect(playerStart()).toBe(0);
   });
 

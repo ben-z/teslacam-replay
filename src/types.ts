@@ -13,6 +13,7 @@ export interface EventClip {
 export interface DashcamEvent {
   id: string;
   revision?: string;
+  openingChunk?: string;
   type: "SavedClips" | "SentryClips" | "RecentClips";
   timestamp: string;
   city?: string;
