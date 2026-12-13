@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DashcamEvent } from "../types";
+import Hls from "hls.js/light";
 import { Player } from "./Player";
 import { recordingWallTimeMs } from "../playback";
 
@@ -97,7 +98,7 @@ afterEach(async () => {
 });
 
 async function open(event: DashcamEvent, initialTime: number) {
-  await act(async () => root.render(<Player event={event} initialTime={initialTime} onBack={() => {}} onRefresh={() => {}} />));
+  await act(async () => root.render(<Player engine={Hls} event={event} initialTime={initialTime} onBack={() => {}} onRefresh={() => {}} />));
 }
 
 function position() {
@@ -116,7 +117,7 @@ describe("opening at a selected recording time", () => {
       const drawImage = vi.fn();
       if (scenario === "unavailable") drawImage.mockImplementation(() => { throw new Error("discarded"); });
       vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
-      await act(async () => root.render(<Player event={event} cardImage={new WeakRef(image)}
+      await act(async () => root.render(<Player engine={Hls} event={event} cardImage={new WeakRef(image)}
         initialTime={0} onBack={() => {}} onRefresh={() => {}} />));
       const canvas = () => container.querySelector<HTMLCanvasElement>(".player-opening-image canvas");
       if (scenario === "seek") {
@@ -803,10 +804,12 @@ describe("camera stream lifetime", () => {
     expect(video.currentTime).toBe(0.55);
   });
 
-  it("releases native HLS when the video leaves the player", async () => {
+  it.each([true, false])("releases native HLS when the video leaves the player (engine loaded=%s)", async (loaded) => {
     runtime.native = true;
     vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
-    await open(recording(["2026-10-21_20-00-00"], ["front"]), 0);
+    const event = recording(["2026-10-21_20-00-00"], ["front"]);
+    await act(async () => root.render(<Player event={event} engine={loaded ? Hls : undefined}
+      initialTime={0} onBack={() => {}} onRefresh={() => {}} />));
     const video = container.querySelector("video")!;
     expect(video.src).toContain("stream.m3u8");
     const pause = vi.spyOn(video, "pause").mockClear();

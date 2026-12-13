@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
+import type Hls from "hls.js/light";
 import { CameraStreams } from "../cameraStreams";
 import { hlsManifestUrl } from "../api";
 import { prepareNextClip } from "../clipPrefetch";
@@ -19,6 +20,7 @@ import { formatPlaybackTime as formatTime, RECORDING_NAVIGATION } from "../recor
 import "./Player.css";
 
 interface Props {
+  engine?: typeof Hls;
   event: DashcamEvent;
   archiveNotice?: string;
   initialTime: number;
@@ -60,7 +62,7 @@ const BADGE_MAP = {
   SavedClips: { label: "Saved", color: "var(--saved-color)" },
 } as const;
 
-export function Player({ event, archiveNotice, initialTime, cardImage, onBack, onPosition, onRefresh, refreshing, refreshError, onNavigate, hasPrev, hasNext }: Props) {
+export function Player({ event, engine, archiveNotice, initialTime, cardImage, onBack, onPosition, onRefresh, refreshing, refreshError, onNavigate, hasPrev, hasNext }: Props) {
   const recordingTitleRef = useRef<HTMLHeadingElement>(null);
   const [dismissedNotice, setDismissedNotice] = useState<string>();
   const [openingCard, setOpeningCard] = useState(cardImage);
@@ -82,7 +84,7 @@ export function Player({ event, archiveNotice, initialTime, cardImage, onBack, o
   const completedDurationsRef = useRef(completedDurations);
   completedDurationsRef.current = completedDurations;
   const pendingFinalSeekRef = useRef<{ eventKey: string; timestamp: string; time: number; cameras: CameraAngle[]; layout: Layout; focusCamera: CameraAngle } | null>(null);
-  const [streams] = useState(() => new CameraStreams());
+  const [streams] = useState(() => new CameraStreams(engine));
   const eventKeyRef = useRef(eventKey);
   eventKeyRef.current = eventKey;
 

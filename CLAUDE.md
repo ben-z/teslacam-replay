@@ -20,10 +20,16 @@ src/                    # Frontend (React + TypeScript)
   App.tsx               # Root component, hash-based routing, event state
   startup.ts            # Shared entry starts library reads during the production JS download
   recordingArchive.ts   # Client catalogs, day snapshots, requests and recovery
+  recordingRoute.ts     # Hash routing, position history and lazy player modules
+  recordingCache.ts     # IndexedDB day and catalog persistence
+  recordingNavigation.ts # Playhead windows and time formatting
+  archiveIssue.ts       # Error classification for browsing
+  workPool.ts           # Shared priority queue for browser and server reads
   cameraSync.ts         # Multi-camera clock correction and overload recovery
   usePlaybackState.ts   # One playback snapshot for media callbacks and React
   cameraStreams.ts      # One active HLS or native video attachment per camera
-  clipPrefetch.ts       # Low-priority preparation for the next file or nearby Grid fragment
+  clipPrefetch.ts       # Low-priority preparation for the next file
+  openingChunk.ts       # Reuse the first video request when opening a recording
   api.ts                # API client (events, HLS, telemetry)
   types.ts              # Shared TypeScript interfaces
   useTelemetry.ts       # Custom hook for telemetry frame syncing
@@ -34,7 +40,8 @@ src/                    # Frontend (React + TypeScript)
     Timeline.tsx        # Wall-clock coverage by day and UTC offset
     RecordingNavigation.tsx # Player time window, seek and local time picker
     TelemetryOverlay.tsx # Speed, GPS, steering overlay
-    GridQuality.tsx     # Per-tab quality for Grid and its recovery actions
+    GridQuality.tsx     # Grid Auto decisions, per-tab preference and recovery
+    OpeningImage.tsx    # Show the selected card's preview until video is ready
 server/                 # Backend (Hono + Node.js)
   index.ts              # Main server, API routes, caching, middleware
   folder-pages.ts       # Drive pagination and verified overlapping Recent listings
@@ -44,6 +51,9 @@ server/                 # Backend (Hono + Node.js)
   clock-handoff.ts      # Optional revision-bound time cache across a rolling update
   recording-library.ts  # One index and shared scans for catalogs, day queries, bookmarks and older clients
   recording-index.ts    # Recording references and aliases by archive day
+  archive-revision.ts   # Comparisons for conditional day reads
+  recording-copies.ts   # Identify matching duplicate camera files
+  recent-archive.ts     # Recent day paging, prioritized clock reads and assembly
   hls.ts                # On-demand HLS segmentation via ffmpeg
   grid-preview.ts       # Bounded previews of existing local HLS fragments
   movie-stream.ts       # Per-job loopback source with overlapped MP4 reads
@@ -92,7 +102,7 @@ docker run -p 3001:3001 -e GDRIVE_BASE_URL=http://host.docker.internal:8765 tesl
 
 ### Frontend
 - **State management**: React hooks only (no external state library)
-- **Routing**: Hash-based (`#/event/SavedClips/...`), parsed in App.tsx
+- **Routing**: Hash-based (`#/event/SavedClips/...`), parsed in `recordingRoute.ts`
 - **Browsing state**: `RecordingArchive` owns catalogs and complete day snapshots, exposed to React with `useSyncExternalStore` and persisted independently in IndexedDB. Pending requests and errors use the same source/day keys. Recording details are separate view overrides and do not establish day coverage. Visits check catalogs and the newest archive day; Refresh checks the visible window.
 - **Styling**: Component-scoped CSS files + global CSS variables in `index.css` (dark theme)
 - **Error handling**: React ErrorBoundary class component in App.tsx
@@ -107,7 +117,7 @@ docker run -p 3001:3001 -e GDRIVE_BASE_URL=http://host.docker.internal:8765 tesl
 - 6 cameras: front, back, left_repeater, right_repeater, left_pillar, right_pillar
 - HLS.js light per active camera or native HLS. Check drift every 200 ms and on stalls, adjust follower rates for small differences, and seek for larger offsets.
 - `CameraStreams` owns the video element while a source is attached and clears it on release. Match callbacks to the current attachment because consecutive retries can use the same URL. Keep HLS downloads near the least buffered camera when the grid is low.
-- Grid can use Standard or a tab-scoped Data saver setting. Focus always uses Standard. Changing quality replaces active sources at the same playhead. Keep the variant in chunk URLs and in the next-clip prefetch. Bump `GRID_PREVIEW_PATH` for any change to preview bytes because chunks are immutable.
+- Grid defaults to Auto with tab-scoped Standard and Data saver overrides. Focus always uses Standard. Changing quality replaces active sources at the same playhead. Keep the variant in chunk URLs and in the next-clip prefetch. Bump `GRID_PREVIEW_PATH` for any change to preview bytes because chunks are immutable.
 - Recording refresh keeps the player mounted during Drive checks. A matching recording revision can keep a healthy stream attached. Missing or different revisions and failed video require reloading. The revision covers every angle, including files that did not supply the clock.
 
 ## Development Notes

@@ -48,8 +48,22 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | Header bytes requested | 10,166,272 | 5,148,672 |
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
-| Lazy player JavaScript, gzip | 174.5 kB | 124.6 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 82.7 kB |
+| Lazy player JavaScript, gzip | 174.5 kB | 125.4 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 83.1 kB |
+
+The player total includes 18.0 kB of controls and 107.4 kB of HLS.js.
+Browsers with MediaSource (including managed or prefixed variants) request
+both modules in parallel. Native-only playback skips HLS.js. The library
+loads neither until preparing to open a recording.
+
+React and HLS.js have their own immutable URLs. A controlled comparison
+changed a single player label and loaded the same direct link again.
+Across five pairs at each of 6 Mbps / 100 ms and 30 Mbps / 30 ms, Chromium
+downloaded 40.8 kB of JavaScript after this edit, down from 207.9 kB with
+the combined bundles at `8174420`. At 6 Mbps the median time to frame
+after the edit fell from 889 to 671 ms. First visits transferred an extra
+0.5 kB and took 3.34 s in both builds. The fixture and video URL stayed
+the same, so these timings isolate code updates with cached video.
 
 The library total includes the startup and shared modules. The startup
 script starts IndexedDB and catalog requests during the main download. The main entry
