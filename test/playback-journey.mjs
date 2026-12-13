@@ -233,25 +233,33 @@ export async function measureRecentListing(page) {
   });
 }
 
-export async function measureRecentBookmark(page, bookmark, origin) {
+export async function measureBookmark(page, bookmark, origin, source) {
   const target = new URL(bookmark);
-  if (target.origin !== origin || !target.hash.startsWith("#/event/RecentClips/")) throw new Error();
+  const type = source + "Clips";
+  if (target.origin !== origin || !target.hash.startsWith(`#/event/${type}/`)) throw new Error();
   await page.goto("about:blank");
   await page.setViewportSize({ width: 390, height: 844 });
   const check = page.waitForResponse((response) => {
     const path = new URL(response.url()).pathname;
-    return path.startsWith("/api/archive/RecentClips/") || path.startsWith("/api/events/RecentClips/");
+    return path.startsWith(`/api/archive/${type}/`) || path.startsWith(`/api/events/${type}/`);
   });
   await page.goto(bookmark, { waitUntil: "domcontentloaded" });
   await page.waitForFunction(() => window.bench.frame);
   const response = await check;
   if (response.status() !== 304 && !response.ok()) throw new Error();
-  const counters = await page.evaluate(() => ({
-    ms: window.bench.frame,
-    catalogs: performance.getEntriesByType("resource").filter((entry) =>
-      /^\/api\/archive(?:\/\w+)?$/.test(new URL(entry.name).pathname)).length,
-  }));
-  if (counters.catalogs) throw new Error();
+  const counters = await page.evaluate((type) => {
+    const rows = performance.getEntriesByType("resource");
+    const key = (r) => new URL(r.name).pathname;
+    const requests = rows.filter((r) => key(r).startsWith(`/api/events/${type}/`));
+    return {
+      ms: window.bench.frame,
+      catalogs: rows.filter((r) => /^\/api\/archive(?:\/\w+)?$/.test(key(r))).length,
+      events: requests.length, lookup: requests[0]?.startTime ?? 0,
+      player: rows.find((r) => /^\/assets\/Player-.*\.js$/.test(key(r)))?.startTime ?? 0,
+      libraryEnd: rows.find((r) => /^\/assets\/index-.*\.js$/.test(key(r)))?.responseEnd ?? 0,
+    };
+  }, type);
+  if (counters.catalogs || counters.events > 1) throw new Error();
   return { ...counters, checked: Number(new URL(response.url()).pathname.startsWith("/api/archive/")), status: response.status() };
 }
 

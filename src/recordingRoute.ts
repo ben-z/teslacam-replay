@@ -6,6 +6,8 @@ interface Entry {
   captureTimeMs?: number;
 }
 
+export const loadPlayer = () => import("./components/Player");
+
 const hashFor = (route: RecordingRoute) => `#/event/${route.type}/${route.id}`;
 
 export function parseHash(): RecordingRoute | null {

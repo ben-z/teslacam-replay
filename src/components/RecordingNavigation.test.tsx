@@ -98,7 +98,9 @@ describe("recording navigation", () => {
 
   it("exposes the recording position and local date to keyboard and screen-reader users", () => {
     const html = render({ clips: recordingClips("2026-10-21_23-00-00"), seekTarget: { time: 7200 }, position: 7200, estimated: false });
-    expect(html).toContain('role="slider" tabindex="0" aria-label="Recording position"');
+    expect(html).toContain('role="slider" tabindex="0"');
+    expect(html).toContain('aria-label="Recording position"');
+    expect(html).toContain('aria-busy="false"');
     expect(html).toContain('aria-valuemin="0" aria-valuemax="75600" aria-valuenow="7200"');
     expect(html).toContain('aria-valuetext="Oct 22, 1:00:00 AM; 2:00:00 of 21:00:00"');
     expect(html).not.toContain("approximately");

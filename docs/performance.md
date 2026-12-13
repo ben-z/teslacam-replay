@@ -48,15 +48,22 @@ the change to IndexedDB restore and timeline rendering, respectively.
 | Header bytes requested | 10,166,272 | 5,148,672 |
 | First actionable card on local restore, median of three runs | 943 ms | 130 ms |
 | Switch to Timeline after restore, median of three runs | 127 ms | 36 ms |
-| Lazy player JavaScript, gzip | 174.5 kB | 123.7 kB |
-| Initial library JavaScript, gzip | 74.1 kB | 80.4 kB |
+| Lazy player JavaScript, gzip | 174.5 kB | 124.6 kB |
+| Initial library JavaScript, gzip | 74.1 kB | 82.7 kB |
 
-The library total includes a 6.5 kB startup module. It starts IndexedDB
-and catalog requests during the main bundle download. The main entry
+The library total includes the startup and shared modules. The startup
+script starts IndexedDB and catalog requests during the main download. The main entry
 imports that same module URL and reuses its archive. Keep the two module
 scripts in order. WebKit can defer an async startup module until after
 the larger script. A direct recording link skips catalog discovery.
 The browser test holds the main bundle to verify this behavior.
+
+Opening a card can reuse its existing thumbnail until the first video
+frame is decoded. This is a labeled recording preview, which can show a
+different instant or camera. The player draws the image at most 640 by
+480 pixels and makes no extra preview request. It drops the preview on
+a seek, error, source change or decoded frame. No image is needed for
+playback, and direct links skip the preview.
 
 Selecting a source, date or timeline, or moving to a card, prepares the
 player module. The first playlist request still requires opening a
@@ -65,9 +72,14 @@ Saver and 2G connections. A filtered loading indicator covers only that
 source and date or the visible week. The private test returns to All
 before it checks for late errors across the archive.
 
+For a direct link, the small startup script starts the recording lookup
+and the player import while the main library bundle downloads. Both use
+the same recording and module requests as the app. The library mounts
+only on its first visit and remains mounted during later playback.
 Opening a Recent bookmark can otherwise require listing a whole date and
 reading every clock after a server restart. A direct link checks IndexedDB
-for only the matching day and its catalog. A complete saved day with an
+for only the matching day and its catalog. It gives the local read up to
+250 ms in parallel with the player download. A complete saved day with an
 exact recording ID and revision can start playback while the server
 revalidates the day. If the date changes or the check fails, the viewer
 offers a refresh. Missing data, a blocked database and bookmarks into the
@@ -198,6 +210,10 @@ network, device, cache ages and recording mix.
    with audio. Grid, nonzero start positions and native HLS keep their
    normal loading behavior. A matching `canplay` can arrive before
    `FRAG_BUFFERED` and must release the initial seek exactly once.
+   Pressing Play while a muted MediaSource camera is starting records
+   the intent immediately. Wait for at least one decoded frame before
+   calling `play()` to avoid a WebKit stall while appending the first
+   fragment. Native HLS and audible video keep the click gesture.
 3. Check focus and grid playback with `npm run test:browser`. The player
    follows decoded video time and adjusts small drift gradually. Camera
    errors should stay local to the affected angle. The test also exercises
@@ -288,9 +304,10 @@ network, device, cache ages and recording mix.
    and disk-based capture times require additional space. A production pod
    replacement starts with an empty media cache. Browser snapshots can
    still be revalidated without rereading video headers.
-   During rolling updates the new pod can also retrieve up to 16,384
-   encrypted capture-time records (832 KiB) from the old pod. The app
-   checks the current file ID, modification time, size and checksum when
+   During rolling updates the new pod can also retrieve up to 65,536
+   encrypted capture-time records (3.25 MiB) from the old pod. Older
+   versions can still send and receive their original 832 KiB maximum.
+   The app checks the current file ID, modification time, size and checksum when
    available. A changed or unrecognized revision requires reading its
    MP4 again. This cache does not replace the Drive listing. It also
    cannot survive the loss of all replicas.
@@ -421,6 +438,11 @@ approximately every two seconds during playback. Rapid seeks are
 coalesced to stay below browser history limits. The bookmark
 check reopens a Recent bookmark, measures the first presented frame and
 reports whether its day was revalidated without loading any catalogs.
+The `directSaved`, `directSentry` and `directRecent` checks open one
+link per available source. Each starts with an empty phone profile and
+expects one recording request and no catalog loads. Compare `lookup` and `player`
+with `libraryEnd` to see when the requests started relative to the main
+bundle finishing its download. All three are relative to navigation.
 On the small screen, the browser then opens Recent and chooses the
 previous available day, plays its first recording and seeks forward.
 These `previous` rows cover a mature date even if the current date
@@ -492,6 +514,9 @@ counts, file counts and local hits before interpreting timing changes.
 
 - **Library** measures navigation to the first enabled card. **Open**
   measures click to player shell, decoded frame and first presented frame.
+  `poster` is the delay from click to showing the card preview. `ahead`
+  measures how long it was available before video presentation. Both
+  are zero when the card had no usable preview or video arrived first.
 - **Play** reports the delay to playback and the elapsed time to advance
   1.2 seconds. `rewind` measures the largest backward movement before the
   first intentional seek. A movement of 150 ms or more fails the check.
@@ -539,6 +564,10 @@ counts, file counts and local hits before interpreting timing changes.
   `transfers` counts positive transfer sizes. `cacheHits` counts successful
   responses with zero transfer size. Aborted requests can have both zero
   size and zero status. A validated day has HTTP 304.
+- **Startup** records `handoffRestored`, the number of encrypted records
+  received during startup, and `handoffEntries`, the current cache size.
+  These include unverified records. A hit requires an exact revision
+  match and a successful authentication check.
 - **Server-Timing** reports application time until headers and the union of
   active Drive proxy reads. It separates path resolution, listing pages,
   text metadata, MP4 header ranges, preview response headers, movie range

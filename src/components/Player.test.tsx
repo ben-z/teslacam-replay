@@ -105,8 +105,80 @@ function position() {
 }
 
 describe("opening at a selected recording time", () => {
+  it.each(["loaded", "pending", "unavailable", "seek", "camera error", "first frame"])(
+    "only shows the opening thumbnail while waiting for the selected recording (%s)", async (scenario) => {
+      const event = recording(["2026-10-21_20-00-00"], ["front"]);
+      const image = new Image();
+      Object.defineProperties(image, {
+        complete: { value: scenario !== "pending" && scenario !== "seek" },
+        naturalWidth: { value: 1920 }, naturalHeight: { value: 1080 },
+      });
+      const drawImage = vi.fn();
+      if (scenario === "unavailable") drawImage.mockImplementation(() => { throw new Error("discarded"); });
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+      await act(async () => root.render(<Player event={event} cardImage={new WeakRef(image)}
+        initialTime={0} onBack={() => {}} onRefresh={() => {}} />));
+      const canvas = () => container.querySelector<HTMLCanvasElement>(".player-opening-image canvas");
+      if (scenario === "seek") {
+        await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" })); });
+        image.dispatchEvent(new Event("load"));
+        expect(drawImage).not.toHaveBeenCalled();
+        expect(canvas()).toBeNull();
+        return;
+      }
+      if (scenario === "pending") {
+        expect(canvas()?.hidden).toBe(true);
+        image.dispatchEvent(new Event("load"));
+      }
+      expect(drawImage).toHaveBeenCalledExactlyOnceWith(image, 0, 0, 640, 360);
+      expect(canvas()?.hidden).toBe(scenario === "unavailable");
+      if (scenario === "camera error") {
+        await act(async () => instances[0].queuedFailure()());
+        expect(canvas()).toBeNull();
+      } else if (scenario === "first frame") {
+        const stream = instances[0];
+        Object.defineProperty(stream.video!, "readyState", { configurable: true, value: 2 });
+        await act(async () => {
+          stream.complete(60);
+          stream.video!.dispatchEvent(new Event("loadeddata"));
+        });
+        expect(canvas()).toBeNull();
+        await act(async () => { stream.video!.dispatchEvent(new Event("waiting")); });
+        expect(canvas()).toBeNull();
+      }
+    },
+  );
+
+  it.each(["early", "buffered first", "pause", "audible"])("handles Play during initial decoding (%s)", async (scenario) => {
+    await open(recording(["2026-10-21_20-00-00"], ["front"]), 0);
+    const hls = instances[0];
+    const video = hls.video!;
+    Object.defineProperty(video, "readyState", { configurable: true, value: 1 });
+    await act(async () => hls.complete(60));
+    const play = vi.mocked(HTMLMediaElement.prototype.play);
+    play.mockImplementation(async () => {
+      Object.defineProperty(video, "paused", { configurable: true, value: false });
+    });
+    if (scenario === "buffered first") await act(async () => hls.buffered());
+    if (scenario === "audible") video.muted = false;
+    const button = container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!;
+    await act(async () => button.click());
+    expect(play).toHaveBeenCalledTimes(scenario === "audible" ? 1 : 0);
+    expect(button.getAttribute("aria-label")).toBe("Pause");
+    if (scenario === "pause") await act(async () => button.click());
+    await act(async () => hls.buffered());
+    expect(play).toHaveBeenCalledTimes(scenario === "audible" ? 1 : 0);
+    Object.defineProperty(video, "readyState", { configurable: true, value: 4 });
+    await act(async () => {
+      video.dispatchEvent(new Event("loadeddata"));
+      video.dispatchEvent(new Event("canplay"));
+    });
+    expect(play).toHaveBeenCalledTimes(scenario === "pause" ? 0 : 1);
+  });
+
   it("ignores a cancelled play request after pausing and resuming the same source", async () => {
     await open(recording(["2026-10-21_20-00-00"], ["front"]), 1);
+    Object.defineProperty(instances[0].video!, "readyState", { configurable: true, value: 4 });
     await act(async () => instances[0].buffered());
     let cancel!: () => void;
     const play = vi.mocked(HTMLMediaElement.prototype.play);
@@ -653,7 +725,7 @@ describe("camera stream lifetime", () => {
       play.mockClear();
       await act(async () => vi.advanceTimersByTimeAsync(800));
       expect(play).not.toHaveBeenCalled();
-      expect(container.querySelector(".player-timeline-loading")).not.toBeNull();
+      expect(container.querySelector(".player-timeline")?.getAttribute("aria-busy")).toBe("true");
       return;
     }
     buffers[0] = 2.2;
@@ -673,7 +745,7 @@ describe("camera stream lifetime", () => {
       await act(async () => grid[1].buffered());
     }
     expect(play).toHaveBeenCalledTimes(scenario === "pause" ? 0 : 2);
-    expect(container.querySelector(".player-timeline-loading")).toBeNull();
+    expect(container.querySelector(".player-timeline")?.getAttribute("aria-busy")).toBe("false");
   });
 
   it("carries the decoded position across camera and quality changes between sync ticks", async () => {

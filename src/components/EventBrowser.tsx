@@ -17,7 +17,7 @@ interface Props {
   events: DashcamEvent[];
   archive: ArchiveState;
   onPreparePlayer?: () => void;
-  onSelectEvent: (event: DashcamEvent, filteredList: DashcamEvent[], startTime?: number) => void;
+  onSelectEvent: (event: DashcamEvent, filteredList: DashcamEvent[], startTime?: number, image?: HTMLImageElement) => void;
   onRefresh: (days: ArchiveDayKey[]) => void;
   onLoadCatalog: (type: RecordingType) => void;
   onLoadDays: (days: ArchiveDayKey[], refresh: boolean) => void;
@@ -278,7 +278,7 @@ export const EventBrowser = memo(function EventBrowser({
     ? `${filtered.length} matches in ${loadedEvents.length} loaded recordings`
     : `${filtered.length} recordings loaded`;
   const handleCardSelect = useCallback(
-    (event: DashcamEvent) => onSelectEvent(event, filtered),
+    (event: DashcamEvent, image?: HTMLImageElement) => onSelectEvent(event, filtered, undefined, image),
     [onSelectEvent, filtered]
   );
   const handleLoadMore = () => {
@@ -586,11 +586,20 @@ const EventCard = memo(function EventCard({
   showUtcOffset: boolean;
   onPrepare?: () => void;
   loadPreview: ReturnType<typeof createPreviewLoader>;
-  onSelect: (event: DashcamEvent) => void;
+  onSelect: (event: DashcamEvent, image?: HTMLImageElement) => void;
   active: boolean;
 }) {
   const detailId = useId();
   const openButton = useRef<HTMLButtonElement>(null);
+  const cardImage = useRef<HTMLImageElement>(null);
+  const observeImage = useCallback((image: HTMLImageElement | null) => {
+    cardImage.current = image;
+    const stop = loadPreview(image);
+    return () => {
+      stop?.();
+      cardImage.current = null;
+    };
+  }, [loadPreview]);
   const badge = BADGE_STYLES[event.type];
   const formattedTimestamp = useMemo(
     () => formatTimestamp(event.timestamp),
@@ -619,7 +628,10 @@ const EventCard = memo(function EventCard({
     ? previewUrl
     : `${previewUrl}${previewUrl.includes("?") ? "&" : "?"}attempt=${image.attempt}`;
 
-  const handleClick = useCallback(() => onSelect(event), [event, onSelect]);
+  const handleClick = useCallback(() => {
+    const current = cardImage.current;
+    onSelect(event, current?.hasAttribute("src") ? current : undefined);
+  }, [event, onSelect]);
 
   return (
     <article className="browse-card">
@@ -635,7 +647,7 @@ const EventCard = memo(function EventCard({
               <img
                 key={`${previewKey}:${image.attempt}`}
                 data-src={requestUrl}
-                ref={loadPreview}
+                ref={observeImage}
                 alt=""
                 className={`browse-card-img ${thumbState === "loaded" ? "loaded" : ""}`}
                 loading="lazy"

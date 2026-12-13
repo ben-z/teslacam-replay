@@ -221,6 +221,7 @@ describe("calendar playback selection", () => {
       return outcome === "unchanged" ? saved : { type, date, events: [{ ...selected, city: "New" }] };
     });
     await open();
+    expect(state.browser).toBeNull();
     expect(readRecordingCache).toHaveBeenCalledExactlyOnceWith(undefined, { type, date });
     expect(fetchArchiveCatalog).not.toHaveBeenCalled();
     expect(fetchArchiveDay).toHaveBeenCalledExactlyOnceWith({ type, date }, { previous: saved });

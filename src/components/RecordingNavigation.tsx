@@ -170,7 +170,7 @@ export function RecordingNavigation({ clips, total, position, seekTarget, offset
       <div className="recording-clock-labels" aria-hidden="true">
         {tickLabels.map((label, index) => <span key={index}>{label}</span>)}
       </div>
-      <div className="player-timeline" role="slider" tabIndex={0}
+      <div className="player-timeline" role="slider" tabIndex={0} aria-busy={loading}
         aria-label="Recording position" aria-valuemin={0} aria-valuemax={total} aria-valuenow={Math.min(displayedPosition, total)}
         aria-valuetext={`${clock(displayedPosition, true)}; ${formatPlaybackTime(displayedPosition)} of ${estimated ? "approximately " : ""}${formatPlaybackTime(total)}${footageEnd !== null ? `; Selected footage ends at ${formatPlaybackTime(footageEnd)}` : ""}`}
         onKeyDown={(event) => {
@@ -210,7 +210,6 @@ export function RecordingNavigation({ clips, total, position, seekTarget, offset
         {triggers.filter((trigger) => trigger >= start && trigger <= end).map((trigger) => <div key={trigger} className="player-timeline-trigger" title={triggers.length > 1 ? "Possible event moment: recorded time repeats" : "Event moment"} style={{ left: `${percent(trigger)}%` }} />)}
         {clockChanges.filter((change) => change.time >= start && change.time <= end).map((change) => <div key={change.time} className="recording-clock-change-marker" title={`Recorded clock changes from ${formatUtcOffset(change.from)} to ${formatUtcOffset(change.to)}`} style={{ left: `${percent(change.time)}%` }} />)}
         {hoverTime !== null && <span className="player-timeline-tooltip" style={{ left: `${Math.max(0, Math.min(100, percent(hoverTime)))}%`, transform: `translateX(-${Math.max(0, Math.min(100, percent(hoverTime)))}%)` }}>{clock(hoverTime, true)} · {formatPlaybackTime(hoverTime)}</span>}
-        {loading && <span className="player-timeline-loading">Loading…</span>}
       </div>
       {duration < total && <label className="recording-overview"><span>Browse recording</span>
         <input type="range" aria-label="Timeline window position" min={duration / 2} max={total - duration / 2} step="1" value={start + duration / 2}

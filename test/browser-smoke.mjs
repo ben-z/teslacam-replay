@@ -248,8 +248,25 @@ try {
   await accessibility("Timeline");
   await page.goto("about:blank");
   requests.length = 0;
-  await page.goto(origin + "/#/event/SavedClips/2026-07-01_10-00-00");
+  let releaseLibrary;
+  const libraryDownload = new Promise((resolve) => { releaseLibrary = resolve; });
+  await page.route(mainScript, async (route) => {
+    await libraryDownload;
+    await route.continue();
+  }, { times: 1 });
+  const direct = "/api/events/SavedClips/2026-07-01_10-00-00";
+  try {
+    await Promise.all([
+      page.waitForRequest(mainScript), page.waitForRequest(origin + direct),
+      page.waitForRequest("**/assets/Player-*.js"),
+      page.goto(origin + "/#/event/SavedClips/2026-07-01_10-00-00", { waitUntil: "commit" }),
+    ]);
+  } finally {
+    releaseLibrary();
+  }
   await front.waitFor();
+  assert.equal(requests.filter((path) => path === direct).length, 1);
+  assert.equal(await page.locator(".browse-content").count(), 0, "Direct links have no hidden library");
   assert(!requests.some((path) => catalogs.includes(path)), "Direct playback should skip the library");
   assert.equal(await timelinePosition.getAttribute("aria-valuenow"), "0", "A new visit starts fresh");
   await timelinePosition.press("ArrowRight");
@@ -345,8 +362,32 @@ try {
     await otherButton(/^Archive date,/).click();
     await other.getByLabel("Archive month").selectOption("2026-07");
     await otherButton(/July 1, 2026/).click();
-    await otherButton(/Open Saved recording .*Oakland/).click();
-    await otherButton("Play").click();
+    const image = other.locator(".browse-card-img.loaded").first();
+    await image.waitFor();
+    const thumbnail = await image.getAttribute("src");
+    let extra = 0, resume;
+    other.on("request", (request) => {
+      if (request.url() === new URL(thumbnail, origin).href) extra++;
+    });
+    const blocked = new Promise((resolve) => { resume = resolve; });
+    await other.route("**/stream.m3u8*", async (route) => {
+      await blocked;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await otherButton(/Open Saved recording .*Oakland/).click();
+      await other.getByText("Recording preview", { exact: true }).waitFor();
+      assert.equal(await other.locator(".player-opening-image canvas").evaluate((node) => node.width), 1);
+      assert.equal(await other.getByRole("slider", { name: "Recording position" }).getAttribute("aria-busy"), "true");
+      assert.equal(await other.getByText("Front", { exact: true }).and(other.locator(".player-cam-label")).isVisible(), false);
+      // Remember Play even if the playlist hasn't arrived yet.
+      await otherButton("Play").click();
+      await otherButton("Pause").waitFor();
+    } finally {
+      resume();
+    }
+    await other.locator(".player-opening-image").waitFor({ state: "detached" });
+    assert.equal(extra, 0, "Reuse the card thumbnail during playback startup");
     await other.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
     assert(validator && validator === confirmed.headers().etag, "Validate the exact preview while playing");
   } finally {

@@ -75,11 +75,31 @@ const RESTORE_BATCH = 4;
 export async function readRecordingCache(showLatest?: (saved: SavedArchive) => void, only?: ArchiveDayKey): Promise<SavedArchive> {
   const db = await openDatabase();
   try {
+    if (only) {
+      // A bookmark needs one catalog and one day from the same snapshot.
+      // Request them together without enumerating other dates or waiting
+      // for a second transaction to start.
+      const { source, day } = await transaction<{
+        source: IDBRequest<ArchiveCatalog[]>;
+        day: IDBRequest<ArchiveDay | undefined>;
+      }>([CATALOG_STORE, DAY_STORE], "readonly", (tx, setResult) => {
+        setResult({
+          source: tx.objectStore(CATALOG_STORE).getAll(only.type),
+          day: tx.objectStore(DAY_STORE).get([only.type, only.date]),
+        });
+      }, db);
+      const catalogs = source.result;
+      if (!catalogs.length) return { catalogs, days: [] };
+      assertArchiveCatalog(catalogs[0]);
+      if (!catalogs[0].dates.includes(only.date) || !day.result) return { catalogs, days: [] };
+      assertArchiveDay(day.result);
+      return { catalogs, days: [day.result] };
+    }
     const { catalogs, keys } = await transaction<{ catalogs: ArchiveCatalog[]; keys: IDBValidKey[] }>(
       [CATALOG_STORE, DAY_STORE], "readonly", (tx, setResult) => {
         const result = { catalogs: [] as ArchiveCatalog[], keys: [] as IDBValidKey[] };
-        const catalogs = tx.objectStore(CATALOG_STORE).getAll(only?.type);
-        const keys = tx.objectStore(DAY_STORE).getAllKeys(only && [only.type, only.date]);
+        const catalogs = tx.objectStore(CATALOG_STORE).getAll();
+        const keys = tx.objectStore(DAY_STORE).getAllKeys();
         catalogs.onsuccess = () => { result.catalogs = catalogs.result; };
         keys.onsuccess = () => { result.keys = keys.result; };
         setResult(result);

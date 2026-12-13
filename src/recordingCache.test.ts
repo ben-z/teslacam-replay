@@ -98,7 +98,9 @@ describe("persistent archive day cache", () => {
     await writeArchiveDay(day("RecentClips", recent.dates[0]));
     await writeArchiveDay(day("SavedClips", saved.date));
     const reads = vi.spyOn(IDBObjectStore.prototype, "get");
+    const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
     expect(await readRecordingCache(undefined, saved)).toEqual({ catalogs: [recent], days: [saved] });
+    expect(transactions).toHaveBeenCalledOnce();
     expect(reads).toHaveBeenCalledExactlyOnceWith([saved.type, saved.date]);
     await writeArchiveCatalog({ ...recent, dates: [recent.dates[0]] });
     await writeArchiveDay(saved); // orphan from a slow tab

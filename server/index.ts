@@ -16,7 +16,7 @@ import { Readable } from "stream";
 import { getEventThumbnail, type DashcamEvent, type EventType } from "./scan.js";
 import { createRecordingLibrary, EVENT_FOLDER_PATTERN } from "./recording-library.js";
 import { DrivingData } from "./driving-data.js";
-import { CLOCK_PATH, ClockHandoff } from "./clock-handoff.js";
+import { CLOCK_LIMIT_HEADER, CLOCK_PATH, ClockHandoff } from "./clock-handoff.js";
 import { ensureHlsSegments, hlsManifestPath, hlsCacheDir, touchHlsCache } from "./hls.js";
 import { createGDriveLiteFromEnv, type DriveThumbnailSource } from "./gdrive-lite.js";
 import { basicAuthConfigFromEnv, isBasicAuthAuthorized } from "./basic-auth.js";
@@ -142,11 +142,13 @@ app.use("/api/*", async (c, next) => {
   }
   const timing = new RequestTiming();
   await timing.run(next);
-  c.header("Server-Timing", timing.header());
+  const handoff = path === "/api/archive" && clocks
+    ? `, handoff;desc="restored=${inheritedClocks || 0} entries=${clocks.size}"` : "";
+  c.header("Server-Timing", timing.header() + handoff);
 });
 // A rolling replacement reads only the bounded binary snapshot, never
 // a video, Drive reference, plaintext timestamp or session credential.
-if (clocks) app.get(CLOCK_PATH, () => clocks.snapshot());
+if (clocks) app.get(CLOCK_PATH, (c) => clocks.snapshot(c.req.header(CLOCK_LIMIT_HEADER)));
 app.use("*", compress());
 
 const EVENT_PAGE_SIZE = positiveInt(process.env.EVENT_PAGE_SIZE, 48);
