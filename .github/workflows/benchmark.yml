@@ -7,6 +7,10 @@ on:
         type: boolean
         description: Also check file changes, refresh, dates, phone previews and both Grid qualities at 30 Mbps
         default: false
+      compare_grid:
+        type: boolean
+        description: Compare Auto, Standard and Data saver at 1× and 2× in six fresh profiles without a network limit
+        default: false
       timeline:
         type: boolean
         description: Open a full Timeline week in a new profile (can read thousands of movie headers)
@@ -56,6 +60,7 @@ jobs:
         env:
           TESLACAM_URL: ${{ vars.TESLACAM_URL }}
           REPLAY_JOURNEY: ${{ inputs.journey }}
+          REPLAY_COMPARE_GRID: ${{ inputs.compare_grid }}
           REPLAY_TIMELINE: ${{ inputs.timeline }}
           REPLAY_WEEKS_BACK: ${{ inputs.weeks_back }}
           REPLAY_SECOND_VIEWER: ${{ inputs.second_viewer }}
@@ -70,6 +75,7 @@ jobs:
           # fixed labels may reach the Actions log, even if Chrome fails.
           env -i PATH="$PATH" HOME="$work" TMPDIR="$work" CHROME_PATH="$(command -v google-chrome)" \
             TESLACAM_URL="$TESLACAM_URL" REPLAY_JOURNEY="$REPLAY_JOURNEY" REPLAY_TIMELINE="$REPLAY_TIMELINE" \
+            REPLAY_COMPARE_GRID="$REPLAY_COMPARE_GRID" \
             REPLAY_WEEKS_BACK="$REPLAY_WEEKS_BACK" REPLAY_SECOND_VIEWER="$REPLAY_SECOND_VIEWER" \
             GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" \
             node test/live-performance.mjs 2>/dev/null | \
