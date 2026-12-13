@@ -86,6 +86,7 @@ export async function fetchArchiveDay(
   const params = new URLSearchParams();
   if (token) params.set("catalog", token);
   if (showPreview && !previous) params.set("preview", "1");
+  if (type === "RecentClips" && priority === "low") params.set("batch", "1");
   const query = params.toString();
   const validator = previous?.type === type && previous.date === date && isDayETag(previous.etag) ? previous.etag : undefined;
   const res = await requestDay(`${API_BASE}/archive/${type}/${date}${query && "?" + query}`, {

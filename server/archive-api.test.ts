@@ -181,6 +181,27 @@ function hls(segment: string, camera: string): string {
   return `/api/hls/RecentClips/${segment}/${segment}/${camera}/stream.m3u8`;
 }
 
+it("orders background date reads by request and gives individual dates priority", async () => {
+  const dates = ["2026-10-03", "2026-10-05", "2026-10-04"];
+  for (const date of dates) {
+    provider.add(`RecentClips/${date}`, true);
+    provider.add(`RecentClips/${date}/${date}_10-00-00-front.mp4`);
+  }
+  await start();
+  const { GDriveLiteClient } = await import("./gdrive-lite.js");
+  const clocks = vi.spyOn(GDriveLiteClient.prototype, "captureTime");
+  try {
+    const responses = await Promise.all(dates.map((date, i) =>
+      request(`/api/archive/RecentClips/${date}${i < 2 ? "?batch=1" : ""}`)));
+    expect(responses.map((r) => r.status)).toEqual([200, 200, 200]);
+    const priorities = new Map(clocks.mock.calls.map(([file, options]) =>
+      [file.name.slice(0, 10), typeof options === "object" ? options.priority : undefined]));
+    expect(dates.map((date) => priorities.get(date))).toEqual([2, 3, 1]);
+  } finally {
+    clocks.mockRestore();
+  }
+});
+
 describe("conditional archive days", () => {
   const date = "2026-10-02";
   const id = date + "_10-00-00";

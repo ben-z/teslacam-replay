@@ -111,8 +111,8 @@ describe("archive resource API", () => {
     expect(show).toHaveBeenCalledOnce();
     expect(show.mock.calls[0][0]).toBe(day);
     expect(fetch.mock.calls.slice(1)).toEqual([
-      ["/api/archive/RecentClips/2026-11-01?catalog=latest&preview=1", { cache: "no-store", priority: "low" }],
-      ["/api/archive/RecentClips/2026-11-01?catalog=latest", { cache: "no-store", priority: "low", headers: { "If-None-Match": tag } }],
+      ["/api/archive/RecentClips/2026-11-01?catalog=latest&preview=1&batch=1", { cache: "no-store", priority: "low" }],
+      ["/api/archive/RecentClips/2026-11-01?catalog=latest&batch=1", { cache: "no-store", priority: "low", headers: { "If-None-Match": tag } }],
     ]);
     fetch.mockResolvedValueOnce(Response.json({ type: key.type, dates: [key.date] }));
     await fetchArchiveCatalog(key.type);

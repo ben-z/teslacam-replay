@@ -358,6 +358,15 @@ and first segment in a six-connection browser. Individual date and player
 requests bypass this queue. HTTP/2, HTTP/3 and unknown transports keep
 their native concurrency.
 
+Large Recent batches also mark each request with `batch=1`. Camera
+header reads have one shared limit of 128. A free slot goes first to
+a short Saved or Sentry folder, then a standalone Recent date, then
+the earliest batch date with a waiting read. Later pages for the same
+date keep their place. Idle slots can serve other dates while a listing
+arrives. An active download always finishes, and a second reader can
+join an existing scan. Date ordering affects neither the returned
+events nor the eligibility of a cached clock.
+
 Select **journey** to extend the third visit. It jumps to ten seconds before
 the first file change in Saved and plays through it. The boundary gap is
 the time between two video frame presentations, including one normal frame

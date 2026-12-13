@@ -29,7 +29,7 @@ describe("media work pool", () => {
     const first = await pool.acquire();
     const order: string[] = [];
     const run = async (name: string, background: boolean) => {
-      const release = await pool.acquire({ background });
+      const release = await pool.acquire({ priority: background ? 1 : 0 });
       order.push(name);
       release!();
     };
@@ -38,6 +38,30 @@ describe("media work pool", () => {
     first!();
     await Promise.all(pending);
     expect(order).toEqual(["event", "day one", "day two"]);
+  });
+
+  it("serves the next page of an older batch ahead of later batches and removes cancelled priorities", async () => {
+    const pool = new WorkPool(1, 5);
+    const first = await pool.acquire({ priority: 2 });
+    const order: string[] = [];
+    const run = async (name: string, priority: number) => {
+      const release = await pool.acquire({ priority });
+      expect(release).toBeTypeOf("function");
+      order.push(name);
+      release!();
+    };
+    const queued = [run("later day", 3), run("next page", 2), run("last page", 2)];
+    const controller = new AbortController();
+    const cancelled = pool.acquire({ signal: controller.signal, priority: 1 });
+    queued.push(run("event", 0));
+    expect(await pool.acquire()).toBeNull();
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+    queued.push(run("single date", 1));
+    first!();
+    first!();
+    await Promise.all(queued);
+    expect(order).toEqual(["event", "single date", "next page", "last page", "later day"]);
   });
 
   it("immediately makes room when the last viewer of a queued download leaves", async () => {

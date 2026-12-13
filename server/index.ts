@@ -283,7 +283,9 @@ app.get("/api/archive/:type/:date", async (c) => {
   const preview = !previous && c.req.query("preview") === "1" ? library.previewDay(type, date) : undefined;
   c.header("Cache-Control", preview ? "private, no-store" : "no-cache");
   if (preview) c.header("X-Archive-Preview", "1");
-  const { events, etag } = preview ?? await library.archiveDay(type, date, c.req.query("catalog"), previous);
+  const { events, etag } = preview ?? await library.archiveDay(type, date, {
+    token: c.req.query("catalog"), previous, background: c.req.query("batch") === "1",
+  });
   if (etag) c.header("ETag", etag);
   if (events === null) return c.body(null, 304);
   return c.json({ type, date, events: publicEvents(events) });

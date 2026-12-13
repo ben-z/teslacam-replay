@@ -99,14 +99,16 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
       () => scanEventFolder(drive, type, folder, files));
   }
 
-  function archiveDay(type: EventType, date: string, token?: string, previous?: string): Promise<DayRead> {
+  function archiveDay(type: EventType, date: string, {
+    token, previous, background,
+  }: { token?: string; previous?: string; background?: boolean }): Promise<DayRead> {
     const catalog = folderCatalogs.get(type);
     const reuse = catalog && catalog.token === token && Date.now() < catalog.started + CATALOG_REUSE_MS && catalog.byDay.has(date);
     const known = reuse ? catalog : undefined;
     const validator = isDayETag(previous) ? previous : undefined;
     return pendingDays.run(`${type}/${date}/${known?.token ?? ""}/${validator ?? ""}`,
       () => type === "RecentClips"
-        ? recentArchive.snapshot(date, known?.byDay.get(date)?.[0], validator)
+        ? recentArchive.snapshot(date, { folder: known?.byDay.get(date)?.[0], previous: validator, background })
         : eventIndex.readDay(type, date, () => readDay(type, date, known, { previous: validator })));
   }
 

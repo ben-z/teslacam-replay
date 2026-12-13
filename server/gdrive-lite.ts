@@ -237,18 +237,18 @@ export class GDriveLiteClient {
     return response;
   }
 
-  async captureTime(file: DriveEntry, mode?: "bulk" | "cached"): Promise<number> {
+  async captureTime(file: DriveEntry, mode?: { priority: number } | "cached"): Promise<number> {
     const source = this.fileSource(file);
     this.streamSource(source);
-    return this.captureTimes.read(source, mode === "bulk"
-      ? { bulk: true, readRange: (file, start, end) => this.readRange(file, start, end, true) }
+    return this.captureTimes.read(source, typeof mode === "object"
+      ? { bulk: true, readRange: (file, start, end) => this.readRange(file, start, end, mode.priority) }
       : { preferTail: true, cachedOnly: mode === "cached" });
   }
 
-  private async readRange(source: DriveFileSource, start: number, end: number, bulk = false): Promise<Buffer> {
+  private async readRange(source: DriveFileSource, start: number, end: number, priority = 0): Promise<Buffer> {
     const stream = this.streamSource(source);
     // Short event folders take priority over a week of Recent footage.
-    const release = await this.captureReads.acquire({ background: bulk });
+    const release = await this.captureReads.acquire({ priority });
     if (!release) throw new Error("Too many pending camera reads");
     const endRead = timeDrive("header");
     try {

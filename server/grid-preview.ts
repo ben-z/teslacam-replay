@@ -66,7 +66,7 @@ export class GridPreviews {
     let timing = "grid-join";
     const data = await this.pending.run(name, signal, async (interested) => {
       const start = performance.now();
-      const release = await this.encoders.acquire({ signal: interested, background });
+      const release = await this.encoders.acquire({ signal: interested, priority: background ? 1 : 0 });
       if (!release) throw new Error("Grid preview workers are busy");
       try {
         const ready = performance.now();
