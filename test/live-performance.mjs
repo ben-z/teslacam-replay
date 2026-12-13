@@ -44,7 +44,9 @@ function observe() {
   }, true);
   document.addEventListener("click", (event) => {
     if (event.target.closest(".browse-card-open")) {
-      Object.assign(marks, { click: performance.now(), shell: null, decoded: null, frame: null, played: null });
+      Object.assign(marks, {
+        click: performance.now(), shell: null, decoded: null, frame: null, played: null, furthest: 0, rewind: 0,
+      });
     }
   }, true);
   document.addEventListener("loadstart", (event) => {
@@ -187,11 +189,27 @@ async function play(page, prefix, grid) {
   stage = prefix + "-play";
   const playAt = await now();
   await button("Play").click();
-  await page.waitForFunction(() => [...document.querySelectorAll("video")].some((v) => !v.paused && v.currentTime >= 1.2));
+  await page.waitForFunction(() => {
+    const video = [...document.querySelectorAll("video")].find((v) => !v.paused && v.currentSrc);
+    if (!video) return false;
+    // Playback can start before the first fragment finishes downloading.
+    // A late buffer notification must never send it back to the beginning.
+    const marks = window.bench;
+    marks.rewind = Math.max(marks.rewind, (marks.furthest - video.currentTime) * 1_000);
+    marks.furthest = Math.max(marks.furthest, video.currentTime);
+    return video.currentTime >= 1.2;
+  });
   await button("Pause").click();
-  const played = await page.evaluate(() => window.bench.played);
+  const { played, rewind, chunkLead } = await page.evaluate(() => {
+    const { played, rewind, click, frame } = window.bench;
+    const firstChunk = performance.getEntriesByType("resource").find((resource) =>
+      resource.startTime >= click && new URL(resource.name).pathname.endsWith(".ts"));
+    return { played, rewind, chunkLead: firstChunk && firstChunk.responseEnd - frame };
+  });
   const before = await page.evaluate(() => [...document.querySelectorAll("video")].find((v) => v.currentSrc).currentTime);
-  report(stage, { playDelay: played - playAt, elapsed: (await now()) - playAt });
+  report(stage, { playDelay: played - playAt, elapsed: (await now()) - playAt, rewind,
+    ...(chunkLead === undefined ? {} : { chunkLead }) });
+  if (rewind >= 150) failed = true;
   stage = prefix + "-seek";
   const start = await now();
   await page.getByRole("slider", { name: "Recording position" }).press("ArrowRight");

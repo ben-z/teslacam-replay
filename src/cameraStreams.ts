@@ -44,7 +44,7 @@ export class CameraStreams {
   }
 
   attach(
-    camera: CameraAngle, video: HTMLVideoElement, source: Source,
+    camera: CameraAngle, video: HTMLVideoElement, source: Source & { focused: boolean },
     onFailure: (camera: CameraAngle) => void,
     onDuration: (camera: CameraAngle, url: string, duration: number) => void,
   ) {
@@ -54,6 +54,7 @@ export class CameraStreams {
     if (Hls.isSupported()) {
       const hls = new Hls({
         startPosition: source.startPosition,
+        progressive: source.focused && source.startPosition === 0,
         maxBufferLength: 10,
         maxMaxBufferLength: 30,
         manifestLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
@@ -61,6 +62,11 @@ export class CameraStreams {
         fragLoadingTimeOut: HLS_LOAD_TIMEOUT_MS,
       });
       stream.hls = hls;
+      // A camera can present the first keyframe before the whole fragment
+      // arrives. Leave later fragments intact for efficient buffered seeks.
+      if (hls.config.progressive) {
+        hls.once(Hls.Events.FRAG_LOADED, () => { hls.config.progressive = false; });
+      }
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal && this.get(camera) === stream) {
           console.warn(`HLS fatal error [${camera}]:`, data.type, data.details);
@@ -86,7 +92,7 @@ export class CameraStreams {
     return stream.hls ? stream.hls.latestLevelDetails?.url === stream.url : stream.video.src === stream.url;
   }
 
-  whenReady(camera: CameraAngle, reused: boolean, notify: () => void) {
+  whenReady(camera: CameraAngle, notify: () => void) {
     const stream = this.get(camera);
     if (!stream) return;
     const { hls, video, url } = stream;
@@ -97,7 +103,9 @@ export class CameraStreams {
       if (this.get(camera) === stream && video.readyState >= 3 && this.ready(camera)) notify();
     };
     hls?.on(Hls.Events.FRAG_BUFFERED, buffered);
-    if (!hls || reused) video.addEventListener("canplay", playable);
+    // With progressive delivery, playback can start before the full
+    // fragment arrives. Accept the first matching signal only.
+    video.addEventListener("canplay", playable);
     return () => {
       hls?.off(Hls.Events.FRAG_BUFFERED, buffered);
       video.removeEventListener("canplay", playable);

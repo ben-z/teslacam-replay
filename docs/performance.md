@@ -110,6 +110,12 @@ network, device, cache ages and recording mix.
    server overlaps the reads and sends seek response headers immediately
    so FFmpeg can release the initial connection while the tail arrives.
    A bounded rewind buffer covers FFmpeg reopening the start of the file.
+   When Focus starts at zero, HLS.js can append part of the first fragment
+   while it is still downloading. It returns to whole fragments after
+   that first load. Streaming every fragment slowed down seeks in tests
+   with audio. Grid, nonzero start positions and native HLS keep their
+   normal loading behavior. A matching `canplay` can arrive before
+   `FRAG_BUFFERED` and must release the initial seek exactly once.
 3. Check focus and grid playback with `npm run test:browser`. The player
    follows decoded video time and adjusts small drift gradually. Camera
    errors should stay local to the affected angle. The test also exercises
@@ -168,6 +174,12 @@ this against a local fixture set `REPLAY_JOURNEY=true` and
 
 - **Library** measures navigation to the first enabled card. **Open**
   measures click to player shell, decoded frame and first presented frame.
+- **Play** reports the delay to playback and the elapsed time to advance
+  1.2 seconds. `rewind` measures the largest backward movement before the
+  first intentional seek. A movement of 150 ms or more fails the check.
+  A positive `chunkLead` means Chrome presented a frame that many
+  milliseconds before the first transport stream response finished.
+  A negative number means the frame followed the completed download.
 - **Grid** measures readiness of all recorded angles, time from Play to
   alignment within 150 ms after advancing one second of footage, and the
   median and largest gaps in the last four seconds. A zero alignment time

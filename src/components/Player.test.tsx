@@ -8,6 +8,8 @@ import { recordingWallTimeMs } from "../playback";
 
 interface HlsDouble {
   url: string;
+  config: { progressive?: boolean };
+  fragmentLoaded: () => void;
   destroyed: boolean;
   video: HTMLVideoElement | null;
   queuedFailure: () => () => void;
@@ -20,13 +22,13 @@ const { instances, runtime } = vi.hoisted(() => ({ instances: [] as HlsDouble[],
 vi.mock("hls.js/light", () => ({
   default: class {
     static isSupported = () => !runtime.native;
-    static Events = { ERROR: "error", LEVEL_LOADED: "levelLoaded", FRAG_BUFFERED: "fragBuffered" };
+    static Events = { ERROR: "error", LEVEL_LOADED: "levelLoaded", FRAG_LOADED: "fragLoaded", FRAG_BUFFERED: "fragBuffered" };
     url = "";
     destroyed = false;
     video: HTMLVideoElement | null = null;
     latestLevelDetails: { url: string; live: boolean; totalduration: number } | null = null;
     handlers = new Map<string, Set<(event: string, data: unknown) => void>>();
-    constructor() { instances.push(this); }
+    constructor(public config: { progressive?: boolean }) { instances.push(this); }
     loadSource(url: string) { this.url = new URL(url, location.href).href; }
     attachMedia(video: HTMLVideoElement) {
       this.video = video;
@@ -37,6 +39,13 @@ vi.mock("hls.js/light", () => ({
       this.handlers.get(event)!.add(callback);
     }
     off(event: string, callback: (event: string, data: unknown) => void) { this.handlers.get(event)?.delete(callback); }
+    once(event: string, callback: () => void) {
+      const handler = () => { this.off(event, handler); callback(); };
+      this.on(event, handler);
+    }
+    fragmentLoaded() {
+      for (const callback of this.handlers.get("fragLoaded") ?? []) callback("fragLoaded", {});
+    }
     destroy() { this.destroyed = true; this.handlers.clear(); }
     queuedFailure() {
       const callbacks = Array.from(this.handlers.get("error") ?? []);
@@ -353,6 +362,35 @@ describe("media clock synchronization", () => {
 });
 
 describe("camera stream lifetime", () => {
+  it("streams only the opening fragment of a focused camera at the start of a file", async () => {
+    const event = recording(["2026-10-21_20-00-00", "2026-10-21_20-01-00"], ["front", "back"]);
+    await open(event, 0);
+    expect(instances[0].config.progressive).toBe(true);
+    instances[0].fragmentLoaded();
+    expect(instances[0].config.progressive).toBe(false);
+    await open(event, 12);
+    expect(instances.at(-1)!.config.progressive).toBe(false);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" })); });
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Next segment"]')!.click());
+    const grid = instances.filter((hls) => !hls.destroyed);
+    expect(grid).toHaveLength(2);
+    expect(grid.every((hls) => hls.config.progressive === false)).toBe(true);
+  });
+
+  it("does not rewind a playing camera when the rest of its first fragment arrives", async () => {
+    vi.useFakeTimers();
+    await open(recording(["2026-10-21_20-00-00"], ["front"]), 0);
+    const hls = instances[0];
+    const video = hls.video!;
+    Object.defineProperty(video, "readyState", { configurable: true, value: 4 });
+    await act(async () => hls.complete(60));
+    await act(async () => { video.dispatchEvent(new Event("canplay")); });
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Play"]')!.click());
+    video.currentTime = 0.55;
+    await act(async () => hls.buffered());
+    expect(video.currentTime).toBe(0.55);
+  });
+
   it("releases native HLS when the video leaves the player", async () => {
     runtime.native = true;
     vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
