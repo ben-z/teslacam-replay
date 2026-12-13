@@ -74,6 +74,22 @@ describe("on-demand grid fragments", () => {
     expect(results.at(-1)).toMatchObject({ status: "rejected", reason: { message: expect.stringContaining("busy") } });
   });
 
+  it("gives a visible frame priority over speculative conversions waiting in the queue", async () => {
+    const previews = new GridPreviews();
+    const signal = new AbortController().signal;
+    const requests = Array.from({ length: 5 }, (_, i) =>
+      previews.read(String(i), { fd: file.fd + i } as FileHandle, 500_000, signal, i === 3));
+    await vi.waitFor(() => expect(encoders).toHaveLength(3));
+    encoders[0].finish("visible");
+    await vi.waitFor(() => expect(encoders).toHaveLength(4));
+    expect(spawn.mock.calls[3][2].stdio[0]).toBe(file.fd + 4);
+    encoders[1].finish("visible");
+    await vi.waitFor(() => expect(encoders).toHaveLength(5));
+    expect(spawn.mock.calls[4][2].stdio[0]).toBe(file.fd + 3);
+    for (const encoder of encoders.slice(2)) encoder.finish("grid");
+    await Promise.all(requests);
+  });
+
   it("retains recently requested fragments within the byte budget", async () => {
     const previews = new GridPreviews(6);
     const signal = new AbortController().signal;

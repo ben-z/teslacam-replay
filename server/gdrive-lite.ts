@@ -119,7 +119,7 @@ export class GDriveLiteClient {
   private readonly listTimeoutMs: number;
   private readonly metadataTimeoutMs: number;
   private readonly readTimeoutMs: number;
-  private readonly pendingLists = new InFlight<DriveList>();
+  private readonly pendingPages = new InFlight<DriveList>();
   private readonly pendingPaths = new InFlight<DriveEntry>();
   private readonly pendingTexts = new InFlight<string>();
   private readonly eventTexts = new Map<string, string>();
@@ -369,11 +369,6 @@ export class GDriveLiteClient {
   }
 
   private async listAll(folder: Partial<DriveFolderRef>): Promise<DriveList> {
-    const cacheKey = `${folder.id ?? ""}\0${folder.resourceKey ?? ""}`;
-    return this.pendingLists.run(cacheKey, () => this.listAllUncached(folder));
-  }
-
-  private async listAllUncached(folder: Partial<DriveFolderRef>): Promise<DriveList> {
     const files: DriveEntry[] = [];
     let folderId = folder.id || "";
     let resourceKey = folder.resourceKey || "";
@@ -433,7 +428,10 @@ export class GDriveLiteClient {
     if (opts.type) params.set("type", opts.type);
     if (opts.orderBy) params.set("orderBy", opts.orderBy);
 
-    return this.metadataRequest("list-page", this.url(`/api/list?${params.toString()}`), this.listTimeoutMs, async (res) => {
+    // A paged scan, a conditional refresh and a folder lookup may all
+    // need this exact page. Never hold it through the caller's movie reads.
+    const url = this.url(`/api/list?${params.toString()}`);
+    return this.pendingPages.run(url, () => this.metadataRequest("list-page", url, this.listTimeoutMs, async (res) => {
       if (!res.ok) {
         throw new Error(`Failed to list Drive folder ${folder.id || "root"}: ${res.status}`);
       }
@@ -445,7 +443,7 @@ export class GDriveLiteClient {
         nextPageToken: data.nextPageToken,
         files: (data.files || []).map((entry) => withAbsoluteUrl(entry, this.baseUrl)),
       };
-    });
+    }));
   }
 
   private filePath(file: DriveEntry, id: string, resourceKey?: string): string {

@@ -9,7 +9,8 @@ import {
 import { mapLimit } from "./map-limit.js";
 import { InFlight } from "./in-flight.js";
 import { RecordingIndex } from "./recording-index.js";
-import { archiveRevision, type DayRead, type DaySnapshot } from "./archive-revision.js";
+import { archiveRevision, type DayRead } from "./archive-revision.js";
+import { sourceIdentity } from "./source-identity.js";
 import { scanRecentClips, type DashcamEvent } from "./scan.js";
 import { recordingWallTimeMs } from "../src/playback.js";
 import { compareRecordingOrder } from "../src/events.js";
@@ -20,7 +21,7 @@ const DATE_FOLDER_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const CLIP_FILE_PATTERN = /^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})-(.+)\.mp4$/;
 
 export class RecentArchive {
-  private readonly pendingDays = new InFlight<DaySnapshot>();
+  private readonly pendingDays = new InFlight<DayRead>();
 
   constructor(private readonly drive: GDriveLiteClient, private readonly index = new RecordingIndex()) {}
 
@@ -38,16 +39,12 @@ export class RecentArchive {
   private async load(date: string, knownFolder?: DriveEntry, previous?: string): Promise<DayRead> {
     const folder = knownFolder ?? await this.findPath(`/RecentClips/${date}`, "folder");
     if (!folder) throw new HTTPException(404, { message: "RecentClips archive day not found" });
-    if (previous) {
-      const { files } = await this.drive.listFolder(this.drive.folderRef(folder));
-      const listings = [{ folder, files }];
-      const etag = archiveRevision("RecentClips", date, listings);
-      if (etag === previous) return { events: null, etag, listings };
-      // Keep this exact listing even if a previous scan is still running.
-      // File and metadata reads share work by revision in the Drive client.
-      return this.scanDay(folder, files, etag);
-    }
-    return this.readDay(folder);
+    // A conditional request needs its own current listing. Other readers
+    // can share a complete scan, including a bookmark on the same date.
+    if (previous) return this.scanDay(folder, previous);
+    const ref = this.drive.folderRef(folder);
+    const key = JSON.stringify([date, ref.id, ref.resourceKey]);
+    return this.pendingDays.run(key, () => this.scanDay(folder));
   }
 
   async dateFolders(): Promise<DriveEntry[]> {
@@ -119,18 +116,35 @@ export class RecentArchive {
     return file;
   }
 
-  private readDay(date: DriveEntry): Promise<DaySnapshot> {
-    const folder = this.drive.folderRef(date);
-    const key = JSON.stringify([date.name, folder.id, folder.resourceKey]);
-    return this.pendingDays.run(key, () => this.scanDay(date));
-  }
+  private async scanDay(date: DriveEntry, previous?: string): Promise<DayRead> {
+    const snapshot = this.index.completeDay("RecentClips", date.name);
+    const clocks = new Map<string, number>();
+    for (const event of snapshot?.events ?? []) {
+      for (const clip of event.clips) {
+        // Only the preferred camera supplied this clock. A new Front for
+        // a formerly rear-only minute must establish its own capture time.
+        const source = clip.sourceByCamera?.[clip.cameras[0]];
+        if (source) clocks.set(sourceIdentity(source), clip.captureTimeMs);
+      }
+    }
+    const captureTime = (file: DriveEntry) => {
+      if (clocks.size) {
+        const { identity } = this.drive.streamSource(this.drive.fileSource(file));
+        const known = clocks.get(identity);
+        if (known !== undefined) return known;
+      }
+      return this.drive.captureTime(file, true);
+    };
 
-  private async scanDay(date: DriveEntry, listedFiles?: DriveEntry[], etag?: string): Promise<DaySnapshot> {
     const entries: DriveEntry[] = [];
     const times = new Map<string, number | undefined>();
-    const processFiles = async (files: DriveEntry[]) => {
+    await this.drive.visitPages(this.drive.folderRef(date), async ({ files }) => {
       for (const file of files) this.validateFile(file, date.name);
       entries.push(...files);
+      // With the same snapshot, a new file already proves the day changed.
+      // Start its read while more pages arrive. After a server restart the
+      // client's validator can still match, so check all pages first.
+      if (previous && snapshot?.etag !== previous) return;
       // A timestamp can straddle pages. Only Front is guaranteed to be the
       // preferred source before we have all cameras for the entire day.
       const fronts = files.filter((file) => file.name.endsWith("-front.mp4"));
@@ -139,20 +153,21 @@ export class RecentArchive {
         times.set(file.name, undefined);
       }
       const read = async (file: DriveEntry) => {
-        times.set(file.name, await this.drive.captureTime(file, true));
+        times.set(file.name, await captureTime(file));
       };
       await mapLimit(fronts, CAPTURE_CONFIG.concurrency, read);
-    };
-    if (listedFiles) await processFiles(listedFiles);
-    else await this.drive.visitPages(this.drive.folderRef(date), ({ files }) => processFiles(files));
+    });
+    const listings = [{ folder: date, files: entries }];
+    const etag = archiveRevision("RecentClips", date.name, listings);
+    if (previous && previous === etag) return { events: null, etag, listings };
     const events = await scanRecentClips({
-      captureTime: async (file) => times.get(file.name) ?? this.drive.captureTime(file, true),
+      captureTime: async (file) => times.get(file.name) ?? captureTime(file),
       fileSource: (file) => this.drive.fileSource(file),
       thumbnailSource: (file) => this.drive.thumbnailSource(file),
     }, entries);
     return {
       events: events.sort(compareRecordingOrder),
-      etag: listedFiles ? etag : archiveRevision("RecentClips", date.name, [{ folder: date, files: entries }]),
+      etag,
     };
   }
 

@@ -56,7 +56,7 @@ export class GridPreviews {
 
   constructor(private readonly budget = 64 * 1024 * 1024) {}
 
-  async read(name: string, file: FileHandle, sourceBytes: number, signal: AbortSignal) {
+  async read(name: string, file: FileHandle, sourceBytes: number, signal: AbortSignal, background = false) {
     const cached = this.recent.get(name);
     if (cached) {
       this.recent.delete(name);
@@ -64,7 +64,7 @@ export class GridPreviews {
       return cached;
     }
     return this.pending.run(name, signal, async (interested) => {
-      const release = await this.encoders.acquire({ signal: interested });
+      const release = await this.encoders.acquire({ signal: interested, background });
       if (!release) throw new Error("Grid preview workers are busy");
       try {
         const bytes = await encode(file, sourceBytes, interested);

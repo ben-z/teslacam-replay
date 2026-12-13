@@ -47,7 +47,7 @@ export function createRecordingLibrary(drive: GDriveLiteClient, scanConcurrency:
       const catalog = folderCatalogs.get(type);
       if (!catalog || catalog.started < since || !catalog.dates.length) return [];
       const date = catalog.dates[0];
-      const day = eventIndex.preview(type, date, since);
+      const day = eventIndex.completeDay(type, date, since);
       return day ? [{ type, dates: catalog.dates, date, ...day }] : [];
     });
   }

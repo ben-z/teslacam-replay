@@ -71,7 +71,7 @@ describe("recording index partitions", () => {
     const source = "SavedClips";
     const thumb = (id: string) => index.listedFile(source, id, "thumb.png");
     await index.readDay(source, date, async () => ({ events: null, etag: "b", listings }));
-    expect(index.preview(source, date, 0)).toBeUndefined();
+    expect(index.completeDay(source, date, 0)).toBeUndefined();
     expect(index.listedFile("SentryClips", folders[0], "thumb.png")).toBeUndefined();
     expect(thumb(folders[0])).toBe(listings[0].files[0]);
     await index.readEvent(source, folders[0], async () => null);
@@ -104,7 +104,7 @@ describe("recording index partitions", () => {
     release();
     await scan;
     expect(index.get(source, first.id)).toBe(updated);
-    expect(index.preview(source, date, 0)?.etag).toBe("v2");
+    expect(index.completeDay(source, date, 0)?.etag).toBe("v2");
   });
 
   it.each([true, false])("ignores a preview that finished after a newer day scan (missing=%s)", async (missing) => {

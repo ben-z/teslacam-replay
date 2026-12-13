@@ -372,7 +372,10 @@ try {
     let recent;
     for (let run = 1; run <= 3; run++) recent = await visit(page, run, address);
     if (process.env.REPLAY_JOURNEY === "true") {
-      await measureJourney(page, (name) => { stage = "visit3-journey-" + name; }, (values) => report(stage, values));
+      await measureJourney(page, (name) => { stage = "visit3-journey-" + name; }, (values) => {
+        report(stage, values);
+        if (values.failed) failed = true;
+      });
       if (recent) {
         stage = "visit3-journey-bookmark";
         report(stage, await measureRecentBookmark(page, recent, origin));

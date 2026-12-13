@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prepareNextClip } from "./clipPrefetch";
+import { prepareGridChunk, prepareNextClip } from "./clipPrefetch";
 import type { DashcamEvent } from "./types";
 
 const clip = {
@@ -20,6 +20,81 @@ beforeEach(() => {
   vi.stubGlobal("fetch", request);
 });
 afterEach(() => vi.unstubAllGlobals());
+
+describe("preparing a short grid seek", () => {
+  const directory = "https://example.org" + manifest + "grid-v1/";
+  const playlist = directory + "stream.m3u8";
+  const next = directory + "chunk_0123456789abcdef_007.ts";
+  const xhr = () => Object.assign(new EventTarget(), { open: vi.fn() }) as unknown as XMLHttpRequest;
+
+  it("hands the already downloaded bytes to the player and releases them after use", async () => {
+    request.mockResolvedValueOnce(new Response("video", { headers: { "Content-Length": "5" } }));
+    const prepared = prepareGridChunk(playlist, next)!;
+    const target = xhr();
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    try {
+      await prepared.attach(target);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0][1]).toMatchObject({ priority: "low", headers: { "X-Playback-Prefetch": "1" } });
+      expect(target.open).toHaveBeenCalledWith("GET", expect.stringMatching(/^blob:/), true);
+      const retry = xhr();
+      await prepared.attach(retry);
+      expect(retry.open).not.toHaveBeenCalled();
+      target.dispatchEvent(new Event("loadend"));
+      prepared.cancel();
+      expect(revoke).toHaveBeenCalledOnce();
+    } finally {
+      revoke.mockRestore();
+    }
+  });
+
+  it("releases the local URL even if the angle closes before the player starts reading", async () => {
+    request.mockResolvedValueOnce(new Response("video", { headers: { "Content-Length": "5" } }));
+    const prepared = prepareGridChunk(playlist, next)!;
+    const target = xhr();
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    try {
+      await prepared.attach(target);
+      prepared.cancel();
+      expect(revoke).toHaveBeenCalledWith(vi.mocked(target.open).mock.calls[0][1]);
+      target.dispatchEvent(new Event("loadend"));
+      expect(revoke).toHaveBeenCalledOnce();
+    } finally {
+      revoke.mockRestore();
+    }
+  });
+
+  it("leaves a failed or truncated response to the normal player loader", async () => {
+    request.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(new Response("partial", { headers: { "Content-Length": "40" } }))
+      .mockResolvedValueOnce(new Response("error", { status: 503, headers: { "Content-Length": "5" } }));
+    for (let i = 0; i < 3; i++) {
+      const target = xhr();
+      await prepareGridChunk(playlist, next)!.attach(target);
+      expect(target.open).not.toHaveBeenCalled();
+    }
+  });
+
+  it("aborts a superseded angle and ignores its late response", async () => {
+    request.mockResolvedValueOnce(new Response("video", { headers: { "Content-Length": "5" } }));
+    const prepared = prepareGridChunk(playlist, next)!;
+    const target = xhr();
+    const attaching = prepared.attach(target);
+    prepared.cancel();
+    await attaching;
+    expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(target.open).not.toHaveBeenCalled();
+  });
+
+  it("accepts only a neighboring immutable chunk and respects the network preference", () => {
+    for (const url of [next + "?v=1", playlist, next.replace("front", "back"), next.replace("example.org", "example.com")]) {
+      expect(prepareGridChunk(playlist, url)).toBeUndefined();
+    }
+    vi.stubGlobal("navigator", { connection: { saveData: true } });
+    expect(prepareGridChunk(playlist, next)).toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+  });
+});
 
 describe("preparing the next video", () => {
   it("keeps data saver active across file changes", async () => {

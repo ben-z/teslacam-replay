@@ -64,8 +64,9 @@ export class RecordingIndex {
     return file;
   }
 
-  /** A startup preview must be recent, complete and revalidatable. */
-  preview(type: EventType, date: string, since: number): DaySnapshot | undefined {
+  /** Only a complete scan has trustworthy per-camera capture times.
+   * Startup previews also require a recent check. */
+  completeDay(type: EventType, date: string, since = 0): DaySnapshot | undefined {
     const day = this.days.get(dayKey(type, date));
     if (day && day.checkedAt >= since && day.complete?.etag) return day.complete;
   }

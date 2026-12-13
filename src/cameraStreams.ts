@@ -1,5 +1,6 @@
 import Hls, { type FragBufferedData } from "hls.js/light";
 import { bufferedAhead, SYNC_THRESHOLD } from "./cameraSync";
+import { prepareGridChunk } from "./clipPrefetch";
 import type { CameraAngle } from "./types";
 
 // A cold manifest may wait for server-side segmentation.
@@ -19,6 +20,29 @@ interface Source {
 interface Stream extends Source {
   video: HTMLVideoElement;
   hls?: Hls;
+}
+
+function prepareShortSeek(hls: Hls, stream: Stream) {
+  hls.once(Hls.Events.FRAG_LOADING, (_, { frag }) => {
+    const remaining = frag.end - stream.startPosition;
+    if (remaining <= 0 || remaining >= 0.6 || typeof frag.sn !== "number") return;
+    const details = hls.latestLevelDetails;
+    // Don't compete with ongoing segmentation on a growing playlist.
+    if (!details || details.live) return;
+    const nextNumber = frag.sn + 1;
+    const nextUrl = details.fragments.find((item) => item.sn === nextNumber)?.url;
+    if (!nextUrl) return;
+    const prepared = prepareGridChunk(stream.url, nextUrl);
+    if (!prepared) return;
+    hls.once(Hls.Events.DESTROYING, prepared.cancel);
+    // HLS.js leaves the original URL intact when this hook doesn't open
+    // the request. Consume only this fragment, once, including on retry.
+    hls.config.xhrSetup = (xhr, url) => {
+      if (url !== nextUrl) return;
+      hls.config.xhrSetup = undefined;
+      return prepared.attach(xhr);
+    };
+  });
 }
 
 /** One live attachment per camera. The attachment is also the generation
@@ -87,6 +111,7 @@ export class CameraStreams {
       });
       stream.hls = hls;
       hls.on(Hls.Events.FRAG_BUFFERED, this.balanceBuffers);
+      if (source.preview && source.startPosition > 0) prepareShortSeek(hls, stream);
       // A camera can present the first keyframe before the whole fragment
       // arrives. Leave later fragments intact for efficient buffered seeks.
       if (hls.config.progressive) {

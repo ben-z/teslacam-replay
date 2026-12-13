@@ -78,6 +78,29 @@ export async function measureJourney(page, begin, report) {
   } else {
     report({ skipped: 1 });
   }
+  begin("telemetry");
+  const opened = await now();
+  await button("Driving data").click();
+  await page.waitForFunction(() => {
+    const state = document.querySelector(".driving-data-status");
+    return state && !state.textContent.startsWith("Loading");
+  });
+  // Never export a location, vehicle value, error text or recording ID.
+  const telemetry = await page.evaluate((start) => {
+    const state = document.querySelector(".driving-data-status");
+    const responses = performance.getEntriesByType("resource").filter((entry) =>
+      entry.startTime >= start && new URL(entry.name).pathname.endsWith("/telemetry"));
+    const entry = responses.at(-1);
+    const timing = (name) => entry?.serverTiming.find((metric) => metric.name === name)?.duration ?? 0;
+    return {
+      ms: performance.now() - start, requests: responses.length, bytes: entry?.transferSize ?? 0,
+      status: entry?.responseStatus ?? 0, app: timing("app"), drive: timing("drive"),
+      movie: timing("movie-read"), frame: Number(state.textContent.startsWith("Showing")),
+      failed: Number(state.getAttribute("role") === "alert" || !entry),
+    };
+  }, opened);
+  report(telemetry);
+  await button("Driving data").click();
   await button("Back to browse").click();
   await card.waitFor();
 

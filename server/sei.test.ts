@@ -298,6 +298,21 @@ describe("Tesla vehicle data integrity", () => {
     expect((await extractTelemetryFromBuffer(source))?.frameTimesMs).toEqual([0, 40]);
   });
 
+  it.each([0, 1])("corrects a full-length encoder delay on reordered frames for edit version %s", async (editVersion) => {
+    const source = movie([teslaFrame(1, 1), teslaFrame(3, 3), teslaFrame(2, 2)], [1024, 1024, 1024],
+      { edits: true, editVersion, composition: [2048, 3072, 1024], timescale: 15360, movieTimescale: 1000 });
+    writeTableValue(source, "elst", editVersion === 1 ? 20 : 12, 2048);
+    const result = await extractTelemetryFromBuffer(source);
+    expect(result?.frameTimesMs).toEqual([0, 1000 / 15, 2000 / 15]);
+    expect(result?.frames.map((frame) => frame.frameSeqNo)).toEqual([1, 2, 3]);
+  });
+
+  it("refuses an edit that would trim the last presented frame", async () => {
+    const source = movie([teslaFrame(1, 1), teslaFrame(2, 2)], [40, 40], { edits: true, composition: [40, 60] });
+    writeTableValue(source, "elst", 12, 40);
+    await expect(extractTelemetryFromBuffer(source)).rejects.toThrow("full-length identity edit");
+  });
+
   it.each([
     { offset: 8, value: 20 },
     { offset: 12, value: 1 },

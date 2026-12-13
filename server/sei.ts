@@ -205,8 +205,10 @@ class Mp4Parser {
     if (runs.length === 0 || chunkCount === 0) throw new Error("MP4 video sample chunks are empty");
 
     const mdats = top.filter((box) => box.type === "mdat");
-    const samples: VideoSample[] = [];
+    const samples: { offset: number; size: number; pts: number; nalLengthSize: number }[] = [];
     let decodeTime = 0;
+    let firstPresentation = Infinity;
+    let lastEnd = -Infinity;
     let runIndex = 0;
     for (let chunk = 1; chunk <= chunkCount; chunk++) {
       if (runIndex + 1 < runs.length && runs[runIndex + 1].firstChunk === chunk) runIndex++;
@@ -223,12 +225,15 @@ class Mp4Parser {
         }
         const presentationTime = decodeTime + composition[sample];
         if (!Number.isSafeInteger(presentationTime) || !Number.isSafeInteger(decodeTime + durations[sample])) throw new Error("MP4 sample timing exceeds safe integer range");
-        samples.push({ offset, size, timeMs: presentationTime / timescale * 1000, nalLengthSize: nalLengths[run.description - 1] });
+        samples.push({ offset, size, pts: presentationTime, nalLengthSize: nalLengths[run.description - 1] });
+        firstPresentation = Math.min(firstPresentation, presentationTime);
+        lastEnd = Math.max(lastEnd, presentationTime + durations[sample]);
         decodeTime += durations[sample];
         offset += size;
       }
     }
     if (samples.length !== sampleCount) throw new Error("MP4 chunk sample count does not match video samples");
+    let origin = 0;
     const edits = track.boxes.filter((box) => box.type === "edts");
     if (edits.length > 1) throw new Error("MP4 video track has duplicate edit lists");
     if (edits.length === 1) {
@@ -242,17 +247,22 @@ class Mp4Parser {
       const mediaTime = wide ? this.view.getBigInt64(pos + 8) : BigInt(this.view.getInt32(pos + 4));
       const rate = pos + (wide ? 16 : 8);
       const movieScale = this.timescale(this.requireBox(movieBoxes, "mvhd"));
-      // Tesla's full-length edit changes neither the media origin nor its rate.
-      // Other edit layouts require an explicit presentation-time transform.
-      if (mediaTime !== 0n || this.view.getInt16(rate) !== 1 || this.view.getInt16(rate + 2) !== 0 || duration * BigInt(timescale) !== BigInt(decodeTime) * BigInt(movieScale)) {
+      // With reordered frames, an edit can remove just the encoder delay.
+      // Accept that offset only when it spans the entire presentation. A
+      // trim, a gap or a rate change requires a different timeline.
+      const delayOnly = mediaTime > 0n && mediaTime === BigInt(firstPresentation) &&
+        Number.isSafeInteger(lastEnd) && lastEnd - firstPresentation === decodeTime;
+      if ((mediaTime !== 0n && !delayOnly) || this.view.getInt16(rate) !== 1 || this.view.getInt16(rate + 2) !== 0 ||
+          duration * BigInt(timescale) !== BigInt(decodeTime) * BigInt(movieScale)) {
         throw new Error("MP4 vehicle data supports only a full-length identity edit");
       }
+      origin = Number(mediaTime);
     }
     const byOffset = [...samples].sort((a, b) => a.offset - b.offset);
     if (byOffset.some((sample, i) => i > 0 && sample.offset < byOffset[i - 1].offset + byOffset[i - 1].size)) {
       throw new Error("MP4 video samples overlap");
     }
-    return samples;
+    return samples.map(({ pts, ...sample }) => ({ ...sample, timeMs: (pts - origin) / timescale * 1000 }));
   }
 
   /** Strip H.264 emulation prevention bytes (0x00 0x00 0x03 -> 0x00 0x00) */
