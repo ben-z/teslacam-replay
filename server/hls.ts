@@ -70,12 +70,16 @@ export function hlsManifestPath(
 }
 
 function codecArgs(): string[] {
-  if (!HLS_BITRATE) return ["-c", "copy"];
+  if (!hlsEncoder) return ["-c", "copy"];
   const scale = HLS_WIDTH ? ["-vf", `scale=${HLS_WIDTH}:-2`] : [];
-  if (hlsEncoder === "h264_videotoolbox") {
-    return [...scale, "-c:v", "h264_videotoolbox", "-b:v", HLS_BITRATE, "-c:a", "aac", "-b:a", "64k"];
-  }
-  return [...scale, "-c:v", "libx264", "-preset", "fast", "-b:v", HLS_BITRATE, "-c:a", "aac", "-b:a", "64k"];
+  const preset = hlsEncoder === "libx264" ? ["-preset", "fast"] : [];
+  // The HLS muxer can only split on keyframes. Encoder defaults can
+  // otherwise keep several seconds in the first fragment, even at 1s HLS.
+  return [
+    ...scale, "-c:v", hlsEncoder, ...preset, "-b:v", HLS_BITRATE,
+    "-force_key_frames", `expr:gte(t,n_forced*${HLS_CONFIG.segmentDurationSeconds})`,
+    "-c:a", "aac", "-b:a", "64k",
+  ];
 }
 
 export interface HlsSource extends Movie {
@@ -352,6 +356,9 @@ export function ensureHlsSegments(
   // Chunk URLs are immutable. A different encoder, bitrate, scale or
   // segmentation policy must never reuse cached bytes from a previous build.
   const variant = [HLS_CACHE_VERSION, HLS_ENCODING_LABEL, hlsEncoder, HLS_CONFIG.segmentDurationSeconds, source.identity];
+  // A changed encoder profile needs new immutable chunk URLs. Preserve
+  // existing stream-copy URLs when re-encoding is disabled.
+  if (hlsEncoder) variant.push(...codecArgs());
   const sourceHash = createHash("sha256").update(JSON.stringify(variant)).digest("hex").slice(0, 16);
   // A stale URL must never regenerate new bytes under an old revision.
   if (typeof target === "string" && (!HLS_CHUNK_NAME.test(target) || !target.startsWith(`chunk_${sourceHash}_`))) {

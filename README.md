@@ -85,6 +85,8 @@ docker run -d \
 
 The production frontend and API use the same HTTPS origin. Local development uses the Vite proxy to the API on port 3001.
 
+The first Docker build compiles FFmpeg and FFprobe and may take several minutes. BuildKit can reuse the media stage on later builds. The image supports the viewer’s MP4, HLS and MPEG-TS operations, including H.264 and HEVC input, AAC audio and libx264 encoding. See [the build script](deploy/build-ffmpeg.sh) for the full list. The image includes the matching FFmpeg source, build script and license under `/usr/local/share/ffmpeg`. A local installation can continue to use the system FFmpeg.
+
 Release images use `ghcr.io/ben-z/teslacam-replay:sha-<full commit SHA>`. The app runs as UID and GID 65532. If you mount a cache, make its directory writable by this user.
 
 ## Environment Variables

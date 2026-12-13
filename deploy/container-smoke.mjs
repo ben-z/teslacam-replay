@@ -16,6 +16,7 @@ const recording = "2026-10-22_12-00-00";
 const created = "2026-10-22T12:00:00Z";
 execFileSync("ffmpeg", [
   "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=36",
+  "-f", "lavfi", "-i", "sine=sample_rate=48000", "-c:a", "aac",
   "-t", "4", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-bf", "0", "-g", "36",
   "-metadata", "creation_time=" + created, "/tmp/smoke.mp4",
 ]);
@@ -116,6 +117,7 @@ assert.equal(checked.status, 304);
 const base = `/api/hls/SavedClips/${recording}/${recording}/front/`;
 const manifest = await (await request(base + "stream.m3u8?start=10")).text();
 assert.match(manifest, /#EXT-X-ENDLIST/);
+assert.equal(manifest.match(/^#EXTINF:/gm)?.length, 4, "Expected one keyframe per second");
 assert(ranges.includes("bytes=0-"), "video stream was not requested");
 const chunk = manifest.match(/^chunk_[0-9a-f]{16}_000\.ts$/m)?.[0];
 assert(chunk, "Expected FFmpeg to publish a media chunk");
@@ -139,11 +141,24 @@ const reduced = Buffer.from(await compact.arrayBuffer());
 assert(reduced.length < transportBytes.length, "Data saver enlarged the test fragment");
 assert.equal(compact.headers.get("Content-Length"), String(reduced.length));
 assert.equal(compact.headers.get("Cache-Control"), "private, max-age=86400, immutable");
-const info = JSON.parse(execFileSync("ffprobe", [
-  "-loglevel", "error", "-f", "mpegts", "-select_streams", "v:0", "-count_frames",
-  "-show_entries", "stream=width,height,nb_read_frames", "-of", "json", "pipe:0",
-], { input: reduced }));
-assert.deepEqual(info.streams[0], { width: 512, height: 288, nb_read_frames: "18" });
+function tracks(input) {
+  const { streams } = JSON.parse(execFileSync("ffprobe", [
+    "-loglevel", "error", "-f", "mpegts", "-count_frames",
+    "-show_entries", "stream=codec_name,width,height,nb_read_frames,start_time", "-of", "json", "pipe:0",
+  ], { input }));
+  assert.deepEqual(streams.map((stream) => stream.codec_name), ["h264", "aac"]);
+  return streams;
+}
+const [originalVideo, originalAudio] = tracks(transportBytes);
+const [video, audio] = tracks(reduced);
+assert.equal(originalVideo.width, process.env.HLS_BITRATE ? Number(process.env.HLS_WIDTH || 640) : 640);
+assert.equal(originalVideo.nb_read_frames, "36");
+assert.equal(video.width, 512);
+assert.equal(video.height, 288);
+assert.equal(video.nb_read_frames, "18");
+assert(Math.abs(Number(video.start_time) - Number(originalVideo.start_time)) < 1 / 18);
+assert(Number(audio.nb_read_frames) > 0);
+assert.deepEqual(audio, originalAudio, "Data saver changed the audio timing or frame count");
 assert.deepEqual(Buffer.from(await (await request(preview + chunk)).arrayBuffer()), reduced);
 assert.deepEqual(Buffer.from(await (await request(base + chunk)).arrayBuffer()), transportBytes);
 assert.equal(ranges.length, reads, "A cached playlist reread the movie");

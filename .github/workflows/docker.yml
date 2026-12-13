@@ -119,6 +119,9 @@ jobs:
           build-args: SOURCE_SHA=${{ needs.prepare.outputs.sha }}
           context: .
           platforms: ${{ matrix.platform }}
+          # Retain the media toolchain stage across application changes.
+          cache-from: type=gha,scope=teslacam-replay-${{ matrix.architecture }}
+          cache-to: type=gha,scope=teslacam-replay-${{ matrix.architecture }},mode=max,ignore-error=true
           push: true
           tags: ${{ env.IMAGE_REGISTRY }}/${{ env.APP_IMAGE_NAME }}:sha-${{ needs.prepare.outputs.sha }}-${{ matrix.architecture }}
 
