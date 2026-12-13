@@ -481,6 +481,29 @@ full camera files on the server and consumes Drive bandwidth. Run it when
 that traffic is appropriate. The first visit has a fresh browser profile.
 Server and sidecar caches may already be warm.
 
+To compare the actual viewing modes without imposing a network limit,
+enable **compare_grid**. This adds six separate browser profiles after the
+other tests. Each opens the first Saved recording at 1280 × 800, plays in
+Focus, seeks, enters Grid and then selects the requested rate. At each of
+1× and 2× the order is Auto, Standard and Data saver. Auto starts with no
+saved preference. The fixed modes are set before opening the recording so
+a quality switch does not inflate startup time. The profiles have empty
+browser caches and share the server, including conversions made by earlier
+tests. This can transfer hundreds of additional megabytes. Leave it off
+for a regular archive check.
+
+Compare the `compare-auto`, `compare-standard` and `compare-preview` rows
+at the same rate. They cover twelve seconds after Play when the current
+file is long enough, otherwise five. Check `elapsed` before comparing
+progress. `shownMin` and `shownMax` are the smallest and largest per-camera
+counts of total frames minus dropped frames during the sample. Divide by
+elapsed seconds to estimate presentation rate. The counters come from
+the browser and can reset on a quality change. They do not measure the
+physical display. `switchedAt` is the time in milliseconds to the first
+observed quality change after Play, or zero if none was observed. Read
+it alongside `smallStart` and `smallEnd`. A well-aligned grid can still
+lose many frames, even on a fast link.
+
 The `library` row measures the first response byte, the mounted library
 shell, the first enabled card and the time from shell to card. If the
 server preview finishes before that card, `afterPreview` measures the
