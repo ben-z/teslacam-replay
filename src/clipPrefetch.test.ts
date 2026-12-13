@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareNextClip } from "./clipPrefetch";
-import type { DashcamEvent } from "./types";
+import { GRID_PREVIEW_PATH, type DashcamEvent } from "./types";
 
 const clip = {
   timestamp: "2026-10-21_20-01-00", cameras: ["front", "back"], durationSec: 60, captureTimeMs: 0,
@@ -28,7 +28,7 @@ describe("preparing the next video", () => {
       : new Response("video", { headers: { "Content-Length": "5" } }));
     const cancel = prepareNextClip(event, clip, null, true);
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
-    for (const [url] of request.mock.calls) expect(String(url)).toContain("/grid-v1/");
+    for (const [url] of request.mock.calls) expect(String(url)).toContain(`/${GRID_PREVIEW_PATH}/`);
     cancel?.();
   });
 

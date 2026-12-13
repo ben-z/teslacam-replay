@@ -167,6 +167,8 @@ export async function measureJourney(page, begin, report) {
   await page.waitForFunction(() => [...document.querySelectorAll("video")].some((v) =>
     v.currentSrc && !v.seeking && v.readyState >= 3 && Math.abs(v.currentTime - 5) < 0.2));
   const position = Number(await slider.getAttribute("aria-valuenow"));
+  // Reopen in Focus with the same saved preference as the boundary test.
+  await page.evaluate(() => sessionStorage.setItem("teslacam-grid-quality", "preview"));
   await page.reload({ waitUntil: "domcontentloaded" });
   await playable();
   const resumed = await page.evaluate((position) => {
@@ -177,6 +179,14 @@ export async function measureJourney(page, begin, report) {
   }, position);
   report({ ...resumed, failed: Number(resumed.shift > 20 || resumed.media > 200 || !resumed.paused || page.url() !== link) });
 
+  if (await button("Grid").isVisible() && await button("Grid").isEnabled()) {
+    begin("paused");
+    const result = await measurePausedGrid(page, position);
+    report({ ...result, failed: Number(result.shift > 50 || result.chunks < result.cameras) });
+    await button("Focus").click();
+    await playable();
+  }
+
   begin("backstep");
   const startStep = await now();
   await button("Back 5 seconds").click();
@@ -184,6 +194,27 @@ export async function measureJourney(page, begin, report) {
     v.currentSrc && v.paused && !v.seeking && v.readyState >= 2 && v.currentTime < 0.2));
   const atStart = Number(await slider.getAttribute("aria-valuenow")) === 0 && await button("Back 5 seconds").isDisabled();
   report({ ms: await now() - startStep, failed: Number(!atStart || page.url() !== link) });
+}
+
+// Check the actual decoders. The position slider and quality selector
+// can both be correct while a paused camera is waiting indefinitely.
+export async function measurePausedGrid(page, position) {
+  const start = await page.evaluate(() => performance.now());
+  await page.getByRole("button", { name: "Grid", exact: true }).click();
+  if (await page.getByLabel("Grid quality").inputValue() !== "preview") throw new Error();
+  const ready = await page.waitForFunction(({ start, position }) => {
+    const active = [...document.querySelectorAll(".player-focus-cell")].map((node) => node.parentElement.querySelector("video"));
+    if (!active.length || !active.every((v) => v?.currentSrc && v.paused && v.readyState >= 2 &&
+        !v.seeking && v.videoWidth > 0 && v.videoWidth <= 512)) return false;
+    const requests = performance.getEntriesByType("resource").filter((r) => r.startTime >= start && r.name.includes("/grid-v"));
+    return {
+      ms: performance.now() - start, cameras: active.length,
+      shift: Math.max(...active.map((v) => Math.abs(v.currentTime - position))) * 1000,
+      chunks: requests.filter((r) => new URL(r.name).pathname.endsWith(".ts")).length,
+      playlists: requests.filter((r) => new URL(r.name).pathname.endsWith(".m3u8")).length,
+    };
+  }, { start, position });
+  return ready.jsonValue();
 }
 
 export async function measureSearch(page) {

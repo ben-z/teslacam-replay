@@ -28,7 +28,7 @@ cd "/tmp/ffmpeg-$version"
   --enable-protocol=file,http,tcp,pipe --enable-demuxer=mov,mpegts \
   --enable-parser=aac,aac_latm,h264,hevc,mpeg4video,mpegaudio,mpegvideo,ac3 \
   --enable-decoder=aac,aac_latm,h264,hevc,mpeg4,mp3,ac3,eac3,alac,opus,pcm_s16le,pcm_s16be,pcm_s24le,wrapped_avframe,rawvideo \
-  --enable-encoder=libx264,aac --enable-filter=fps,scale,aformat,aresample,format \
+  --enable-encoder=libx264,aac --enable-filter=select,scale,aformat,aresample,format \
   --enable-bsf=aac_adtstoasc,extract_extradata,h264_mp4toannexb,hevc_mp4toannexb \
   --enable-muxer=hls,mpegts,mp4 --enable-indev=lavfi --enable-filter=testsrc2,sine
 make -j4 ffmpeg ffprobe

@@ -156,7 +156,7 @@ assert.equal(originalVideo.nb_read_frames, "36");
 assert.equal(video.width, 512);
 assert.equal(video.height, 288);
 assert.equal(video.nb_read_frames, "18");
-assert(Math.abs(Number(video.start_time) - Number(originalVideo.start_time)) < 1 / 18);
+assert.equal(video.start_time, originalVideo.start_time, "Keep the original first picture's timestamp");
 assert(Number(audio.nb_read_frames) > 0);
 assert.deepEqual(audio, originalAudio, "Data saver changed the audio timing or frame count");
 assert.deepEqual(Buffer.from(await (await request(preview + chunk)).arrayBuffer()), reduced);

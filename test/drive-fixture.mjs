@@ -8,17 +8,23 @@ import { setTimeout as delay } from "node:timers/promises";
 
 // Exercise the real Drive client, MP4 clock reader and FFmpeg paths without
 // needing Drive credentials or shipping recordings with the test.
-export async function startDrive(directory, { minutes = 0, latency = 0, previews = 0, videoSize = "320x180", telemetry = false } = {}) {
+export async function startDrive(directory, { minutes = 0, latency = 0, previews = 0, videoSize = "320x180", telemetry = false, bFrames = false } = {}) {
   const movie = join(directory, "test.mp4");
-  execFileSync("ffmpeg", [
-    "-loglevel", "error", "-f", "lavfi", "-i", `testsrc2=size=${videoSize}:rate=12`,
-    "-f", "lavfi", "-i", "anullsrc=cl=stereo:r=44100", "-t", "30",
-    "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-bf", "0", "-g", "12", "-c:a", "aac",
-    "-metadata", "creation_time=2026-11-15T10:00:00Z", movie,
-  ]);
-  const video = await readFile(movie);
-  const header = video.indexOf("mvhd");
-  assert(header > 0 && video[header + 4] === 0, "expected an MP4 version 0 movie header");
+  async function encode(output, fps, reorder) {
+    execFileSync("ffmpeg", [
+      "-loglevel", "error", "-f", "lavfi", "-i", `testsrc2=size=${videoSize}:rate=${fps}`,
+      "-f", "lavfi", "-i", "anullsrc=cl=stereo:r=44100", "-t", "30",
+      "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-bf", String(reorder),
+      "-g", String(fps), "-c:a", "aac", "-metadata", "creation_time=2026-11-15T10:00:00Z", output,
+    ]);
+    const bytes = await readFile(output);
+    const header = bytes.indexOf("mvhd");
+    assert(header > 0 && bytes[header + 4] === 0, "expected an MP4 version 0 movie header");
+    return bytes;
+  }
+  const video = await encode(movie, 12, 0);
+  // With B-frames, audio can start before the first picture of the fragment.
+  const reordered = bFrames ? await encode(join(directory, "reordered.mp4"), 15, 3) : video;
   let recorded;
   if (telemetry) {
     // FFmpeg adds an unregistered H.264 message at each keyframe. Its UUID
@@ -61,7 +67,8 @@ export async function startDrive(directory, { minutes = 0, latency = 0, previews
     })));
     for (const second of ["00", "30"]) {
       const time = Date.parse(date + "T10:00:" + second + "Z");
-      for (const angle of cameras) add(folder + "/" + date + "_10-00-" + second + "-" + angle + ".mp4", video, time);
+      const source = date === "2026-07-01" && second === "00" ? reordered : video;
+      for (const angle of cameras) add(folder + "/" + date + "_10-00-" + second + "-" + angle + ".mp4", source, time);
     }
   }
 
@@ -87,6 +94,7 @@ export async function startDrive(directory, { minutes = 0, latency = 0, previews
     }
   }
 
+  const headers = new Map([video, reordered, recorded].filter(Boolean).map(body => [body, body.indexOf("mvhd") + 8]));
   const server = createServer(async (request, response) => {
     if (latency) await delay(latency);
     const { pathname, searchParams } = new URL(request.url, "http://localhost");
@@ -119,10 +127,10 @@ export async function startDrive(directory, { minutes = 0, latency = 0, previews
     const end = Math.min(Number(range?.[2] || body.length - 1), body.length - 1);
     if (start > end) return response.writeHead(416).end();
     if (range) response.setHeader("Content-Range", "bytes " + start + "-" + end + "/" + body.length);
-    // Share one MP4 across all angles and clips. Only the four creation
+    // Reuse the encoded movies across angles and clips. Only the four creation
     // time bytes vary, even when a range intersects part of that field.
     let bytes = body.subarray(start, end + 1);
-    const position = (body === recorded ? body.indexOf("mvhd") : header) + 8;
+    const position = headers.get(body);
     if (entry.created && start < position + 4 && end >= position) {
       bytes = Buffer.from(bytes);
       const clock = Buffer.alloc(4);

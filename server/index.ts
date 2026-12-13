@@ -138,7 +138,7 @@ app.use("/api/*", async (c, next) => {
   const path = c.req.path;
   // A direct opening fragment can own segmentation before the manifest.
   // Grid previews provide their own queue and encoder timings.
-  const opening = path.endsWith("_000.ts") && !path.includes(`/${GRID_PREVIEW_PATH}/`);
+  const opening = path.endsWith("_000.ts") && !path.includes("/grid-v");
   if (!opening && path !== "/api/archive" && !path.startsWith("/api/archive/") && !path.startsWith("/api/events/") &&
       !path.endsWith("/stream.m3u8") && !path.endsWith("/telemetry")) {
     return next();
@@ -404,7 +404,9 @@ app.get("/api/video/:type/:eventId/:segment/telemetry", async (c) => {
 
 const previews = new GridPreviews();
 const playlistBase = "/api/hls/:type/:eventId/:segment/:camera";
-const previewBase = `${playlistBase}/:variant{${GRID_PREVIEW_PATH}}` as const;
+// Keep open viewers working through a rollout. New viewers get a fresh
+// immutable URL. Older viewers can finish without caching new bytes as v1.
+const previewBase = `${playlistBase}/:variant{(?:grid-v1|${GRID_PREVIEW_PATH})}` as const;
 
 async function prepareVideo(type: EventType, eventId: string, segment: string, camera: string, target: number | string) {
   const source = await library.findClipSource(type, eventId, segment, camera);
@@ -475,7 +477,9 @@ app.on("GET", [`${playlistBase}/:chunk`, `${previewBase}/:chunk`], async (c) => 
       "Content-Type": "video/mp2t",
       "Cache-Control": "private, max-age=86400, immutable",
     };
-    if (c.req.param("variant") === GRID_PREVIEW_PATH) {
+    const variant = c.req.param("variant");
+    if (variant) {
+      if (variant !== GRID_PREVIEW_PATH) headers["Cache-Control"] = "private, no-store";
       try {
         const background = c.req.header("X-Playback-Prefetch") === "1";
         const requested = previews.read(chunk, file, fileStat.size, c.req.raw.signal, background);
