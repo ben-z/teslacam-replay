@@ -103,6 +103,7 @@ Release images use `ghcr.io/ben-z/teslacam-replay:sha-<full commit SHA>`. The ap
 | `EVENT_PAGE_SCAN_CONCURRENCY` | No | Number of event folders scanned concurrently per day or page (default `8`) |
 | `APP_ORIGIN` | No | Exact HTTP(S) origin allowed to make browser API requests. Omit the trailing slash. |
 | `CACHE_DIR` | No | Root for capture times and HLS media. Defaults to `./cache`. |
+| `CLOCK_HANDOFF_ORIGIN` | No | Enable bounded in-memory capture times and read them once from a trusted prior replica at startup. For rolling deployments only. Leave unset to keep capture times on disk. See [deployment notes](deploy/README.md). |
 | `HLS_CACHE_MAX_MIB` | No | Target for completed HLS output in the active encoding (default `8192`). Allow extra room for running jobs, the newest video, and metadata. |
 | `HLS_BITRATE` | No | Optional video bitrate such as `4M` to re-encode. The default copies the original streams. |
 | `HLS_WIDTH` | No | Output width when re-encoding, preserving aspect ratio. |

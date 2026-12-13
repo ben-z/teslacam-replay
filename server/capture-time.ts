@@ -5,6 +5,7 @@ import type { DriveFileSource } from "./gdrive-lite.js";
 import { sourceIdentity } from "./source-identity.js";
 import { InFlight } from "./in-flight.js";
 import { countHeaderRange } from "./server-timing.js";
+import type { ClockHandoff } from "./clock-handoff.js";
 
 // Small windows avoid downloading video data while following MP4 box headers.
 // The total budget bounds remote IO even for a malformed chain of boxes.
@@ -59,7 +60,7 @@ export class CaptureTimeReader {
   private readonly bulkLocations = new MovieLocations();
   private readonly samples = new Set<Promise<number>>();
 
-  constructor(private readonly readRange: ReadRange, private readonly cacheDirectory: string) {}
+  constructor(private readonly readRange: ReadRange, private readonly cache: string | ClockHandoff) {}
 
   async read(source: DriveFileSource, options: ReadOptions = {}): Promise<number> {
     if (!source.id || !Number.isSafeInteger(source.sizeBytes) || source.sizeBytes! < 8) {
@@ -68,14 +69,21 @@ export class CaptureTimeReader {
     if (!source.modifiedTime || !Number.isFinite(Date.parse(source.modifiedTime))) {
       throw new Error(`Cannot read capture time for ${source.name}: missing valid source revision`);
     }
-    const key = createHash("sha256").update(sourceIdentity(source)).digest("hex");
-    return this.pending.run(key, () => this.readCached(source, key, options)).catch((cause: unknown) => {
+    const revision = createHash("sha256").update(sourceIdentity(source)).digest();
+    const key = revision.toString("hex");
+    return this.pending.run(key, async () => {
+      if (typeof this.cache === "string") return this.readCached(source, path.join(this.cache, `${key}.json`), options);
+      const hit = this.cache.get(revision);
+      if (hit !== undefined) return hit;
+      const time = await this.readRemote(source, options);
+      this.cache.set(revision, time);
+      return time;
+    }).catch((cause: unknown) => {
       throw new Error(`Cannot read capture time for ${source.name}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     });
   }
 
-  private async readCached(source: DriveFileSource, key: string, options: ReadOptions): Promise<number> {
-    const file = path.join(this.cacheDirectory, `${key}.json`);
+  private async readCached(source: DriveFileSource, file: string, options: ReadOptions): Promise<number> {
     try {
       let parsed: unknown;
       const text = await readFile(file, "utf8");
@@ -91,7 +99,7 @@ export class CaptureTimeReader {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     const captureTimeMs = await this.readRemote(source, options);
-    await mkdir(this.cacheDirectory, { recursive: true });
+    await mkdir(path.dirname(file), { recursive: true });
     const temporary = `${file}.${randomUUID()}.tmp`;
     await writeFile(temporary, JSON.stringify(captureTimeMs));
     await rename(temporary, file);

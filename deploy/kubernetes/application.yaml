@@ -99,6 +99,9 @@ spec:
               value: "__APP_ORIGIN__"
             - name: CACHE_DIR
               value: /cache
+            # Before readiness the Service still routes to the retiring pod.
+            - name: CLOCK_HANDOFF_ORIGIN
+              value: http://teslacam-replay
             - name: GDRIVE_BASE_URL
               value: http://127.0.0.1:8765
             - name: HLS_CACHE_MAX_MIB

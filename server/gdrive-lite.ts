@@ -1,5 +1,6 @@
 import path from "node:path";
 import { LruCache } from "./lru-cache.js";
+import type { ClockHandoff } from "./clock-handoff.js";
 import { recordGateway, timeDrive } from "./server-timing.js";
 import { CaptureTimeReader } from "./capture-time.js";
 import { InFlight } from "./in-flight.js";
@@ -105,8 +106,9 @@ export interface DriveListPageOptions {
 
 export class DriveNotFoundError extends Error {}
 
-export function createGDriveLiteFromEnv(): GDriveLiteClient {
+export function createGDriveLiteFromEnv(clocks?: ClockHandoff): GDriveLiteClient {
   return new GDriveLiteClient({
+    clocks,
     baseUrl: process.env.GDRIVE_BASE_URL || DEFAULT_BASE_URL,
     username: process.env.GDRIVE_USER,
     password: process.env.GDRIVE_PASS,
@@ -127,7 +129,7 @@ export class GDriveLiteClient {
   private readonly captureTimes: CaptureTimeReader;
   private readonly captureReads = new WorkPool(CAPTURE_CONFIG.concurrency);
 
-  constructor(opts: { baseUrl: string; username?: string; password?: string }) {
+  constructor(opts: { baseUrl: string; username?: string; password?: string; clocks?: ClockHandoff }) {
     const base = URL.canParse(opts.baseUrl) ? new URL(opts.baseUrl) : undefined;
     if (!base || !["http:", "https:"].includes(base.protocol) || base.username || base.password
       || opts.baseUrl.includes("?") || opts.baseUrl.includes("#")) {
@@ -146,7 +148,7 @@ export class GDriveLiteClient {
       : null;
     this.captureTimes = new CaptureTimeReader(
       (source, start, end) => this.readRange(source, start, end),
-      path.join(CACHE_DIR, "capture-time"),
+      opts.clocks ?? path.join(CACHE_DIR, "capture-time"),
     );
   }
 

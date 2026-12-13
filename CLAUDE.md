@@ -39,6 +39,7 @@ server/                 # Backend (Hono + Node.js)
   gdrive-lite.ts        # Thin HTTP client for gdrive-serve-lite
   scan.ts               # Drive listing scanner (SavedClips, SentryClips, RecentClips)
   capture-time.ts       # Cached MP4 clock and bounded range reads
+  clock-handoff.ts      # Optional revision-bound time cache across a rolling update
   recording-library.ts  # One index and shared scans for catalogs, day queries, bookmarks and older clients
   recording-index.ts    # Recording references and aliases by archive day
   hls.ts                # On-demand HLS segmentation via ffmpeg

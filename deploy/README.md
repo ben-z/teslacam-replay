@@ -85,6 +85,24 @@ seconds after endpoint removal and has another ten seconds to drain
 requests while its sidecar remains available. This uses the Kubernetes
 lifecycle Sleep action (enabled by default in Kubernetes 1.30 and newer).
 
+The new pod also makes one read from the existing ClusterIP Service
+before readiness. `CLOCK_HANDOFF_ORIGIN=http://teslacam-replay` enables
+an in-memory cache of at most 16,384 capture times. The old pod can
+return a private, binary snapshot of those records. Startup waits at
+most 1.5 seconds for this optional read, in parallel with checking Drive.
+The first deployment and a replacement without a healthy peer start
+with an empty cache. No shared volume, Kubernetes API access or new
+service port is required.
+
+Only the configured service is trusted as a peer. There is no upload
+route or forwarding of credentials. A fresh Drive listing supplies each
+file revision needed to locate and authenticate a record. File names,
+Drive IDs, plaintext times, video, GPS data and secrets are excluded
+from the snapshot. The key derives from the private source revision.
+Anyone who already knows that revision could derive the same key, so
+keep this endpoint behind the app's usual access controls. Remove
+`CLOCK_HANDOFF_ORIGIN` to restore the normal disk cache.
+
 During rollout, the workflow samples the version endpoint over separate
 TLS connections to the validated private IP. The summary counts failed
 samples, including any period without a previous service during an initial

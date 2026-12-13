@@ -143,7 +143,7 @@ export async function startDrive(directory, { minutes = 0, latency = 0, previews
 
 // Both checks bind only to loopback and ignore local credentials.
 export async function startReplay(cache, drive) {
-  for (const key of ["APP_ORIGIN", "BASIC_AUTH_USER", "BASIC_AUTH_PASSWORD", "GDRIVE_USER", "GDRIVE_PASS", "HLS_BITRATE", "HLS_WIDTH"]) {
+  for (const key of ["APP_ORIGIN", "CLOCK_HANDOFF_ORIGIN", "BASIC_AUTH_USER", "BASIC_AUTH_PASSWORD", "GDRIVE_USER", "GDRIVE_PASS", "HLS_BITRATE", "HLS_WIDTH"]) {
     delete process.env[key];
   }
   Object.assign(process.env, {
