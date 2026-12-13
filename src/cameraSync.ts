@@ -8,6 +8,7 @@ const CORRECTION_COOLDOWN_MS = 1_000;
 const RECOVERY_MS = 8_000;
 const BUFFER_HOLD_MS = 1_500;
 const FAST_REFILL_MS = 650;
+const RETRY_WINDOW_MS = 3_000;
 const REFILL_MS = 800;
 
 type Video = Pick<HTMLVideoElement, "currentTime" | "duration" | "playbackRate" | "readyState"
@@ -35,13 +36,17 @@ export function cameraSeekTime(time: number, completedDuration: number | undefin
   return completedDuration === undefined ? nonnegative : Math.min(nonnegative, completedDuration);
 }
 
+function bufferedGroup(videos: Video[], seconds: number) {
+  return videos.every((v) => !v.seeking && v.readyState >= 3 && bufferedAhead(v) >= seconds);
+}
+
 export class CameraSync {
   rate = 1;
   private lastSeek = new WeakMap<Video, number>();
   private previous = new WeakMap<Video, VideoPlaybackQuality>();
   private decoderStrained = false;
   private recoverAt = 0;
-  private fastResumeBy = 0;
+  private retrySince = -Infinity;
   private resumeBy = 0;
   private refillAfter = 0;
 
@@ -52,7 +57,7 @@ export class CameraSync {
   reset(rate: number) {
     this.rate = rate;
     this.recoverAt = 0;
-    this.fastResumeBy = 0;
+    this.retrySince = -Infinity;
     this.resumeBy = 0;
     this.refillAfter = 0;
     this.previous = new WeakMap();
@@ -68,17 +73,21 @@ export class CameraSync {
       if (this.rate !== requested || this.recoverAt) this.reset(requested);
       return;
     }
+    const complete = videos.length === participants;
+    const elapsed = now - this.retrySince;
     if (this.holding) {
-      const fast = this.fastResumeBy > 0 && now <= this.fastResumeBy && videos.length === participants;
+      const fast = complete && elapsed <= FAST_REFILL_MS;
       // A prompt retry at high speed needs more runway than resuming
       // at 1×. Stop waiting for that extra data once the retry expires.
       const minimumBuffer = fast ? 1.5 : 0.4;
-      if (now >= this.resumeBy || videos.every((v) => !v.seeking && v.readyState >= 3 && bufferedAhead(v) >= minimumBuffer)) {
+      if (now >= this.resumeBy || bufferedGroup(videos, minimumBuffer)) {
         // A seek near the end of a fragment can starve a fast connection
         // briefly. If every buffer refilled quickly, try the selected rate
         // immediately. Another stall within the recovery window stays at 1×.
-        if (fast) this.rate = requested;
-        this.fastResumeBy = 0;
+        if (fast) {
+          this.rate = requested;
+          this.retrySince = -Infinity;
+        }
         this.resumeBy = 0;
         this.refillAfter = now + REFILL_MS;
       }
@@ -114,12 +123,13 @@ export class CameraSync {
     // A decoder catching up after Play can drop a burst of frames. Give
     // rate correction a tick to work, unless the gap already needs a seek.
     const spread = latest - earliest;
-    const strained = frames >= 12 && dropped > frames * 0.25 && spread > SYNC_THRESHOLD;
+    const dropping = frames >= 12 && dropped > frames * 0.25;
+    const strained = dropping && spread > SYNC_THRESHOLD;
     const overloaded = strained && (this.decoderStrained || spread > SEEK_THRESHOLD);
     this.decoderStrained = strained;
     if ((starved >= 2 && (stalled || spread > RATE_THRESHOLD)) || overloaded) {
+      this.retrySince = this.rate > 1 && !dropping && now >= this.recoverAt ? now : -Infinity;
       if (this.rate > 1) {
-        this.fastResumeBy = !strained && now >= this.recoverAt ? now + FAST_REFILL_MS : 0;
         this.resumeBy = now + BUFFER_HOLD_MS;
       } else if (starved >= 2 && stalled && now >= this.refillAfter) {
         // A slow connection can empty the grid again even at 1×. Leave
@@ -128,7 +138,14 @@ export class CameraSync {
       }
       this.recoverAt = now + RECOVERY_MS;
       this.rate = 1;
-    } else if (now >= this.recoverAt) this.rate = requested;
+    } else if (now >= this.recoverAt || (elapsed <= RETRY_WINDOW_MS && complete && !dropping
+      && spread <= SYNC_THRESHOLD && bufferedGroup(videos, 2.5))) {
+      // A burst arriving just after a hold can refill the entire grid
+      // while it plays at 1×. Allow one retry with extra buffer. Keep
+      // recoverAt so a second stall observes the full cooldown.
+      this.rate = requested;
+      this.retrySince = -Infinity;
+    }
   }
 
   /** Use a fixed rate adjustment until the camera catches up. Some

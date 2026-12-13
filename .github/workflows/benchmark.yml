@@ -7,6 +7,10 @@ on:
         type: boolean
         description: Also check file changes, refresh, dates, phone previews and both Grid qualities at 30 Mbps
         default: false
+      timeline:
+        type: boolean
+        description: Open a full Timeline week in a new profile (can read thousands of movie headers)
+        default: false
 
 permissions:
   contents: read
@@ -44,6 +48,7 @@ jobs:
         env:
           TESLACAM_URL: ${{ vars.TESLACAM_URL }}
           REPLAY_JOURNEY: ${{ inputs.journey }}
+          REPLAY_TIMELINE: ${{ inputs.timeline }}
         run: |
           set -euo pipefail
           sudo tailscale set --accept-routes=false
@@ -54,6 +59,6 @@ jobs:
           # Keep credentials out of the browser. Only numeric metrics with
           # fixed labels may reach the Actions log, even if Chrome fails.
           env -i PATH="$PATH" HOME="$work" TMPDIR="$work" CHROME_PATH="$(command -v google-chrome)" \
-            TESLACAM_URL="$TESLACAM_URL" REPLAY_JOURNEY="$REPLAY_JOURNEY" GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" \
+            TESLACAM_URL="$TESLACAM_URL" REPLAY_JOURNEY="$REPLAY_JOURNEY" REPLAY_TIMELINE="$REPLAY_TIMELINE" GITHUB_ACTIONS=true GITHUB_SHA="$GITHUB_SHA" \
             node test/live-performance.mjs 2>/dev/null | \
             grep -E '^MEASURE [A-Za-z0-9_-]+( [A-Za-z]+=-?[0-9]+)+$'

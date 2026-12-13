@@ -205,10 +205,13 @@ network, device, cache ages and recording mix.
    Normal speed and a single slow angle start immediately.
    When multiple angles run out of data or repeated frame drops cause drift
    at high speed, Grid can hold for up to 1.5 seconds to refill buffers. It
-   reports the temporary 1× rate. After brief starvation it retries the
-   selected speed if all cameras refill within 650 ms. Decoder pressure,
-   slower refills or another stall require eight seconds without further
-   pressure before retrying. If several angles exhaust their buffers again at
+   reports the temporary 1× rate. A brief shortage gets one early retry.
+   The player retries immediately when every camera refills within 650 ms.
+   If a burst arrives just after that window, the player can still retry
+   during the first three seconds when all angles are aligned and each has
+   2.5 seconds buffered. Decoder pressure, a slower refill or another stall
+   require eight seconds without further pressure before retrying.
+   If several angles exhaust their buffers again at
    1×, Grid can hold for up to 800 ms with at least that much playback
    time between holds. A waiting event with a low buffer checks for a
    stall immediately. The regular sample measures decoder pressure so
@@ -315,6 +318,20 @@ also plays the Saved grid at 2× for five seconds. This can prepare several
 full camera files on the server and consumes Drive bandwidth. Run it when
 that traffic is appropriate. The first visit has a fresh browser profile.
 Server and sidecar caches may already be warm.
+
+The separate **timeline** option opens a full week in another mobile
+profile. A cold week can read several thousand MP4 header ranges.
+Use `REPLAY_TIMELINE=true` for the equivalent local run. It opens the
+first listed recording as soon as possible, returns to the library and
+checks for errors and horizontal overflow. `timeline-open` measures time
+from selecting Timeline to clicking the recording, whether scans were
+pending, and time from click to first frame. `timeline-week` measures
+completion of the week independently of the player. Requests include
+temporary results and validation. `firstRecent` is time to the first new
+Recent day response. It is zero if no such request was needed.
+Compare the longest wait before sending a day request (`beforeRequestMax`)
+with `beforeRequest` on the playlist. These include connection setup.
+`multiplexed` reports whether Chrome used HTTP/2 or HTTP/3.
 
 Select **journey** to extend the third visit. It jumps to ten seconds before
 the first file change in Saved and plays through it. The boundary gap is
